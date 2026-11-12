@@ -78,3 +78,9 @@ def test_reads_bodylog_records_from_a_file(tmp_path):
     assert r["requests"] == 3
     assert r["c_req_max"] >= 2.5
     assert r["sessions"]["requests"] == 2
+
+
+def test_query_window_ending_at_a_given_time():
+    q = tc.base_query("m", "10.0.0.1:8050", 24, "2026-11-04T18:00:00Z")
+    assert q.startswith("_time:[2026-11-03T18:00:00Z, 2026-11-04T18:00:00Z)")
+    assert tc.base_query("m", "h:1", 2).startswith("_time:2h ")

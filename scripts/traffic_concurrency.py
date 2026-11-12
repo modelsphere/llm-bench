@@ -267,9 +267,16 @@ def vl_headers(auth_yaml: str) -> dict[str, str]:
     return {}
 
 
-def base_query(model: str, forwarded_to: str, hours: float) -> str:
+def base_query(model: str, forwarded_to: str, hours: float, end: str = "") -> str:
+    """The backend's successful chat requests in the `hours` before `end`
+    (ISO 8601, UTC when no zone; empty = now)."""
     fwd = forwarded_to
-    return (f'_time:{hours:g}h model:="{model}" status:="200" '
+    window = f"_time:{hours:g}h"
+    if end:
+        stop = datetime.fromtimestamp(_ts(end), timezone.utc)
+        start = datetime.fromtimestamp(stop.timestamp() - hours * 3600, timezone.utc)
+        window = f"_time:[{start:%Y-%m-%dT%H:%M:%SZ}, {stop:%Y-%m-%dT%H:%M:%SZ})"
+    return (f'{window} model:="{model}" status:="200" '
             f'forwarded_to:in("http://{fwd}", "https://{fwd}", "{fwd}") uri:="/v1/chat/completions"')
 
 
@@ -285,6 +292,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     ap.add_argument("--model", default="")
     ap.add_argument("--forwarded-to", default="", help="host:port")
     ap.add_argument("--hours", type=float, default=168)
+    ap.add_argument("--end", default="", help="end of the window, ISO 8601 (default: now)")
     ap.add_argument("--auth-yaml", default="")
     ap.add_argument("--time-field", default="ts")
     ap.add_argument("--duration-field", default="rt")
@@ -300,7 +308,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         rows: Iterable[dict] = read_file(args.file)
     else:
         vl = VictoriaLogs(args.vl_url, vl_headers(args.auth_yaml))
-        base = base_query(args.model, args.forwarded_to, args.hours)
+        base = base_query(args.model, args.forwarded_to, args.hours, args.end)
         first = next(vl.rows(base + " | limit 1"), {})
         print("== fields of one row:", ", ".join(sorted(first)))
         rows = vl.rows(base + f" | fields _time, {args.time_field}, {args.duration_field}")
@@ -335,7 +343,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         if args.file:
             src: Iterable[dict] = read_file(args.file)
         else:
-            q = base_query(args.model, args.forwarded_to, args.sessions_hours)
+            q = base_query(args.model, args.forwarded_to, args.sessions_hours, args.end)
             src = vl.rows(q + f' | fields _time, {args.time_field}, req_body, "req_headers.x-appid"')
         reqs = []
         for row in src:
