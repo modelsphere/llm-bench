@@ -147,28 +147,50 @@ def _h(obj: Any) -> str:
     return hashlib.sha1(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def session_coverage(requests: Iterable[tuple[float, str, list]]) -> dict[str, Any]:
-    """(start, caller, messages) in any order. A request continues an earlier
+def session_coverage(requests: Iterable[tuple]) -> dict[str, Any]:
+    """(start, caller, messages[, session header]) in any order. A request continues an earlier
     one of the same caller when that one's whole message list is a proper
     prefix of its own (chat: + assistant + user; agents: + tool calls and
-    results)."""
+    results). When the router stamps a session id, it is compared with the
+    chains: how many requests carry one, and how often a request's parent
+    carries the same one."""
     seen: dict[str, set[str]] = defaultdict(set)
+    session_of_hash: dict[str, str] = {}
+    with_header = parent_same_session = 0
+    per_session: Counter = Counter()
     total = with_parent = multi_turn_orphans = 0
     turns: Counter = Counter()
-    for _, caller, messages in sorted(requests, key=lambda r: r[0]):
+    for item in sorted(requests, key=lambda r: r[0]):
+        _, caller, messages = item[:3]
+        header = item[3] if len(item) > 3 else ""
         if not isinstance(messages, list) or not messages:
             continue
         total += 1
+        if header:
+            with_header += 1
+            per_session[header] += 1
         known = seen[caller]
         prefix_hashes = [_h(messages[:k]) for k in range(1, len(messages))]
-        if any(p in known for p in prefix_hashes):
+        parent = next((p for p in reversed(prefix_hashes) if p in known), None)
+        if parent is not None:
             with_parent += 1
+            if header and session_of_hash.get(parent) == header:
+                parent_same_session += 1
         elif sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant"):
             # History the log never saw the start of (or a client that trims it).
             multi_turn_orphans += 1
         turns[sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user")] += 1
-        known.add(_h(messages))
+        full = _h(messages)
+        known.add(full)
+        if header:
+            session_of_hash[full] = header
+    sizes = sorted(per_session.values())
     return {
+        "with_session_header": with_header,
+        "sessions_by_header": len(per_session),
+        "requests_per_header_session_p50": statistics.median(sizes) if sizes else None,
+        "requests_per_header_session_max": sizes[-1] if sizes else None,
+        "parent_in_same_header_session": parent_same_session,
         "requests": total,
         "with_parent": with_parent,
         "parent_share": with_parent / total if total else None,
@@ -220,6 +242,14 @@ def messages_of(row: dict) -> list | None:
         except ValueError:
             return None
     return body.get("messages") if isinstance(body, dict) else None
+
+
+def session_header_of(row: dict, name: str) -> str:
+    """The value of the request header `name` (a session id set by the gateway), or ""."""
+    if not name:
+        return ""
+    headers = row.get("req_headers") if isinstance(row.get("req_headers"), dict) else {}
+    return str(row.get(f"req_headers.{name}") or headers.get(name) or "")
 
 
 def caller_of(row: dict) -> str:
@@ -299,6 +329,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     ap.add_argument("--time-is", choices=("start", "end"), default="start")
     ap.add_argument("--replicas", type=int, default=1, help="divide by this many replicas behind the backend")
     ap.add_argument("--sessions-hours", type=float, default=0)
+    ap.add_argument("--session-header", default="",
+                    help="a request header carrying a session id, to compare the message-prefix chains with")
     ap.add_argument("--out", default="")
     args = ap.parse_args(argv)
     if not args.file and not (args.vl_url and args.model and args.forwarded_to):
@@ -344,14 +376,15 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             src: Iterable[dict] = read_file(args.file)
         else:
             q = base_query(args.model, args.forwarded_to, args.sessions_hours, args.end)
-            src = vl.rows(q + f' | fields _time, {args.time_field}, req_body, "req_headers.x-appid"')
+            header = f', "req_headers.{args.session_header}"' if args.session_header else ""
+            src = vl.rows(q + f' | fields _time, {args.time_field}, req_body, "req_headers.x-appid"{header}')
         reqs = []
         for row in src:
             msgs = messages_of(row)
             t = _ts((row.get("raw_payload") or {}).get(args.time_field) if isinstance(row.get("raw_payload"), dict)
                     else row.get(args.time_field)) or _ts(row.get("_time")) or 0.0
             if msgs:
-                reqs.append((t, caller_of(row), msgs))
+                reqs.append((t, caller_of(row), msgs, session_header_of(row, args.session_header)))
         result["sessions"] = session_coverage(reqs)
         result["sessions"]["hours"] = args.sessions_hours
 
@@ -378,6 +411,10 @@ def print_summary(r: dict) -> None:
         print(f"== sessions, last {s['hours']:g} h: {s['requests']} requests, {s['with_parent']} continue an "
               f"earlier one ({f(s['parent_share'])}); {s['orphans_with_history']} carry history with no "
               f"parent seen; user turns {s['user_turns_histogram']}")
+        print(f"   session header on {s['with_session_header']} requests, {s['sessions_by_header']} "
+              f"sessions (requests per session p50 {s['requests_per_header_session_p50']}, max "
+              f"{s['requests_per_header_session_max']}); a parent in the same header session for "
+              f"{s['parent_in_same_header_session']} of {s['with_parent']}")
 
 
 if __name__ == "__main__":

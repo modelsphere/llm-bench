@@ -84,3 +84,13 @@ def test_query_window_ending_at_a_given_time():
     q = tc.base_query("m", "10.0.0.1:8050", 24, "2026-11-04T18:00:00Z")
     assert q.startswith("_time:[2026-11-03T18:00:00Z, 2026-11-04T18:00:00Z)")
     assert tc.base_query("m", "h:1", 2).startswith("_time:2h ")
+
+
+def test_router_session_header_is_compared_with_chains():
+    u1 = {"role": "user", "content": "a"}
+    a1 = {"role": "assistant", "content": "b"}
+    u2 = {"role": "user", "content": "c"}
+    s = tc.session_coverage([(0, "", [u1], "s1"), (5, "", [u1, a1, u2], "s1"),
+                             (6, "", [{"role": "user", "content": "z"}], "s2")])
+    assert s["with_session_header"] == 3 and s["sessions_by_header"] == 2
+    assert s["with_parent"] == 1 and s["parent_in_same_header_session"] == 1
