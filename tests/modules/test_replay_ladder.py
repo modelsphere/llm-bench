@@ -17,16 +17,16 @@ ladder = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ladder)
 
 
-def test_plan_is_contiguous_after_warmup():
-    plan = ladder.plan_slices(1000, [1, 2, 4], per_c=20, warmup=100)
+def test_plan_is_warmup_then_one_sample():
+    plan = ladder.plan_slices(1000, per_level=100, warmup=100)
     assert plan["warmup"] == (0, 100)
-    assert plan["levels"] == {1: (100, 120), 2: (120, 160), 4: (160, 240)}
-    assert plan["used"] == 240
+    assert plan["sample"] == (100, 200)
+    assert plan["used"] == 200
 
 
 def test_plan_refuses_a_short_dataset():
-    with pytest.raises(ValueError, match="needs 2640 records"):
-        ladder.plan_slices(2000, [1, 2, 4, 8, 16, 32, 64], per_c=20, warmup=100)
+    with pytest.raises(ValueError, match="needs 250 records"):
+        ladder.plan_slices(200, per_level=150, warmup=100)
 
 
 def test_levels_must_ascend():
@@ -60,23 +60,42 @@ def test_knee_above_and_below_the_ladder():
     assert low["c_full"] is None and "below" in low["reason"]
 
 
-def test_level_stats_leave_out_the_ramp():
-    # C=2: four requests; the first two completions are the ramp.
-    rows = [
-        {"t_dispatch": 0.0, "t_done": 1.0, "success": True, "ttft_ms": 900, "total_ms": 1000,
-         "prompt_tokens": 100, "completion_tokens": 10, "cached_tokens": 50},
-        {"t_dispatch": 0.0, "t_done": 1.0, "success": True, "ttft_ms": 900, "total_ms": 1000,
-         "prompt_tokens": 100, "completion_tokens": 10, "cached_tokens": 50},
-        {"t_dispatch": 1.0, "t_done": 3.0, "success": True, "ttft_ms": 100, "total_ms": 2000,
-         "prompt_tokens": 100, "completion_tokens": 11, "cached_tokens": 0},
-        {"t_dispatch": 1.0, "t_done": 3.0, "success": True, "ttft_ms": 100, "total_ms": 2000,
-         "prompt_tokens": 100, "completion_tokens": 11, "cached_tokens": 0},
-    ]
+def _row(dispatch, done, out=10, ok=True):
+    return {"t_dispatch": dispatch, "t_done": done, "success": ok, "ttft_ms": 100,
+            "total_ms": (done - dispatch) * 1000, "prompt_tokens": 100,
+            "completion_tokens": out, "cached_tokens": 50}
+
+
+def test_level_stats_whole_and_busy():
+    # C=2, four requests: two dispatched at 0, two at 1 (the last dispatch);
+    # only the first two finish while both workers are busy.
+    rows = [_row(0, 1), _row(0, 1), _row(1, 3, out=21), _row(1, 4, out=21)]
     s = ladder.level_stats(2, rows, last_dispatch=1.0)
-    assert s["ttft_p50_ms"] == 100          # only the two after the ramp
-    assert s["cached_share"] == 0.0
-    assert math.isclose(s["tpot_p50_ms"], 190.0)
+    assert s["wall_s"] == 4.0
+    assert s["requests_per_s"] == 1.0                     # 4 / 4 s
+    assert s["output_tpm"] == 62 * 60 / 4
+    assert s["busy_s"] == 1.0 and s["busy_completions"] == 2
+    assert s["busy_requests_per_s"] == 2.0                # 2 / 1 s
+    assert s["cached_share"] == 0.5
     assert s["requests"] == 4 and s["failed"] == 0
+    assert math.isclose(s["in_flight_mean"], (1 + 1 + 2 + 3) / 4)
+    # Latency covers the whole sample: every level measures the same requests.
+    assert s["e2e_p50_ms"] == 1500
+
+
+def test_level_stats_no_busy_part_when_the_sample_fits_in_c():
+    rows = [_row(0, 1), _row(0, 2)]
+    s = ladder.level_stats(4, rows, last_dispatch=0.0)
+    assert s["busy_requests_per_s"] is None and s["requests_per_s"] == 1.0
+
+
+def test_whole_level_units_give_the_same_e():
+    # The same sample at every level: requests, output and total tokens per
+    # second are the same work over the same wall clock.
+    a = ladder.level_stats(1, [_row(0, 2), _row(2, 4)], 2.0)
+    b = ladder.level_stats(2, [_row(0, 3), _row(0, 3)], 0.0)
+    es = {k: ladder.elasticities([a, b], k)[0]["e"] for k in ("requests_per_s", "output_tpm", "total_tpm")}
+    assert math.isclose(es["requests_per_s"], es["output_tpm"]) and math.isclose(es["output_tpm"], es["total_tpm"])
 
 
 def _dataset(tmp_path, n):
@@ -92,14 +111,14 @@ def _dataset(tmp_path, n):
 
 
 def test_small_ladder_against_the_mock(tmp_path):
-    ds = _dataset(tmp_path, 40)
+    ds = _dataset(tmp_path, 20)
     out = tmp_path / "ladder.json"
     r = ladder.main(["--api-url", f"{MOCK_URL}/v1", "--model", MOCK_MODEL, "--dataset", str(ds),
-                     "--levels", "1,2,4", "--requests-per-concurrency", "3", "--warmup-requests", "4",
-                     "--repeat", "2", "--flush", "--out", str(out)])
+                     "--levels", "1,2,4", "--requests-per-level", "6", "--warmup-requests", "4",
+                     "--repeat", "2", "--no-flush", "--out", str(out)])
     assert [s["concurrency"] for s in r["levels"]] == [1, 2, 4]
-    assert [s["requests"] for s in r["levels"]] == [3, 6, 12]
-    assert all(s["failed"] == 0 for s in r["levels"])
-    assert len(r["e"]["total_tpm"]) == 2
+    assert [s["requests"] for s in r["levels"]] == [6, 6, 6]
+    assert all(s["failed"] == 0 and s["wall_s"] > 0 for s in r["levels"])
+    assert len(r["e"]["requests_per_s"]) == 2
     assert r["repeat"][0]["concurrency"] == 2
-    assert json.loads(out.read_text())["records"] == 40
+    assert json.loads(out.read_text())["records"] == 20
