@@ -589,6 +589,92 @@ def _request_columns(ran: List["equivalent.Ran"]) -> Optional[Dict[str, list]]:
     }
 
 
+def steady_state_window(results: List[Dict], concurrency: int) -> Optional[tuple]:
+    """The steady part of a closed-loop batch, as (start, end) seconds on the
+    batch's clock: from the start of the `concurrency`-th request (every slot
+    busy) to the start of the last one. In between, a slot that frees takes the
+    next request at once, so every slot is busy; after it, the slots drain and
+    whichever long requests are still running hold the run open. None when the
+    batch never filled its slots (fewer requests than slots) or has no width.
+    """
+    starts = sorted(r["slot_started_s"] for r in results if r and r.get("slot_started_s") is not None)
+    if concurrency < 1 or len(starts) <= concurrency:
+        return None
+    w0, w1 = starts[concurrency - 1], starts[-1]
+    return (w0, w1) if w1 > w0 else None
+
+
+def _overlap(a0: float, a1: float, b0: float, b1: float) -> float:
+    return max(0.0, min(a1, b1) - max(a0, b0))
+
+
+def steady_state_metrics(
+    results: List[Dict], concurrency: int, wall_time_s: float, full: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Throughput over the steady-state window (steady_state_window) in place of
+    the full run's: input/output/cached/uncached TPM. A request's input tokens
+    are counted over its time to first token and its output tokens over the
+    rest, in proportion to how much of each falls inside the window. The full
+    run's figures stay as *_tpm_full_run; latencies are left as they are.
+
+    Also reported: the window's length and its share of the run, and
+    slot_utilization, the share of the whole run's slot time (concurrency x
+    wall time) that requests held: below 1 by the ramp-down at the end.
+    """
+    out: Dict[str, Any] = {
+        "steady_state_applied": 0,
+        "steady_state_window_s": None,
+        "steady_state_fraction": None,
+        "slot_utilization": None,
+    }
+    for key in ("input_tpm", "output_tpm", "cached_tpm", "uncached_input_tpm"):
+        out[f"{key}_full_run"] = full.get(key)
+    held = sum(r["slot_ended_s"] - r["slot_started_s"] for r in results
+               if r and r.get("slot_started_s") is not None and r.get("slot_ended_s") is not None)
+    if wall_time_s > 0 and concurrency > 0:
+        out["slot_utilization"] = held / (concurrency * wall_time_s)
+    window = steady_state_window(results, concurrency)
+    if window is None:
+        logger.warning("[replay] steady_state_only: the batch never kept all %d slots busy; "
+                       "throughput is the full run's", concurrency)
+        return out
+    w0, w1 = window
+    minutes = (w1 - w0) / 60.0
+    tokens = {"input": 0.0, "output": 0.0, "cached": 0.0}
+    for r in results:
+        if not r or not r.get("success") or r.get("slot_ended_s") is None:
+            continue
+        end = r["slot_ended_s"]
+        total_s = (r.get("total_ms") or 0.0) / 1000.0
+        begin = max(r["slot_started_s"], end - total_s) if total_s > 0 else r["slot_started_s"]
+        prompt = r.get("prompt_tokens") or 0
+        completion = r.get("completion_tokens") or 0
+        cached = min(r.get("cached_tokens") or 0, prompt)
+        ttft_s = (r.get("ttft_ms") or 0.0) / 1000.0
+        first = min(begin + ttft_s, end) if ttft_s > 0 else None
+        if first is not None and first > begin:
+            share_in = _overlap(begin, first, w0, w1) / (first - begin)
+        else:
+            share_in = _overlap(begin, end, w0, w1) / (end - begin) if end > begin else 0.0
+        if first is not None and end > first:
+            share_out = _overlap(first, end, w0, w1) / (end - first)
+        else:
+            share_out = _overlap(begin, end, w0, w1) / (end - begin) if end > begin else 0.0
+        tokens["input"] += prompt * share_in
+        tokens["cached"] += cached * share_in
+        tokens["output"] += completion * share_out
+    out.update({
+        "steady_state_applied": 1,
+        "steady_state_window_s": w1 - w0,
+        "steady_state_fraction": (w1 - w0) / wall_time_s if wall_time_s > 0 else None,
+        "input_tpm": tokens["input"] / minutes,
+        "output_tpm": tokens["output"] / minutes,
+        "cached_tpm": tokens["cached"] / minutes,
+        "uncached_input_tpm": (tokens["input"] - tokens["cached"]) / minutes,
+    })
+    return out
+
+
 class ReplayTest(BaseTest):
     """
     Replays the configured dataset (bench/examples/replay-smoke.jsonl by default)
@@ -644,6 +730,7 @@ class ReplayTest(BaseTest):
         max_lag_s: float = 2.0,
         max_in_flight: int = 512,
         flush_cache: bool = True,
+        steady_state_only: bool = False,
     ) -> None:
         super().__init__(api_url, model, api_key, output_dir)
         # "closed" (default): `concurrency` workers send back to back.
@@ -654,6 +741,8 @@ class ReplayTest(BaseTest):
         self.max_lag_s = max_lag_s
         self.max_in_flight = max_in_flight
         self.flush_cache = flush_cache
+        # Throughput over the steady part of the run only (steady_state_window).
+        self.steady_state_only = steady_state_only
         self.dataset_path = dataset_path
         self.concurrency = concurrency
         self.force_stream = force_stream
@@ -759,6 +848,8 @@ class ReplayTest(BaseTest):
             wall_time_s = time.monotonic() - wall_t0
             logger.info("[%s] wall_time_s=%.3f  records=%d", self.name, wall_time_s, total)
             metrics = self._aggregate(results, wall_time_s)
+            if self.steady_state_only:
+                metrics.update(steady_state_metrics(results, self.concurrency, wall_time_s, metrics))
             # Opt-in judge: verdicts ran pipelined with the batch; this drains
             # the stragglers (outside the wall-clock bracket, so TPM remains a
             # perf-batch measurement). All-None when disabled.
@@ -970,10 +1061,15 @@ class ReplayTest(BaseTest):
         t0 = time.monotonic()
 
         def send(idx: int, record: MatchedRequest) -> None:
+            # When this request took its slot and gave it back, on the batch's
+            # clock (retries included): the steady-state window is read from these.
+            started = time.monotonic() - t0
             result = self._send_request(record, url)
-            # What production answered with, for the length-corrected score
-            # and the fixed-length check (a canceled slot stays as it is).
             if isinstance(result, dict):
+                result["slot_started_s"] = started
+                result["slot_ended_s"] = time.monotonic() - t0
+                # What production answered with, for the length-corrected score
+                # and the fixed-length check (a canceled slot stays as it is).
                 result["recorded_completion_tokens"] = recorded_completion_tokens(record)
             results[idx] = result
 

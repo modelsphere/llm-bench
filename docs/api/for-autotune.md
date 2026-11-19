@@ -104,7 +104,7 @@ later"; a client should retry them, not record a failed run.
 | Module | Keys |
 |---|---|
 | `perf_guidellm_sweep` | `input_tps`, `output_tps`, `total_tps_mean`, `request_output_tps`, `ttft_p50_ms` / `_p90_ms` / `_p99_ms`, `itl_p99_ms`, `tpot_p99_ms`, `uptime`, `reported_concurrency`, `reported_level_meets_slo`, `http_status_<code>`, plus a nested group per concurrency level (`c8`: {…}) |
-| `replay` | `input_tpm`, `uncached_input_tpm`, `cached_tpm`, `output_tpm`, `cache_hit_rate`, `ttft_p50_ms` / `_p99_ms`, `total_time_p99_ms`, `uptime`, `error_rate`, `unfinished_rate`, `http_200_count`, `judge_good_acc_rate`, `judge_halluc_clear_rate`, `dataset_id`, `dataset_sha256` |
+| `replay` | `input_tpm`, `uncached_input_tpm`, `cached_tpm`, `output_tpm`, `cache_hit_rate`, `ttft_p50_ms` / `_p99_ms`, `total_time_p99_ms`, `uptime`, `error_rate`, `unfinished_rate`, `http_200_count`, `judge_good_acc_rate`, `judge_halluc_clear_rate`, `dataset_id`, `dataset_sha256`; with `steady_state_only` also `steady_state_applied`, `steady_state_window_s`, `steady_state_fraction`, `slot_utilization` and the full run's `*_tpm_full_run` |
 | `functional_acceptance` | `pass_rate`, and one `0/1` metric per check |
 | any throughput module | `input_tpm_card_norm`, `output_tpm_card_norm`, `total_tpm_card_norm`, `cached_tpm_card_norm` — added by the worker, display-only |
 

@@ -472,6 +472,18 @@ Set the replay module's params in the benchmark (admin API or the editor):
   not exist.
 - The profile must have published **at least one build** before a submission
   runs, or the run fails with "has no published build to replay".
+- `steady_state_only: true` (off by default) measures throughput over the
+  part of the run where every concurrency slot is busy: from the start of the
+  `concurrency`-th request to the start of the last. At the end of a run fewer
+  requests are left than slots, and with long-tailed request times one long
+  request can hold the run open for a large share of its wall time; which one
+  lands there changes from run to run. With the switch on, `input_tpm`,
+  `output_tpm`, `cached_tpm` and `uncached_input_tpm` (and the card-normalized
+  figures derived from them) cover the steady part only; the full run's are
+  kept as `*_tpm_full_run`, and the run reports `steady_state_window_s`,
+  `steady_state_fraction` and `slot_utilization` (how full the slots stayed
+  over the whole run). Latencies still cover every request. Closed-loop
+  (fixed concurrency) replays only.
 
 ### Timed replay (`schedule: timed`)
 

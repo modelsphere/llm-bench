@@ -203,6 +203,20 @@ class ReplayParams(BaseModel):
         default=5, ge=1, le=4096, description="Concurrent replay workers",
         json_schema_extra={"x-visible-when": {"schedule": ["closed"]}},
     )
+    steady_state_only: bool = Field(
+        default=False,
+        title="Measure the steady part only",
+        description="Closed-loop (fixed concurrency) replay only. Throughput (input, "
+                    "output, cached TPM and what is derived from them) is measured "
+                    "over the part of the run where every concurrency slot is busy: "
+                    "from the start of the concurrency-th request to the start of "
+                    "the last one. The ramp-down at the end, when fewer requests "
+                    "are left than slots and one long request can hold the run "
+                    "open, is left out, which takes most of the run-to-run spread "
+                    "of a long-tailed dataset with it. Latencies still cover every "
+                    "request; the full run's throughput is kept as *_tpm_full_run.",
+        json_schema_extra={"x-visible-when": {"schedule": ["closed"]}},
+    )
     max_samples: int = Field(
         default=0, ge=0,
         description="Max requests to replay (0 = all). Use a small value for faster CI runs. "
@@ -396,6 +410,15 @@ class ReplayParams(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _steady_state_closed_loop_only(self):
+        # A timed replay (schedule='timed', where present) sends on recorded
+        # times: it has no fixed set of slots to keep busy.
+        if self.steady_state_only and getattr(self, "schedule", "closed") != "closed":
+            raise ValueError("steady_state_only applies to a closed-loop (fixed concurrency) "
+                             "replay only, not a timed one")
+        return self
+
+    @model_validator(mode="after")
     def _judge_fields_consistent(self):
         # Validated at benchmark save time too (the admin API runs params_json
         # through this schema), so misconfigurations surface in the editor
@@ -456,6 +479,15 @@ class ReplayModule(TestModule):
         MetricDescriptor("ttft_mean_ms",                 "TTFT Mean",             "ms",    "Time to first token, mean",                       higher_is_better=False),
         MetricDescriptor("ttft_input_unknown_count",     "TTFT Input Unknown",    "",      "Successful requests with a TTFT but no reported input length (prompt_tokens) — excluded from the per-bucket TTFT metrics", higher_is_better=False),
         MetricDescriptor("wall_time_s",                  "Wall Time",             "s",     "Total wall-clock duration of the replay batch",   higher_is_better=False),
+        # steady_state_only: the window throughput was measured over, and the full run's.
+        MetricDescriptor("steady_state_applied",         "Steady State Applied",  "",      "1 when throughput was measured over the steady part only (steady_state_only); 0 when the switch was on but the batch never kept every slot busy", higher_is_better=True),
+        MetricDescriptor("steady_state_window_s",        "Steady Window",         "s",     "Length of the steady part: from the start of the concurrency-th request to the start of the last", higher_is_better=True),
+        MetricDescriptor("steady_state_fraction",        "Steady Fraction",       "",      "Steady window divided by wall time", higher_is_better=True),
+        MetricDescriptor("slot_utilization",             "Slot Utilization",      "",      "Share of concurrency x wall time that requests held a slot; below 1 by the ramp-down at the end", higher_is_better=True),
+        MetricDescriptor("input_tpm_full_run",           "Input TPM (full run)",  "tok/min", "Input TPM over the whole wall time, when steady_state_only replaced input_tpm", higher_is_better=True),
+        MetricDescriptor("output_tpm_full_run",          "Output TPM (full run)", "tok/min", "Output TPM over the whole wall time, when steady_state_only replaced output_tpm", higher_is_better=True),
+        MetricDescriptor("cached_tpm_full_run",          "Cached TPM (full run)", "tok/min", "Cached TPM over the whole wall time, when steady_state_only replaced cached_tpm", higher_is_better=True),
+        MetricDescriptor("uncached_input_tpm_full_run",  "Uncached Input TPM (full run)", "tok/min", "Uncached input TPM over the whole wall time, when steady_state_only replaced it", higher_is_better=True),
         # Dataset identity — STRING metrics, filled in by the platform worker
         # (which resolves the rolling profile; the module only ever sees a
         # path). Display-only and absent on standalone CLI runs. They exist so
@@ -606,6 +638,14 @@ class ReplayModule(TestModule):
         MetricConfig("ttft_mean_ms",                 role="display"),
         MetricConfig("ttft_input_unknown_count",     role="display"),
         MetricConfig("wall_time_s",                  role="display"),
+        MetricConfig("steady_state_applied",         role="display"),
+        MetricConfig("steady_state_window_s",        role="display"),
+        MetricConfig("steady_state_fraction",        role="display"),
+        MetricConfig("slot_utilization",             role="display"),
+        MetricConfig("input_tpm_full_run",           role="display"),
+        MetricConfig("output_tpm_full_run",          role="display"),
+        MetricConfig("cached_tpm_full_run",          role="display"),
+        MetricConfig("uncached_input_tpm_full_run",  role="display"),
         MetricConfig("dataset_id",                   role="display"),
         MetricConfig("dataset_sha256",               role="display"),
         # The throughput trio is also displayed (not just scored) so the raw
@@ -821,6 +861,7 @@ class ReplayModule(TestModule):
                 max_lag_s=p.max_lag_s,
                 max_in_flight=p.max_in_flight,
                 flush_cache=p.flush_cache,
+                steady_state_only=p.steady_state_only,
                 # Force-permissive redlines: the platform evaluator handles
                 # pass/fail via MetricConfig rules; ReplayTest itself should
                 # never gate on its own redlines when invoked from here.
