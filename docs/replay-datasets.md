@@ -480,10 +480,15 @@ Set the replay module's params in the benchmark (admin API or the editor):
   lands there changes from run to run. With the switch on, `input_tpm`,
   `output_tpm`, `cached_tpm` and `uncached_input_tpm` (and the card-normalized
   figures derived from them) cover the steady part only; the full run's are
-  kept as `*_tpm_full_run`, and the run reports `steady_state_window_s`,
-  `steady_state_fraction` and `slot_utilization` (how full the slots stayed
-  over the whole run). Latencies still cover every request. Closed-loop
-  (fixed concurrency) replays only.
+  kept as `*_tpm_full_run`, and the run reports `steady_state_window_s` and
+  `steady_state_fraction`. Two slot figures answer different questions:
+  `steady_state_slot_utilization` is the share of slot time requests held
+  inside the steady window; it should be close to 1, and clearly below 1 means
+  slots stood empty while requests waited (the load generator did not keep
+  up). `slot_utilization_full_run` covers the whole run, ramp-down included, so
+  it reads below 1 on a healthy run and says nothing about the load generator.
+  Latencies still cover every request. Closed-loop (fixed concurrency) replays
+  only.
 
 ### Timed replay (`schedule: timed`)
 

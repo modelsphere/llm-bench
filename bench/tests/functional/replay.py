@@ -617,22 +617,31 @@ def steady_state_metrics(
     rest, in proportion to how much of each falls inside the window. The full
     run's figures stay as *_tpm_full_run; latencies are left as they are.
 
-    Also reported: the window's length and its share of the run, and
-    slot_utilization, the share of the whole run's slot time (concurrency x
-    wall time) that requests held: below 1 by the ramp-down at the end.
+    Also reported: the window's length and its share of the run, and two slot
+    figures that answer different questions:
+    - steady_state_slot_utilization: inside the window, the share of slot time
+      (concurrency x window) that requests held. Every slot should be busy
+      there, so a value clearly below 1 means slots stood empty while requests
+      were waiting to be sent: the load generator (or its retries) did not
+      keep up, and the engine was not given its full concurrency.
+    - slot_utilization_full_run: the same over the whole run. It also counts
+      the ramp-down at the end, where slots drain and a long last request
+      holds the run open, so it reads below 1 on a healthy run and says
+      nothing about the load generator.
     """
     out: Dict[str, Any] = {
         "steady_state_applied": 0,
         "steady_state_window_s": None,
         "steady_state_fraction": None,
-        "slot_utilization": None,
+        "steady_state_slot_utilization": None,
+        "slot_utilization_full_run": None,
     }
     for key in ("input_tpm", "output_tpm", "cached_tpm", "uncached_input_tpm"):
         out[f"{key}_full_run"] = full.get(key)
-    held = sum(r["slot_ended_s"] - r["slot_started_s"] for r in results
-               if r and r.get("slot_started_s") is not None and r.get("slot_ended_s") is not None)
+    slots = [(r["slot_started_s"], r["slot_ended_s"]) for r in results
+             if r and r.get("slot_started_s") is not None and r.get("slot_ended_s") is not None]
     if wall_time_s > 0 and concurrency > 0:
-        out["slot_utilization"] = held / (concurrency * wall_time_s)
+        out["slot_utilization_full_run"] = sum(e - b for b, e in slots) / (concurrency * wall_time_s)
     window = steady_state_window(results, concurrency)
     if window is None:
         logger.warning("[replay] steady_state_only: the batch never kept all %d slots busy; "
@@ -667,6 +676,7 @@ def steady_state_metrics(
         "steady_state_applied": 1,
         "steady_state_window_s": w1 - w0,
         "steady_state_fraction": (w1 - w0) / wall_time_s if wall_time_s > 0 else None,
+        "steady_state_slot_utilization": sum(_overlap(b, e, w0, w1) for b, e in slots) / (concurrency * (w1 - w0)),
         "input_tpm": tokens["input"] / minutes,
         "output_tpm": tokens["output"] / minutes,
         "cached_tpm": tokens["cached"] / minutes,

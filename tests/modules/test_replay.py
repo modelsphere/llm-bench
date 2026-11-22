@@ -853,8 +853,19 @@ def test_steady_metrics_drop_the_ramp_down_tail():
     # Inside 0-10 s: nine short requests fully (5400 tokens), the long one not yet.
     assert out["input_tpm"] == pytest.approx(5400 / (10 / 60))
     assert out["input_tpm_full_run"] == full["input_tpm"]
-    # Slots held: 9 x 2 s + 30 s over 2 slots x 40 s.
-    assert out["slot_utilization"] == pytest.approx(48 / 80)
+    # Over the whole run, the ramp-down counts: 9 x 2 s + 30 s over 2 slots x 40 s.
+    assert out["slot_utilization_full_run"] == pytest.approx(48 / 80)
+    # Inside the window the slots were busy but for 8-10 s on one of them.
+    assert out["steady_state_slot_utilization"] == pytest.approx(18 / 20)
+
+
+def test_steady_slot_utilization_shows_a_load_generator_that_falls_behind():
+    # Two slots, each left empty for 1 s between requests although requests
+    # are waiting: the engine got two-thirds of its concurrency.
+    rs = [_slot(t, t + 2) for t in (0, 0, 3, 3, 6, 6)] + [_slot(9, 11)]
+    out = steady_state_metrics(rs, 2, 11.0, {})
+    assert steady_state_window(rs, 2) == (0, 9)
+    assert out["steady_state_slot_utilization"] == pytest.approx(12 / 18)
 
 
 def test_steady_metrics_split_input_and_output_at_the_first_token():
@@ -896,7 +907,8 @@ def test_steady_state_metrics_registered():
     cls = get_module("replay")
     names = {d.name for d in cls.metrics_descriptors}
     cfg_keys = {c.key for c in cls.default_metric_configs}
-    new = {"steady_state_applied", "steady_state_window_s", "steady_state_fraction", "slot_utilization",
+    new = {"steady_state_applied", "steady_state_window_s", "steady_state_fraction",
+           "steady_state_slot_utilization", "slot_utilization_full_run",
            "input_tpm_full_run", "output_tpm_full_run", "cached_tpm_full_run", "uncached_input_tpm_full_run"}
     assert new <= names and new <= cfg_keys
 
@@ -920,4 +932,5 @@ def test_replay_steady_state_end_to_end(mock_endpoint, tmp_path):
     assert m["steady_state_applied"] == 1
     assert 0 < m["steady_state_fraction"] <= 1
     assert m["input_tpm"] > 0 and m["input_tpm_full_run"] > 0
-    assert 0 < m["slot_utilization"] <= 1.0001
+    assert 0 < m["slot_utilization_full_run"] <= 1.0001
+    assert 0 < m["steady_state_slot_utilization"] <= 1.0001
