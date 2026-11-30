@@ -92,6 +92,32 @@ class BFCLV4Params(BaseModel):
     allow_request_failures: bool = Field(
         False, description="Score cases interrupted by HTTP request failures as incorrect."
     )
+    max_tokens: int = Field(
+        65536, ge=1, le=1_048_576,
+        description=(
+            "Output token cap on every request. A reply that reaches it is a model failure "
+            "(a loop): its case ends and is scored as failed in every category, and it counts "
+            "in loop_rate. Set well above the longest legitimate reply."
+        ),
+    )
+    temperature: float | Literal["model"] | None = Field(
+        None,
+        description=(
+            "Sampling temperature. Unset = the official BFCL value (0.001); a number replaces "
+            "it; 'model' sends none, so the server's default (the model's generation config) applies."
+        ),
+    )
+    top_p: float | None = Field(
+        None, ge=0, le=1, description="top_p to send. Unset = none sent (the server's default)."
+    )
+    max_infra_failure_rate: float | None = Field(
+        0.02, ge=0, le=1,
+        description=(
+            "With allow_request_failures: the largest share of cases whose requests failed at the "
+            "endpoint or network (after retries) for the run to still be scored. Above it the run "
+            "fails as an infrastructure failure instead of reporting a low accuracy. Unset = no limit."
+        ),
+    )
     export_replay_trace: bool = False
     probe_endpoint: bool = Field(
         False,
@@ -104,6 +130,8 @@ class BFCLV4Params(BaseModel):
 
     @model_validator(mode="after")
     def validate_case_count(self):
+        if isinstance(self.temperature, (int, float)) and not 0 <= self.temperature <= 2:
+            raise ValueError("temperature must be within [0, 2], or 'model'")
         if self.task_set == "bfcl-v4-smoke-v1" and self.case_selection != "head":
             raise ValueError("bfcl-v4-smoke-v1 has fixed cases; case_selection must be head")
         if self.task_set == "bfcl-v4-smoke-v1" and self.cases_per_category != 1:
@@ -235,6 +263,17 @@ class BFCLV4Module(TestModule):
             ("request_error_count", "", False),
             ("retry_count", "", False),
             ("infra_error_count", "", False),
+            ("loop_rate", "", False),
+            ("loop_case_count", "", False),
+            ("capped_reply_count", "", False),
+            ("loop_rate_simple_python", "", False),
+            ("loop_rate_multi_turn_base", "", False),
+            ("loop_rate_multi_turn_long_context", "", False),
+            ("loop_rate_multiple", "", False),
+            ("loop_rate_parallel", "", False),
+            ("loop_rate_irrelevance", "", False),
+            ("infra_failure_rate", "", False),
+            ("infra_failed_case_count", "", False),
             ("case_count", "", True),
             ("case_count_simple_python", "", True),
             ("case_count_multi_turn_base", "", True),
@@ -516,9 +555,18 @@ class BFCLV4Module(TestModule):
             logger.info("BFCL cases selected context=%s case_count=%s categories=%s",
                         json.dumps(context), sum(len(ids) for ids in manifest["cases"].values()),
                         ",".join(manifest["cases"]))
+            if isinstance(params.temperature, (int, float)):
+                manifest["temperature"] = params.temperature
             manifest.update(
                 concurrency=params.concurrency,
-                handler_version="llmbench-stream-v2",
+                # v3: every request carries max_tokens; a capped reply fails its
+                # case as a loop; infra failures are counted apart.
+                handler_version="llmbench-stream-v3",
+                max_tokens=params.max_tokens,
+                sampling={
+                    "temperature": "model" if params.temperature == "model" else manifest["temperature"],
+                    "top_p": params.top_p,
+                },
                 request_timeout_seconds=params.request_timeout_seconds,
                 retry_policy={
                     "max_retries": params.request_retries,
@@ -549,6 +597,12 @@ class BFCLV4Module(TestModule):
                 "request_retries": params.request_retries,
                 "export_trace": params.export_replay_trace,
                 "identity": identity,
+                "max_tokens": params.max_tokens,
+                "temperature": params.temperature,
+                "top_p": params.top_p,
+                "max_infra_failure_rate": (
+                    params.max_infra_failure_rate if params.allow_request_failures else None
+                ),
             }
             _write_json(config_path, config)
             config_path.chmod(0o600)

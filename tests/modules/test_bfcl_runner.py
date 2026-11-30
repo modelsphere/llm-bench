@@ -424,3 +424,63 @@ class RunnerTests(unittest.TestCase):
                 [(0, 1, 503), (0, 2, 200)],
             )
             self.assertEqual(aggregate_metrics(events)["infra_error_count"], 0)
+
+
+class TokenCapAndFailureSeparationTests(unittest.TestCase):
+    def test_sampling_overrides_on_the_request_body(self):
+        from bench.bfcl.runner import apply_sampling
+
+        body = {"temperature": 0.001, "messages": []}
+        self.assertEqual(
+            apply_sampling(dict(body), {"max_tokens": 65536}),
+            {"temperature": 0.001, "messages": [], "max_tokens": 65536},
+        )
+        self.assertEqual(apply_sampling(dict(body), {"temperature": 1.0})["temperature"], 1.0)
+        self.assertNotIn("temperature", apply_sampling(dict(body), {"temperature": "model"}))
+        self.assertEqual(apply_sampling(dict(body), {"top_p": 0.95})["top_p"], 0.95)
+        self.assertNotIn("top_p", apply_sampling(dict(body), {}))
+        self.assertNotIn(
+            "max_completion_tokens",
+            apply_sampling({"max_completion_tokens": 10}, {"max_tokens": 20}),
+        )
+
+    def test_capped_cases_need_agreeing_request_and_case_events(self):
+        from bench.bfcl.runner import read_capped_cases
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = {"irrelevance": ["irrelevance_0", "irrelevance_1"]}
+            requests = [
+                {"case_id": "irrelevance_0", "request_index": 0, "status": "success", "capped": True},
+                {"case_id": "irrelevance_1", "request_index": 0, "status": "success"},
+                {"case_id": "irrelevance_1", "request_index": 0, "phase": "probe",
+                 "status": "success", "capped": True},
+            ]
+            outcomes = [
+                {"case_id": "irrelevance_0", "status": "reply_capped", "request_count": 1},
+                {"case_id": "irrelevance_1", "status": "generated", "request_count": 1},
+            ]
+            (root / "request_events.jsonl").write_text("\n".join(map(json.dumps, requests)))
+            (root / "case_events.jsonl").write_text("\n".join(map(json.dumps, outcomes)))
+            self.assertEqual(read_capped_cases(root, cases), {"irrelevance_0"})
+            # A capped reply is a successful request: it is not an infra failure.
+            _, _, failed = read_generation_events(root, cases, allow_request_failures=False)
+            self.assertEqual(failed, set())
+
+            outcomes[0]["status"] = "generated"
+            (root / "case_events.jsonl").write_text("\n".join(map(json.dumps, outcomes)))
+            with self.assertRaisesRegex(ValueError, "capped-reply telemetry"):
+                read_capped_cases(root, cases)
+
+    def test_capped_case_error_rows_are_expected_not_inference_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expected = {"irrelevance": ["irrelevance_0", "irrelevance_1"]}
+            (root / "BFCL_v4_irrelevance_result.json").write_text(
+                json.dumps({"id": "irrelevance_0", "result": "Error during inference: capped",
+                            "traceback": "ReplyCapped"}) + "\n"
+                + json.dumps({"id": "irrelevance_1", "result": []}) + "\n"
+            )
+            check_generated_cases(root, expected, request_failed_cases={"irrelevance_0"})
+            with self.assertRaisesRegex(ValueError, "inference failed"):
+                check_generated_cases(root, expected, request_failed_cases=set())

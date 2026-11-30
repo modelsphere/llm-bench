@@ -25,6 +25,37 @@ class RequestFailed(RuntimeError):
     """A request with an HTTP, transport, or incomplete-stream failure."""
 
 
+class ReplyCapped(RuntimeError):
+    """The model's reply ran into the per-request output token cap.
+
+    A model failure, not an infrastructure one: the request itself succeeded.
+    The case ends there and is scored as failed in every category (an empty
+    reply would otherwise pass an irrelevance case), and counts as a loop.
+    """
+
+
+def apply_sampling(body, config):
+    """The protocol's output cap and sampling overrides on one request body.
+
+    `max_tokens` caps every reply, so a runaway generation ends at a fixed
+    length instead of at the wall-clock timeout (which depends on the engine's
+    speed). `temperature`: absent keeps the manifest's (the CLI's) value, a
+    number replaces it, "model" removes it so the server's own default (the
+    model's generation config) applies. `top_p` likewise, absent = not sent.
+    """
+    if config.get("max_tokens"):
+        body.pop("max_completion_tokens", None)
+        body["max_tokens"] = config["max_tokens"]
+    temperature = config.get("temperature")
+    if temperature == "model":
+        body.pop("temperature", None)
+    elif temperature is not None:
+        body["temperature"] = temperature
+    if config.get("top_p") is not None:
+        body["top_p"] = config["top_p"]
+    return body
+
+
 def score_results(root, cases):
     """The pinned evaluator records only failures after its aggregate header."""
     results = []
@@ -143,6 +174,8 @@ def handler_class(base, config, root, *, phase="generate"):
             except Exception as exc:
                 if isinstance(exc, RequestFailed):
                     status = "request_failed"
+                elif isinstance(exc, ReplyCapped):
+                    status = "reply_capped"
                 diagnostic = exception_details(exc)
                 raise
             finally:
@@ -169,7 +202,9 @@ def handler_class(base, config, root, *, phase="generate"):
                 "phase": phase,
             }
             context["request_index"] += 1
-            body = {**kwargs, "stream": True, "stream_options": {"include_usage": True}}
+            body = apply_sampling(
+                {**kwargs, "stream": True, "stream_options": {"include_usage": True}}, config
+            )
             if trace:
                 trace.write(body, identity)
             deadline = time.monotonic() + config["timeout"]
@@ -212,7 +247,10 @@ def handler_class(base, config, root, *, phase="generate"):
                         event["tool_call_observed"] = bool(tool_ids)
                         observed_ids.update(tool_ids)
                     event.update(status="success", http_status=200)
-                    return completion, metrics["latency_seconds"]
+                    if metrics.get("finish_reason") != "length":
+                        return completion, metrics["latency_seconds"]
+                    # The request succeeded; the reply hit the token cap.
+                    event["capped"] = True
                 except Exception as exc:
                     status = getattr(exc, "status_code", None)
                     event["error_type"] = type(exc).__name__
@@ -245,6 +283,8 @@ def handler_class(base, config, root, *, phase="generate"):
                     events.write(event)
                     if stream is not None:
                         stream.close()
+                if event.get("capped"):
+                    raise ReplyCapped("BFCL reply reached the output token cap")
                 time.sleep(delay)
 
     return StreamingHandler
@@ -284,6 +324,29 @@ def read_generation_events(root, cases, *, allow_request_failures):
     elif failed_cases:
         raise ValueError("BFCL generation contains unsuccessful model calls")
     return events, timing, failed_cases
+
+
+def read_capped_cases(root, cases):
+    """Cases a reply of which ran into the output token cap: model failures.
+
+    The request events (a successful request flagged `capped`) and the case
+    events (status `reply_capped`) must agree, or the telemetry is not trusted.
+    """
+    def rows(name):
+        path = root / name
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    expected = {case_id for ids in cases.values() for case_id in ids}
+    from_requests = {
+        e["case_id"] for e in rows("request_events.jsonl")
+        if e.get("capped") and e.get("phase", "generate") == "generate"
+    }
+    from_cases = {e["case_id"] for e in rows("case_events.jsonl") if e.get("status") == "reply_capped"}
+    if from_requests != from_cases or not from_cases <= expected:
+        raise ValueError("BFCL capped-reply telemetry disagrees with case outcomes")
+    return from_cases
 
 
 def select_tail_cases(root):
@@ -378,8 +441,12 @@ def run_phase(phase, root):
             _, _, failed_cases = read_generation_events(
                 root, manifest["cases"], allow_request_failures=True
             )
+        capped_cases = (
+            read_capped_cases(root, manifest["cases"]) if phase == "generate" else set()
+        )
         check_generated_cases(
-            root / "result" / REGISTRY_KEY, manifest["cases"], request_failed_cases=failed_cases
+            root / "result" / REGISTRY_KEY, manifest["cases"],
+            request_failed_cases=failed_cases | capped_cases,
         )
         if phase == "probe":
             return
@@ -391,9 +458,21 @@ def run_phase(phase, root):
         events, case_timing, failed_cases = read_generation_events(
             root, manifest["cases"], allow_request_failures=allow_request_failures
         )
+        capped_cases = read_capped_cases(root, manifest["cases"])
         check_generated_cases(
-            root / "result" / REGISTRY_KEY, manifest["cases"], request_failed_cases=failed_cases
+            root / "result" / REGISTRY_KEY, manifest["cases"],
+            request_failed_cases=failed_cases | capped_cases,
         )
+        total_cases = sum(len(ids) for ids in manifest["cases"].values())
+        limit = config.get("max_infra_failure_rate")
+        if failed_cases and limit is not None and len(failed_cases) / total_cases > limit:
+            # Too much of the run lost to the endpoint or the network to be a
+            # measurement of the model: no score rather than a low one.
+            raise DiagnosticError(
+                "BFCL infrastructure failures exceed the allowed rate",
+                "infra_failure_rate_exceeded",
+                infra_failed_cases=len(failed_cases), case_count=total_cases, limit=limit,
+            )
         stage("evaluate")
         started = time.monotonic()
         try:
@@ -414,7 +493,7 @@ def run_phase(phase, root):
             frames = [
                 (frame["file"], frame["function"]) for frame in exception_details(exc)["frames"]
             ]
-            if not failed_cases or frames[-2:] != [
+            if not (failed_cases or capped_cases) or frames[-2:] != [
                 ("eval_runner_helper.py", "get_cost_latency_info"), ("statistics.py", "stdev")
             ]:
                 raise
@@ -427,10 +506,14 @@ def run_phase(phase, root):
         with (root / "case_results.jsonl").open("w") as output:
             for case in cases:
                 timing = case_timing[case["case_id"]]
+                # BFCL can accept an inference error as no tool call in
+                # irrelevance cases, so neither kind of failure may pass.
                 if case["case_id"] in failed_cases:
-                    # BFCL can accept an inference error as no tool call in irrelevance cases.
                     case["success"] = False
                     case["request_failed"] = True
+                if case["case_id"] in capped_cases:
+                    case["success"] = False
+                    case["reply_capped"] = True
                 case["request_count"] = timing["request_count"]
                 case["wall_seconds"] = (
                     timing["finished_monotonic"] - timing["started_monotonic"]
@@ -448,11 +531,25 @@ def run_phase(phase, root):
             grading_wall_seconds=grading_seconds,
             passed_cases_per_hour=passed * 3600 / generation_seconds,
         )
+        # Model failures and infrastructure failures, kept apart: a loop is a
+        # reply that ran into the token cap (the request succeeded); an infra
+        # failure is a case whose request never completed after its retries.
+        metrics.update(
+            loop_case_count=len(capped_cases),
+            loop_rate=len(capped_cases) / len(cases),
+            capped_reply_count=sum(
+                1 for e in events
+                if e.get("capped") and e.get("phase", "generate") == "generate"
+            ),
+            infra_failed_case_count=len(failed_cases),
+            infra_failure_rate=len(failed_cases) / len(cases),
+        )
         for category, expected in manifest["cases"].items():
             metrics[f"case_count_{category}"] = len(expected)
             metrics[f"accuracy_{category}"] = sum(
                 case["success"] for case in cases if case["category"] == category
             ) / len(expected)
+            metrics[f"loop_rate_{category}"] = len(capped_cases & set(expected)) / len(expected)
         if config.get("export_trace"):
             import hashlib
 
