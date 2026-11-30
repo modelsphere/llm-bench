@@ -254,3 +254,30 @@ def test_a_retried_request_is_counted(tmp_path, monkeypatch):
     monkeypatch.setattr(test, "_preflight_tool_check", lambda make_iter: None)
     m = test.run().metrics
     assert m["retried_requests"] == 1 and m["retry_attempts"] == 2
+
+
+def test_put_back_requests_are_reported_apart_from_the_admitted_ones():
+    """A dataset built with include_rejected marks the gateway's 429s it put
+    back (`timing.origin`); the replay reports them on their own."""
+    from types import SimpleNamespace
+
+    from bench.tests.functional.replay import ReplayTest
+
+    origins = ["", "rejected", "rejected", "retried", "", "rejected"]
+    records = [SimpleNamespace(timing={"at_s": float(i), "origin": o} if o else {"at_s": float(i)})
+               for i, o in enumerate(origins)]
+    results = [
+        {"due_s": 0.0, "success": True, "total_ms": 100.0},
+        {"due_s": 1.0, "success": True, "total_ms": 900.0},
+        {"due_s": 2.0, "success": False, "total_ms": None},
+        {"due_s": 3.0, "success": True, "total_ms": 300.0},
+        {"due_s": 4.0, "success": True, "total_ms": 200.0},
+        {"due_s": 5.0, "success": True, "total_ms": 700.0},
+    ]
+    m = ReplayTest._rejected_metrics(records, results, list(range(1, 6)))   # line 0 in the warm-up
+    assert m["rejected_requests"] == 3 and m["retried_requests"] == 1
+    assert m["rejected_error_rate"] == pytest.approx(1 / 3)
+    assert m["rejected_e2e_p50_ms"] == pytest.approx(800.0)
+    assert m["admitted_e2e_p50_ms"] == pytest.approx(250.0)
+    plain = [SimpleNamespace(timing={"at_s": 0.0})]
+    assert ReplayTest._rejected_metrics(plain, results[:1], [0]) == {}

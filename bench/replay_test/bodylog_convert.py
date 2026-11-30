@@ -466,9 +466,13 @@ def convert_record(
     strip: "StripPolicy | None" = None,
     fixes: "Counter | None" = None,
     bad_images: str = "drop",
+    keep_4xx: bool = False,
 ) -> "tuple[dict | None, str | None]":
     """Convert ONE bodylog capture (nested — call `unflatten` first for a
     VictoriaLogs row) into a MatchedRequest dict.
+
+    `keep_4xx` keeps a capture the gateway answered with a 4xx (`clean` drops
+    it otherwise).
 
     Returns `(record, None)` on success or `(None, drop_reason)` — the reason
     strings are the CLI's counter names, so both callers report identically.
@@ -510,7 +514,9 @@ def convert_record(
 
     if clean:
         status = capture.get("status")
-        if isinstance(status, int) and 400 <= status < 500:
+        # keep_4xx: a timed build puts the gateway's 429s back as requests
+        # that arrived (app.datasets.rejected); their body is the request.
+        if isinstance(status, int) and 400 <= status < 500 and not keep_4xx:
             return None, "orig_4xx"
         pre_fix = sum(fixes.values())
         reason = clean_request_json(

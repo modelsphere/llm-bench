@@ -553,6 +553,13 @@ class ReplayModule(TestModule):
         MetricDescriptor("max_in_flight_hit",            "In-flight Cap Hit",     "",      "Timed replay: 1 when the in-flight safety cap made requests wait", higher_is_better=False),
         MetricDescriptor("in_flight_mean",               "In Flight (mean)",      "",      "Timed replay: requests open at once, time-weighted mean", higher_is_better=False),
         MetricDescriptor("in_flight_max",                "In Flight (max)",       "",      "Timed replay: most requests open at once", higher_is_better=False),
+        # Timed replay of a dataset built with include_rejected: the gateway's
+        # 429s put back as requests (platform/backend/app/datasets/rejected.py).
+        MetricDescriptor("rejected_requests",            "Rejected Put Back",     "",      "Timed replay: measured requests production's gateway had rejected (429) and the dataset put back at the time they arrived. 0 when the dataset has none", higher_is_better=True),
+        MetricDescriptor("rejected_error_rate",          "Rejected Error Rate",   "%",     "Timed replay: fraction of the put-back requests that errored on this engine", higher_is_better=False),
+        MetricDescriptor("rejected_e2e_p50_ms",          "Rejected E2E P50",      "ms",    "Timed replay: latency of the put-back requests, median (their output lengths are estimated)", higher_is_better=False),
+        MetricDescriptor("admitted_e2e_p50_ms",          "Admitted E2E P50",      "ms",    "Timed replay: latency of the requests production served, median, with the put-back ones running alongside", higher_is_better=False),
+        MetricDescriptor("retried_requests",             "Retries Moved",         "",      "Timed replay: measured requests that production served only after rejecting them, sent at their first rejection", higher_is_better=True),
         MetricDescriptor("cache_flushed",                "Cache Flushed",         "",      "Timed replay: 1 when the engine confirmed a prefix cache flush before the replay", higher_is_better=True),
         # Equivalent throughput (bench/replay_test/equivalent.py). Timed replay
         # only; None when the dataset's timing gives nothing to weight with.
@@ -672,6 +679,7 @@ class ReplayModule(TestModule):
         "session_time_mean_s", "sessions_measured", "measured_requests", "warmup_requests",
         "schedule_s", "replay_s", "schedule_lag_p99_s", "fell_behind", "max_in_flight_hit",
         "in_flight_mean", "in_flight_max", "cache_flushed",
+        "rejected_requests", "rejected_error_rate", "rejected_e2e_p50_ms", "admitted_e2e_p50_ms", "retried_requests",
         "equivalent_tpm", "equivalent_tpm_logged", "equivalent_coverage", "equivalent_busy_share",
         "equivalent_size_matched", "equivalent_size_r2", "equivalent_little_error", "equivalent_levels",
     )] + [

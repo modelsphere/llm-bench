@@ -1335,8 +1335,33 @@ class ReplayTest(BaseTest):
             "in_flight_mean": stats["in_flight_mean"],
             "in_flight_max": stats["in_flight_max"],
         })
+        metrics.update(self._rejected_metrics(records, results, measured_idx))
         metrics.update(self._equivalent_metrics(records, results))
         return metrics
+
+    @staticmethod
+    def _rejected_metrics(records: List[MatchedRequest], results: List[Dict],
+                          measured_idx: List[int]) -> Dict[str, Any]:
+        """The requests a dataset built with include_rejected put back (the
+        gateway's 429s, `timing.origin == "rejected"`) apart from the ones
+        production served. Empty when the dataset has none."""
+        origin = [((r.timing or {}).get("origin") or "") for r in records]
+        if not any(origin):
+            return {}
+        added = [results[i] for i in measured_idx if origin[i] == "rejected"]
+        admitted = [results[i] for i in measured_idx if origin[i] != "rejected"]
+
+        def p50(rows):
+            v = sorted(r["total_ms"] for r in rows if r.get("success") and r.get("total_ms") is not None)
+            return percentile(v, 0.50) if v else None
+        ran = [r for r in added if r.get("due_s") is not None]
+        return {
+            "rejected_requests": len(added),
+            "rejected_error_rate": (sum(1 for r in ran if not r.get("success")) / len(ran)) if ran else None,
+            "rejected_e2e_p50_ms": p50(added),
+            "admitted_e2e_p50_ms": p50(admitted),
+            "retried_requests": sum(1 for i in measured_idx if origin[i] == "retried"),
+        }
 
     def _equivalent_metrics(self, records: List[MatchedRequest], results: List[Dict]) -> Dict[str, Any]:
         """Equivalent throughput (bench/replay_test/equivalent.py): the run's

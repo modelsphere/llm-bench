@@ -82,6 +82,8 @@ class ProfileBase(ProfileSource):
     layout: Literal["sampled", "timed"] = "sampled"
     session_field: str = Field(default="", max_length=200)
     max_idle_gap_s: float = Field(default=5.0, ge=0.0, le=3600.0)
+    # timed only: also put back the requests the gateway rejected (429).
+    include_rejected: bool = False
     window_timezone: str = Field(default="UTC", max_length=64)
     subwindow_minutes: int = Field(default=60, ge=1, le=24 * 60)
     sample_size: int = Field(default=2000, ge=1, le=1_000_000)
@@ -157,6 +159,7 @@ class ProfileUpdate(BaseModel):
     layout: Literal["sampled", "timed"] | None = None
     session_field: str | None = Field(default=None, max_length=200)
     max_idle_gap_s: float | None = Field(default=None, ge=0.0, le=3600.0)
+    include_rejected: bool | None = None
     window_timezone: str | None = Field(default=None, max_length=64)
     subwindow_minutes: int | None = Field(default=None, ge=1, le=24 * 60)
     sample_size: int | None = Field(default=None, ge=1, le=1_000_000)

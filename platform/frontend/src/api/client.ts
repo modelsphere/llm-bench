@@ -403,6 +403,17 @@ export interface ReplayDatasetCurrent {
     c_target: number
     missing_share: number
     session_source: Record<string, number>
+    // include_rejected only: the gateway's 429s put back (app.datasets.rejected).
+    rejected?: {
+      rows_429: number
+      turns: number
+      added: number
+      added_share: number | null
+      moved: number
+      backend_share?: number
+      outcomes?: Record<string, number>
+      output_source?: Record<string, number>
+    }
   } | null
 }
 
@@ -491,6 +502,7 @@ export interface ReplayDatasetProfile {
   layout?: "sampled" | "timed"
   session_field?: string
   max_idle_gap_s?: number
+  include_rejected?: boolean
   window_timezone: string
   subwindow_minutes: number
   sample_size: number

@@ -80,6 +80,7 @@ _PROFILE_FIELDS = (
     "window_timezone", "subwindow_minutes", "sample_size", "oversample_factor",
     "max_carry_multiple", "max_bytes", "clean", "max_model_len", "keep_response_body",
     "compress", "header_denylist", "layout", "session_field", "max_idle_gap_s",
+    "include_rejected",
     "min_records", "min_buckets", "schedule_interval_hours", "schedule_anchor_hour",
     "max_age_hours", "keep_builds", "min_retain_hours",
 )

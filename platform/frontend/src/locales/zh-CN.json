@@ -544,7 +544,10 @@
     "fSessionFieldHint": "日志中 session id 所在的字段（用点号分隔）。留空则按消息前缀重建 session。",
     "fMaxIdleGap": "最长空闲间隔（秒）",
     "fMaxIdleGapHint": "没有请求在处理的时段会被缩短到这个长度，空闲的一小时几分钟就能回放完。",
-    "timedLine": "{requests} 个请求，{sessions} 个 session，{following}% 接在前一轮之后；{real} 分钟的流量回放只需 {replay} 分钟；一般并发 {c}。"
+    "fIncludeRejected": "包含被拒绝的请求 (429)",
+    "fIncludeRejectedHint": "把窗口内被 gateway 限流拒绝的请求也按到达时间放回，回放看到的是原始到达的流量，而不只是被放行的部分。重试只算一次；输出长度是估算的。",
+    "timedLine": "{requests} 个请求，{sessions} 个 session，{following}% 接在前一轮之后；{real} 分钟的流量回放只需 {replay} 分钟；一般并发 {c}。",
+    "rejectedLine": "被拒绝 (429)：{rows} 次拒绝 = {turns} 个请求；放回 {added} 个（相对已服务的 +{share}%），{moved} 个后来成功的重试移到首次到达的时间。"
   },
   "users": {
     "subtitle": "只有超级管理员可以任命或撤销管理员。超级管理员角色需在后端直接授予，此处不可操作。",

@@ -31,6 +31,7 @@ import math
 import os
 import random
 import shutil
+import statistics
 import time
 import zlib
 from collections import Counter
@@ -51,9 +52,9 @@ from bench.replay_test.bodylog_convert import (
 )
 from bench.replay_test.log_replay_tool import load_extract_jsonl, percentile
 
-from app.datasets import load_profile, timed
-from app.datasets.sources import LogSource, as_source
-from app.datasets.victorialogs import LogFilters
+from app.datasets import load_profile, rejected, timed
+from app.datasets.sources import LogSource, _backend_of, as_source
+from app.datasets.victorialogs import LogFilters, escape_value
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,11 @@ TIMED_FETCH_SECONDS = 30
 # A timed build missing more of its window than this is not published: the
 # replay would apply a fraction of production's load.
 TIMED_MAX_MISSING_SHARE = 0.25
+# include_rejected: a rejected request's retries are looked for this long after
+# its first 429 (in the window, and after it for the sessions' later turns).
+REJECTED_FOLLOW_S = 1800.0
+# Sessions per query when reading the rejected requests' sessions.
+REJECTED_SESSIONS_PER_QUERY = 50
 
 
 def time_pieces(start: datetime, end: datetime, seconds: float) -> list[tuple[datetime, datetime]]:
@@ -149,6 +155,9 @@ class BuildProfile:
     session_field: str = ""
     # Timed layout: an idle stretch longer than this is shortened to it.
     max_idle_gap_s: float = 5.0
+    # Timed layout: also put back the requests the gateway rejected (429) in
+    # the window, so a replay sees the raw arrivals (app.datasets.rejected).
+    include_rejected: bool = False
 
     def tzinfo(self):
         try:
@@ -618,6 +627,9 @@ def _collect_timed(
     pad_after = timedelta(seconds=min(3600.0, longest_in + 5))
     rows: list[timed.Row] = []
     dropped: Counter = Counter()
+    # include_rejected: what the window's served requests tell about them.
+    window_reqs: list[rejected.WindowRequest] = []
+    window_models: Counter = Counter()
     placeholders_before = stats.fixes["image_placeholder"]
     def window_rows():
         for piece_start, piece_end in time_pieces(w_start - timedelta(seconds=60), w_end + pad_after,
@@ -651,6 +663,11 @@ def _collect_timed(
             except ValueError:
                 body = {}
         messages = body.get("messages") if isinstance(body, dict) else None
+        if profile.include_rejected:
+            window_reqs.append(rejected.WindowRequest(
+                index=len(rows), start=t0, session=str(sid or ""), key=rejected.turn_key(messages)[0]))
+            if isinstance(body, dict) and body.get("model"):
+                window_models[str(body["model"])] += 1
         # Kept small: the hashes linking needs, not the messages, and the
         # record as a compressed line. A quarter hour of agent traffic is
         # gigabytes as parsed records (it ran the builder out of memory).
@@ -667,9 +684,26 @@ def _collect_timed(
             f"({fetch_stats['fetched']} rows fetched, dropped {dict(dropped)}): a replay of it would "
             "apply a fraction of production's load — keeping the previous build")
 
-    # 3. Sessions, idle gaps, lines.
+    # 3. The requests the gateway rejected in the window, put back.
+    rejected_summary = None
+    if profile.include_rejected:
+        rejected_summary = _add_rejected(
+            source, profile, rows, window_reqs, window_models, w_start, w_end, win,
+            strip=strip, stats=stats, say=say, stop=stop, build_id=build_id)
+
+    # 4. Sessions, idle gaps, lines.
     sources = timed.link_sessions(rows)
     gaps = timed.remove_gaps(rows, max(0.0, profile.max_idle_gap_s))
+    for r in rows:
+        # Production never ran an added request, and ran a moved one later
+        # than it now goes out: neither has a logged latency on this timeline
+        # (equivalent throughput reads production's load from at_s + rt_s).
+        if r.timing.get("origin") == "rejected":
+            r.timing["rt_s_est"] = r.timing.pop("rt_s", None)
+            r.timing["rt_s"] = None
+        elif r.timing.get("origin") == "retried":
+            r.timing["rt_s_logged"] = r.timing.get("rt_s")
+            r.timing["rt_s"] = None
     def lines():
         # One record expanded at a time, its timing added.
         for r in rows:
@@ -689,10 +723,160 @@ def _collect_timed(
                placeholder_images=stats.fixes["image_placeholder"] - placeholders_before,
                missing={**dict(dropped),
                         "not_fetched": max(0, win["requests"] - len(rows) - sum(dropped.values()))})
+    if rejected_summary is not None:
+        out["rejected"] = rejected_summary
+        # The counts above are of the served requests; added ones are on top.
+        out["missing"]["not_fetched"] = max(
+            0, win["requests"] - (len(rows) - rejected_summary["added"]) - sum(dropped.values()))
+        out["missing_share"] = max(0.0, 1 - (len(rows) - rejected_summary["added"]) / win["requests"]) \
+            if win["requests"] else 0.0
     say(f"timed: {out['requests']} requests in {out['sessions']} sessions, "
         f"{out['following_share']:.0%} follow an earlier turn; {out['window_s']:.0f}s of traffic "
         f"replays in {out['replay_s']:.0f}s")
     return lines(), out
+
+
+def _add_rejected(
+    source: "LogSource",
+    profile: BuildProfile,
+    rows: "list[timed.Row]",
+    window_reqs: "list[rejected.WindowRequest]",
+    window_models: Counter,
+    w_start: datetime,
+    w_end: datetime,
+    win: dict,
+    *,
+    strip: StripPolicy,
+    stats: ConvertStats,
+    say: ProgressFn,
+    stop: StopFn,
+    build_id: str,
+) -> dict:
+    """Put the window's rejected requests back (app.datasets.rejected): read
+    the model's 429s, their sessions' later requests, decide, then move the
+    retries already in `rows` and append the added requests to it."""
+    models = list(profile.filters.models) or [m for m, _ in window_models.most_common()]
+    if not models:
+        say("rejected: the window's requests name no model; none put back")
+        return {"rows_429": 0, "turns": 0, "added": 0, "moved": 0, "outcomes": {},
+                "note": "no model to read rejections for"}
+    base = replace(profile.filters, models=models, forwarded_to=[])
+
+    # 1. The 429s, kept as compressed raw rows: only the added ones are converted.
+    attempts: list[rejected.Attempt] = []
+    for piece_start, piece_end in time_pieces(w_start, w_end, TIMED_FETCH_SECONDS):
+        for row in source.iter_window(replace(base, statuses=["429"], exclude_truncated=True),
+                                      piece_start, piece_end):
+            if stop():
+                raise BuildAborted("stopped while reading rejected requests")
+            t0 = load_profile._ts(row.get("ts"))
+            if t0 is None or not (win["start"] <= t0 < win["end"]):
+                continue
+            sid = load_profile._get(row, profile.session_field) if profile.session_field else None
+            attempts.append(rejected.Attempt(
+                start=t0, session=str(sid or ""), key=rejected.turn_key(_messages_of(row))[0],
+                payload=zlib.compress(json.dumps(row, ensure_ascii=False).encode("utf-8"), 6)))
+    turns = rejected.collapse(attempts, REJECTED_FOLLOW_S)
+    say(f"rejected: {len(attempts)} 429s of {', '.join(models)} in the window, {len(turns)} rejected requests")
+
+    # 2. Their sessions' later requests, any backend of the model, up to the
+    # follow time after the window: where a retry was served, and the replies
+    # that tell an added request's output length.
+    seen: list[rejected.Seen] = []
+    sessions = sorted({t.session for t in turns if t.session})
+    if profile.session_field and sessions:
+        for i in range(0, len(sessions), REJECTED_SESSIONS_PER_QUERY):
+            chunk = sessions[i:i + REJECTED_SESSIONS_PER_QUERY]
+            wanted = set(chunk)
+            clause = f"{profile.session_field}:in({', '.join(escape_value(s) for s in chunk)})"
+            extra = f"({base.extra}) AND {clause}" if base.extra.strip() else clause
+            filters = replace(base, statuses=["200", "429"], exclude_truncated=False, extra=extra)
+            for piece_start, piece_end in time_pieces(w_start, w_end + timedelta(seconds=REJECTED_FOLLOW_S),
+                                                      TIMED_FETCH_SECONDS * 4):
+                for row in source.iter_window(filters, piece_start, piece_end):
+                    if stop():
+                        raise BuildAborted("stopped while reading rejected requests' sessions")
+                    sid = str(load_profile._get(row, profile.session_field) or "")
+                    t = load_profile._ts(row.get("ts"))
+                    if sid not in wanted or t is None:
+                        continue      # a source that ignores `extra` (bodylog files)
+                    key, answers = rejected.turn_key(_messages_of(row))
+                    usage = (row.get("resp_meta") or {}).get("usage") or {}
+                    out = load_profile._num(usage.get("completion_tokens"))
+                    seen.append(rejected.Seen(
+                        start=t, session=sid, key=key, status=str(row.get("status", "")),
+                        backend=_backend_of(row), output_tokens=int(out) if out else None, answers=answers))
+
+    # 3. This backend's share of the model's served requests in the window.
+    share, share_note = 1.0, ""
+    if profile.filters.forwarded_to:
+        try:
+            counts = source.top_values(replace(base, statuses=["200"], exclude_truncated=False),
+                                       w_start, w_end, "forwarded_to", 500)
+            total = sum(n for _v, n in counts)
+            share = min(1.0, win["requests"] / total) if total else 1.0
+        except Exception as exc:  # noqa: BLE001 - an unknown share keeps every rejection
+            share_note = f"backend share unknown ({type(exc).__name__}); every rejection kept"
+            logger.warning("[feed:%s] %s", profile.name, share_note)
+
+    pool = [int(r.payload[1][3]) for r in rows if isinstance(r.payload[1][3], (int, float)) and r.payload[1][3] > 0]
+    rts = [r.rt for r in rows if r.rt > 0]
+    plan = rejected.resolve(
+        turns, window_reqs, seen, backend=profile.filters.forwarded_to or None, share=share,
+        follow_s=REJECTED_FOLLOW_S, pool=pool, rt_typical=statistics.median(rts) if rts else 1.0,
+        draw=random.Random(f"{profile.name}:{build_id}:rejected"))
+
+    # 4. Apply: move the retries, append the added requests.
+    for index, (first, n_attempts) in plan.shift.items():
+        r = rows[index]
+        r.timing.update(origin="retried", rejected={"waited_s": round(r.start - first, 3), "attempts": n_attempts})
+        r.start = first
+    unconvertible = Counter()
+    kept: list[rejected.Added] = []
+    for a in plan.added:
+        row = json.loads(zlib.decompress(a.turn.payload))
+        record, reason = convert_record(
+            row, source_file=f"{profile.name}:{build_id}:rejected", line_no=len(rows) + 1,
+            clean=profile.clean, budget=profile.budget, strip=strip, fixes=stats.fixes,
+            bad_images="placeholder", keep_4xx=True)
+        if record is None:
+            unconvertible[reason] += 1
+            continue
+        # The length the replay fixes this request's output to (no response
+        # was ever produced): see rejected.resolve.
+        payload = record.setdefault("raw_payload", {})
+        meta = payload.get("resp_meta") if isinstance(payload.get("resp_meta"), dict) else {}
+        payload["resp_meta"] = {**meta, "usage": {"completion_tokens": a.output_tokens}}
+        body = record.get("request_json")
+        messages = body.get("messages") if isinstance(body, dict) else None
+        rows.append(timed.Row(
+            start=a.turn.start, rt=a.rt, session=a.turn.session,
+            hashes=timed.message_hashes(messages if isinstance(messages, list) else None),
+            payload=(zlib.compress(dumps_record(record).encode("utf-8"), 6), _record_facts(record)),
+            timing={"origin": "rejected",
+                    "rejected": {"attempts": a.turn.attempts, "output_source": a.output_source}}))
+        kept.append(a)
+    plan.added = kept
+    out = rejected.summarize(plan, attempts=len(attempts), turns=len(turns), share=share,
+                             served=len(rows) - len(kept))
+    if unconvertible:
+        out["unconvertible"] = dict(unconvertible)
+    if share_note:
+        out["note"] = share_note
+    say(f"rejected: {len(kept)} put back (share {share:.0%} of the model's traffic), "
+        f"{len(plan.shift)} served retries moved to their first 429; outcomes {dict(plan.outcomes)}")
+    return out
+
+
+def _messages_of(row: dict) -> "list | None":
+    body = row.get("req_body")
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return None
+    msgs = body.get("messages") if isinstance(body, dict) else None
+    return msgs if isinstance(msgs, list) else None
 
 
 def measure_load(

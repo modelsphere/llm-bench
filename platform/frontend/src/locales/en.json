@@ -544,7 +544,10 @@
     "fSessionFieldHint": "Where the logs keep a session id, as a dotted field. Empty: sessions are rebuilt from message prefixes.",
     "fMaxIdleGap": "Longest idle gap (s)",
     "fMaxIdleGapHint": "Stretches with nothing in flight are shortened to this, so a quiet hour replays in minutes.",
-    "timedLine": "{requests} requests in {sessions} sessions, {following}% follow an earlier turn; {real} min of traffic replays in {replay} min; typical {c} in flight."
+    "fIncludeRejected": "Include rejected requests (429)",
+    "fIncludeRejectedHint": "Also put back the requests the gateway's limit rejected in the window, at the time they arrived, so the replay sees the raw arrivals and not only what was admitted. Retries are counted once; output lengths are estimated.",
+    "timedLine": "{requests} requests in {sessions} sessions, {following}% follow an earlier turn; {real} min of traffic replays in {replay} min; typical {c} in flight.",
+    "rejectedLine": "Rejected (429): {rows} rejections = {turns} requests; {added} put back (+{share}% on the served ones), {moved} served retries moved to when they first arrived."
   },
   "users": {
     "subtitle": "Only super admins can promote or revoke admins. The super admin role is granted directly in the backend, not here.",

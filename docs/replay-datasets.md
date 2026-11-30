@@ -385,6 +385,56 @@ its session, but its prefill is lighter than production's.
 window chosen, and `missing_share`, the requests of the window that are not in
 the file (unreplayable bodies, truncated captures).
 
+#### Rejected requests (`include_rejected`)
+
+A timed dataset holds what one backend served. When the gateway's
+concurrency limit rejects requests (429), the backend never sees them: a
+replay of its 200s shows the load the limit let through, not the load that
+arrived. With `"include_rejected": true` (timed layout only) the builder also
+reads the model's 429s in the window and puts them back:
+
+- **Retries count once.** The 429s of one session with the same messages
+  (system messages ignored: some clients stamp the time into them) within
+  30 minutes of the first are one rejected request. Without a session id, the
+  same messages alone.
+- **A retry this backend served in the window moves.** That request is already
+  in the dataset; it arrived at its first 429, so it goes out then
+  (`timing.origin: "retried"`, `timing.rejected.waited_s`).
+- **A retry another backend served** is that backend's request: left out. The
+  builder sees this only for requests with a session id, by reading the
+  sessions' later requests (up to 30 minutes after the window).
+- **Everything else is added** at the time it arrived
+  (`timing.origin: "rejected"`), for this backend's share of the model's
+  served requests in the window: a 429 names no backend, and a stable hash of
+  the request picks which ones, so a rebuild picks the same.
+
+An added request was never answered, so the length the replay fixes its
+output to (`fixed_output_lengths`) is taken, in order, from: its retry served
+after the window; the reply a later request of its session carries
+(characters × tokens per character, calibrated on the session's served turns,
+0.65 without enough of them); or a draw from the window's served requests.
+`timing.rejected.output_source` says which. A draw is not exact for one
+request but right on average: on served requests of the busiest 429 hours of
+three production models, the estimated total output tokens per hour came out
+within 0–2 % overall and 5–10 % per hour. It is not capped at the request's
+`max_tokens` (capping pulled the total down by about 8 %).
+
+Added and moved requests carry `rt_s: null` (an added one's assumed latency
+is `rt_s_est`, a moved one's logged latency `rt_s_logged`): production never
+ran the one and ran the other later, so equivalent throughput does not read
+them as production's load. They still run in the replay, and a later turn of
+the session waits for them.
+
+`current.timed.rejected` summarizes it: the 429s read (`rows_429`), the
+requests they collapse into (`turns`), the `outcomes` (`retry_in_window`,
+`served_by_another_backend`, `another_backends_share`, `added`), `added`,
+`moved`, `added_share` (added against the served requests: the load the limit
+kept away from this backend), `backend_share`, and where the output lengths
+came from. A timed replay of such a dataset reports `rejected_requests`,
+`rejected_error_rate`, `rejected_e2e_p50_ms` and `admitted_e2e_p50_ms` (the
+served ones, with the added ones running alongside) on top of the usual
+metrics, which cover every request.
+
 ## 6. Point a benchmark at the profile
 
 Set the replay module's params in the benchmark (admin API or the editor):
