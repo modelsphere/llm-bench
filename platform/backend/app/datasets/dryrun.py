@@ -28,6 +28,7 @@ import argparse
 import json
 import logging
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -54,6 +55,9 @@ def main() -> None:
     ap.add_argument("--sample-size", type=int, default=0, help="Override the profile's sample_size")
     ap.add_argument("--window-hours", type=int, default=0, help="Override the profile's window_hours")
     ap.add_argument("--seed", type=int, default=1, help="Sampling seed (default 1, reproducible)")
+    ap.add_argument("--end", default="",
+                    help="Build the window ending at this time (ISO 8601, UTC unless it names a zone) "
+                         "instead of now: to try a profile on a past stretch of traffic")
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -68,14 +72,19 @@ def main() -> None:
         client = source_for(args.source_type, args.source)
     except LogSourceError as exc:
         raise SystemExit(str(exc))
-    start, end = window_bounds(profile)
+    now = None
+    if args.end:
+        now = datetime.fromisoformat(args.end)
+        now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    start, end = window_bounds(profile, now)
+    print(f"window: {start.isoformat()} -> {end.isoformat()}", flush=True)
 
     if args.probe:
         print(json.dumps(client.probe(profile.filters, start, end), indent=2, ensure_ascii=False))
         return
 
     result = build_dataset(
-        client, profile, feed_root=args.feed_root, seed=args.seed,
+        client, profile, feed_root=args.feed_root, seed=args.seed, now=now,
         progress=lambda msg: print(f"  {msg}", flush=True),
     )
     print(f"\nstatus: {result.status}")
