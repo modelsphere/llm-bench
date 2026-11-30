@@ -864,7 +864,8 @@ def _add_rejected(
     if share_note:
         out["note"] = share_note
     say(f"rejected: {len(kept)} put back (share {share:.0%} of the model's traffic), "
-        f"{len(plan.shift)} served retries moved to their first 429; outcomes {dict(plan.outcomes)}")
+        f"{len(plan.shift)} served retries moved to their first 429; outcomes {dict(plan.outcomes)}"
+        + (f"; not replayable {dict(unconvertible)}" if unconvertible else ""))
     return out
 
 
