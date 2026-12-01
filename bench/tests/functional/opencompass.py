@@ -112,6 +112,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from bench.context_limit import parse_context_overflow
 from bench.result import TestResult
 from bench.tests.base import BaseTest
 from utils.api import join_endpoint
@@ -1424,6 +1425,7 @@ def _run_benchmark(
     # reply ran into max_tokens (the request succeeded) vs one whose request
     # raised (HTTP error, timeout, refused input).
     cutoff_so_far = 0
+    refit_so_far = 0   # samples whose prompt was shortened to fit the context
 
     # Per-request generation-performance accumulators (updated single-threaded in
     # the as_completed loop below, so no extra locking needed).
@@ -1438,19 +1440,46 @@ def _run_benchmark(
     # here, rather than making every other evaluator carry unused parameters.
     eval_wants_coords = len(inspect.signature(evaluate).parameters) >= 4
     cutoff_scores_zero = _CUTOFF_SCORES_ZERO.get()
+    # A builder that takes `fit` can shorten its prompt: when the server refuses
+    # one as longer than the context window, it is built again from the
+    # server's own token count and sent again (the benchmark counts with
+    # another tokenizer). Up to two times; then the refusal stands.
+    can_fit = "fit" in inspect.signature(build_messages).parameters
+
+    def _complete_fitted(item):
+        fit, refits = 1.0, 0
+        while True:
+            msgs = build_messages(item, fit=fit) if can_fit else build_messages(item)
+            try:
+                response, perf = _chat_complete(
+                    api_url, model, api_key, msgs,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    timeout=request_timeout,
+                    stream=stream,
+                )
+                perf["refits"] = refits
+                return response, perf
+            except Exception as exc:
+                overflow = (
+                    parse_context_overflow(str(exc))
+                    if can_fit and refits < 2 and getattr(getattr(exc, "response", None), "status_code", None) == 400
+                    else None
+                )
+                if overflow is None:
+                    raise
+                window, prompt_tokens = overflow
+                room = window - max_tokens - 256
+                if room <= 0 or prompt_tokens <= 0:
+                    raise
+                fit *= 0.98 * room / prompt_tokens
+                refits += 1
 
     def _infer_and_eval(idx: int, s: int) -> Tuple[int, int, bool, str, Optional[str], Dict[str, Any]]:
         item = items[idx]
-        msgs = build_messages(item)
         try:
-            response, perf = _chat_complete(
-                api_url, model, api_key, msgs,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                timeout=request_timeout,
-                stream=stream,
-            )
+            response, perf = _complete_fitted(item)
             if cutoff_scores_zero and perf.get("finish_reason") == "length":
                 # The reply never finished: no answer, whatever its text holds.
                 return idx, s, False, response, None, perf
@@ -1502,6 +1531,8 @@ def _run_benchmark(
             else:
                 if perf.get("finish_reason") == "length":
                     cutoff_so_far += 1
+                if perf.get("refits"):
+                    refit_so_far += 1
                 if perf.get("ttft_ms") is not None:
                     ttfts.append(perf["ttft_ms"])
                 if perf.get("tpot_ms") is not None:
@@ -1618,6 +1649,7 @@ def _run_benchmark(
         "cutoff_rate": cutoff_so_far / total_tasks,
         "failed_requests": failed_so_far,
         "failed_request_rate": failed_so_far / total_tasks,
+        "refit_samples": refit_so_far,
         "cutoff_scores_zero": cutoff_scores_zero,
         "perf": perf_summary,
     }
@@ -2419,8 +2451,19 @@ def _run_longbench_v2(api_url, model, api_key, data_dir, max_workers, timeout, s
     records: List[Tuple[str, str, bool]] = []   # (difficulty, length, correct)
     rec_lock = threading.Lock()
 
-    def build(item):
-        context = _truncate_middle(item.get("context", "") or "", effective_input_tokens)
+    def build(item, fit=1.0):
+        # fit < 1 shortens the document when the server counted the prompt as
+        # longer than its window (see _run_benchmark): LongBench's own protocol
+        # truncates the middle to fit the model's context, in the model's tokens.
+        doc = item.get("context", "") or ""
+        budget = effective_input_tokens
+        if fit < 1.0:
+            # Shorten from what is actually sent: the document may already be
+            # shorter than the configured budget.
+            enc = _get_tiktoken_encoder()
+            length = len(enc.encode(doc, disallowed_special=())) if enc else len(doc) // 4
+            budget = max(1, int(min(budget or length, length) * fit))
+        context = _truncate_middle(doc, budget)
         user = (
             _LONGBENCH_TEMPLATE
             .replace("$DOC$", context.strip())
@@ -2808,7 +2851,7 @@ class OpenCompassTest(BaseTest):
                 for n, d in details.items()
                 if isinstance(d, dict) and isinstance(d.get(key), (int, float))
             }
-            for key in ("cutoff_rate", "failed_request_rate")
+            for key in ("cutoff_rate", "failed_request_rate", "refit_samples")
         }
 
         metrics: Dict[str, Any] = {
@@ -2816,6 +2859,8 @@ class OpenCompassTest(BaseTest):
             "pass_at_k": pass_at_k,
             "cutoff_rate": rates["cutoff_rate"],
             "failed_request_rate": rates["failed_request_rate"],
+            # Samples whose prompt was shortened to fit the context window.
+            "refit_samples": rates["refit_samples"],
             "details": details,
             "regressions": regressions,
             "elapsed_s": time.monotonic() - t0,

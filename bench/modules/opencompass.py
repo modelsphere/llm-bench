@@ -272,6 +272,12 @@ class OpenCompassModule(TestModule):
                          "Share of samples whose request failed at the endpoint (infrastructure)",
                          higher_is_better=False)
         for b in _ALL_BENCHMARKS
+    ] + [
+        MetricDescriptor(f"refit_samples_{b}", f"Prompts fitted · {b}", "",
+                         "Samples whose prompt the server counted as longer than its context "
+                         "window, shortened and sent again (LongBench)",
+                         higher_is_better=False)
+        for b in _ALL_BENCHMARKS
     ]
 
     default_metric_configs = [
@@ -416,7 +422,7 @@ class OpenCompassModule(TestModule):
 
         # Model failures (replies cut off at max_tokens) and infrastructure
         # failures (requests that failed), per benchmark, at top level.
-        for key in ("cutoff_rate", "failed_request_rate"):
+        for key in ("cutoff_rate", "failed_request_rate", "refit_samples"):
             for bench_name, rate in (metrics.get(key) or {}).items():
                 if isinstance(rate, (int, float)):
                     metrics[f"{key}_{bench_name}"] = rate

@@ -227,7 +227,7 @@ class BFCLProtocolParamsTest(unittest.TestCase):
         self.assertEqual(manifest["max_tokens"], 65536)
         self.assertEqual(manifest["temperature"], 0.001)
         self.assertEqual(manifest["sampling"], {"temperature": 0.001, "top_p": None})
-        self.assertEqual(manifest["handler_version"], "llmbench-stream-v3")
+        self.assertEqual(manifest["handler_version"], "llmbench-stream-v4")
         # The infra limit applies only where request failures are scored at all.
         self.assertIsNone(config["max_infra_failure_rate"])
 

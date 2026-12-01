@@ -86,7 +86,20 @@ class BFCLV4Params(BaseModel):
         default=None, ge=1, le=BFCL_SCAN_MAX_SECONDS,
         description="Scan budget in seconds; at most 47 hours including all concurrency points.",
     )
-    request_timeout_seconds: float = Field(120, ge=1, le=3600)
+    request_timeout_seconds: float = Field(
+        120, ge=1, le=3600,
+        description=(
+            "Deadline for one whole reply. A reply still streaming when it comes is a model "
+            "failure (too slow to finish: timed_out_rate), not an infrastructure one."
+        ),
+    )
+    stream_idle_timeout_seconds: float | None = Field(
+        600, ge=1, le=3600,
+        description=(
+            "Longest wait for the next part of a reply (the first token included) before the "
+            "stream counts as stalled: an infrastructure failure. Unset = the request deadline."
+        ),
+    )
     max_seconds: float = Field(1800, ge=1, le=86400)
     request_retries: int = Field(0, ge=0, le=3)
     allow_request_failures: bool = Field(
@@ -244,6 +257,10 @@ class BFCLV4Module(TestModule):
             ("ttft_p50_ms", "ms", False),
             ("ttft_p90_ms", "ms", False),
             ("ttft_p99_ms", "ms", False),
+            ("first_token_mean_ms", "ms", False),
+            ("first_token_p50_ms", "ms", False),
+            ("first_token_p90_ms", "ms", False),
+            ("first_token_p99_ms", "ms", False),
             ("request_e2e_p90_ms", "ms", False),
             ("generation_wall_seconds", "s", False),
             ("grading_wall_seconds", "s", False),
@@ -274,6 +291,11 @@ class BFCLV4Module(TestModule):
             ("loop_rate_irrelevance", "", False),
             ("infra_failure_rate", "", False),
             ("infra_failed_case_count", "", False),
+            ("timed_out_rate", "", False),
+            ("timed_out_case_count", "", False),
+            ("context_exceeded_rate", "", False),
+            ("context_exceeded_case_count", "", False),
+            ("context_refit_count", "", False),
             ("case_count", "", True),
             ("case_count_simple_python", "", True),
             ("case_count_multi_turn_base", "", True),
@@ -282,6 +304,7 @@ class BFCLV4Module(TestModule):
             ("case_count_parallel", "", True),
             ("case_count_irrelevance", "", True),
             ("ttft_sample_count", "", True),
+            ("first_token_sample_count", "", True),
             ("cache_hit_rate_first", "", True),
             ("cache_hit_rate_subsequent", "", True),
             ("cache_usage_coverage_first", "", True),
@@ -561,19 +584,26 @@ class BFCLV4Module(TestModule):
                 concurrency=params.concurrency,
                 # v3: every request carries max_tokens; a capped reply fails its
                 # case as a loop; infra failures are counted apart.
-                handler_version="llmbench-stream-v3",
+                # v4: a stalled stream (idle timeout) is an infra failure, a reply
+                # still streaming at the deadline a model failure; a request
+                # longer than the context is sent again with max_tokens fitted
+                # to the room left, and fails its case only when the
+                # conversation alone exceeds the window.
+                handler_version="llmbench-stream-v4",
                 max_tokens=params.max_tokens,
                 sampling={
                     "temperature": "model" if params.temperature == "model" else manifest["temperature"],
                     "top_p": params.top_p,
                 },
                 request_timeout_seconds=params.request_timeout_seconds,
+                stream_idle_timeout_seconds=params.stream_idle_timeout_seconds,
                 retry_policy={
                     "max_retries": params.request_retries,
                     "backoff_seconds": 0.5,
                 },
                 warmup={"requests": 0},
                 ttft_policy="text-or-tool-calls; excludes-reasoning",
+                first_token_policy="any generated token; includes-reasoning",
                 official_maximum_step_limit=20,
             )
             if params.probe_endpoint:
@@ -593,6 +623,7 @@ class BFCLV4Module(TestModule):
                 "endpoint": endpoint.api_url,
                 "model": endpoint.model,
                 "timeout": params.request_timeout_seconds,
+                "idle_timeout": params.stream_idle_timeout_seconds,
                 "concurrency": params.concurrency,
                 "request_retries": params.request_retries,
                 "export_trace": params.export_replay_trace,

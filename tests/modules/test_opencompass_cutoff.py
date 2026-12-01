@@ -85,3 +85,76 @@ def test_module_flattens_rates_and_fails_on_infra_share():
     assert ok.metrics["failed_request_rate_longbench_v2"] == 0.044
     assert bad.error and "longbench_v2 4.4%" in bad.error
     assert bad.metrics["longbench_v2"] == 0.5
+
+
+class _Refused(Exception):
+    """What _chat_complete raises for an HTTP error: the body text, and a response."""
+
+    def __init__(self, text, status):
+        super().__init__(text)
+        self.response = type("R", (), {"status_code": status})()
+
+
+OVERFLOW = (
+    '400 Bad Request: {{"object":"error","message":"Requested token count exceeds the '
+    "model's maximum context length of 1000 tokens. You requested a total of 1300 tokens: "
+    '{prompt} tokens from the input messages and 300 tokens for the completion."}}'
+)
+
+
+def test_a_prompt_longer_than_the_window_is_shortened_and_sent_again():
+    fits = []
+
+    def build(item, fit=1.0):
+        fits.append(fit)
+        return [{"role": "user", "content": "q"}]
+
+    calls = iter([_Refused(OVERFLOW.format(prompt=1000), 400), ("A", "stop")])
+
+    def chat(*args, **kwargs):
+        reply = next(calls)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply[0], {"finish_reason": reply[1], "completion_tokens": 1, "total_ms": 1.0}
+
+    with patch.object(oc, "_chat_complete", side_effect=chat):
+        r = oc._run_benchmark(
+            "toy", [{"answer": "A"}], build, lambda response, item: "A" in response,
+            "http://x/v1", "m", "", max_workers=1, request_timeout=5, max_tokens=300,
+        )
+    # room = 1000 - 300 - 256 = 444 of the 1000 the server counted, with 2% to spare
+    assert fits[0] == 1.0 and abs(fits[1] - 0.98 * 444 / 1000) < 1e-9
+    assert r["failed_requests"] == 0 and r["refit_samples"] == 1 and r["correct_samples"] == 1
+
+
+def test_other_refusals_and_builders_without_fit_are_not_retried():
+    def chat(*args, **kwargs):
+        raise _Refused(OVERFLOW.format(prompt=1000), 400)
+
+    with patch.object(oc, "_chat_complete", side_effect=chat) as sent:
+        r = oc._run_benchmark(
+            "toy", [{"answer": "A"}], lambda item: [{"role": "user", "content": "q"}],
+            lambda response, item: "A" in response,
+            "http://x/v1", "m", "", max_workers=1, request_timeout=5, max_tokens=300,
+        )
+    assert sent.call_count == 1 and r["failed_requests"] == 1
+
+
+def test_longbench_fit_shortens_a_document_already_under_the_budget():
+    captured = {}
+
+    def fake_run(name, items, build, *args, **kwargs):
+        captured["build"] = build
+        return {"score": 0.0, "total": 0}
+
+    items = [{"context": "word " * 2000, "question": "q", "answer": "A",
+              "choice_A": "a", "choice_B": "b", "choice_C": "c", "choice_D": "d"}]
+    with patch.object(oc, "_load_longbench_v2", return_value=items), \
+            patch.object(oc, "_get_model_max_len", return_value=None), \
+            patch.object(oc, "_run_benchmark", side_effect=fake_run):
+        oc._run_longbench_v2("http://x/v1", "m", "", "/data", 1, 5, 0, 300,
+                             max_input_tokens=100000)
+    build = captured["build"]
+    full = build(items[0])[0]["content"]
+    half = build(items[0], fit=0.5)[0]["content"]
+    assert len(half) < 0.6 * len(full)
