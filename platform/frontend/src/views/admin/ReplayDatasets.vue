@@ -546,7 +546,7 @@
                      class="mt-1 block w-full rounded-md border-gray-300 shadow-sm sm:text-sm" />
               <span class="text-xs text-gray-500">{{ $t('replayDs.fWindowHoursHint') }}</span>
             </label>
-            <label class="block">
+            <label v-if="editing.layout !== 'timed'" class="block">
               <span class="font-medium text-gray-700">{{ $t('replayDs.fSubwindow') }}</span>
               <input v-model.number="editing.subwindow_minutes" type="number" min="1"
                      class="mt-1 block w-full rounded-md border-gray-300 shadow-sm sm:text-sm" />
@@ -558,7 +558,7 @@
                      class="mt-1 block w-full rounded-md border-gray-300 shadow-sm sm:text-sm" />
             </label>
             <label class="block">
-              <span class="font-medium text-gray-700">{{ $t('replayDs.fSampleSize') }}</span>
+              <span class="font-medium text-gray-700">{{ editing.layout === 'timed' ? $t('replayDs.fSampleSizeTimed') : $t('replayDs.fSampleSize') }}</span>
               <input v-model.number="editing.sample_size" type="number" min="1"
                      class="mt-1 block w-full rounded-md border-gray-300 shadow-sm sm:text-sm" />
             </label>
@@ -568,7 +568,7 @@
                      class="mt-1 block w-full rounded-md border-gray-300 shadow-sm sm:text-sm" />
               <span class="text-xs text-gray-500">{{ $t('replayDs.fOversampleHint') }}</span>
             </label>
-            <label class="block">
+            <label v-if="editing.layout !== 'timed'" class="block">
               <span class="font-medium text-gray-700">{{ $t('replayDs.fMaxCarry') }}</span>
               <input v-model.number="editing.max_carry_multiple" type="number" min="1" step="1"
                      class="mt-1 block w-full rounded-md border-gray-300 shadow-sm sm:text-sm" />
@@ -580,7 +580,7 @@
                      class="mt-1 block w-full rounded-md border-gray-300 shadow-sm sm:text-sm" />
             </label>
             <!-- The per-slice cap is otherwise invisible: make the arithmetic explicit. -->
-            <div v-if="sliceCap" class="col-span-3 text-xs bg-gray-50 border border-gray-200 rounded p-2 text-gray-600">
+            <div v-if="sliceCap && editing.layout !== 'timed'" class="col-span-3 text-xs bg-gray-50 border border-gray-200 rounded p-2 text-gray-600">
               {{ $t('replayDs.sliceCapLine', {
                 slices: sliceCap.slices, base: sliceCap.baseQuota,
                 mult: Math.max(1, editing.max_carry_multiple || 1), cap: sliceCap.cap,
@@ -836,7 +836,7 @@ function blankProfile() {
     uris: ['/v1/chat/completions'], exclude_truncated: true, extra_logsql: '',
     window_hours: 24, window_timezone: 'UTC', subwindow_minutes: 60,
     sample_size: 2000, oversample_factor: 3, max_carry_multiple: 4, max_bytes: 8 * 1024 ** 3,
-    layout: 'sampled', session_field: '', max_idle_gap_s: 5, include_rejected: false,
+    layout: 'sampled', session_field: '', max_idle_gap_s: 5, include_rejected: true,
     clean: true, max_model_len: 262144, keep_response_body: false, compress: true,
     min_records: 100, min_buckets: 1,
     schedule_interval_hours: 24, schedule_anchor_hour: null,

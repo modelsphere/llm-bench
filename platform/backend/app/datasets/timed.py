@@ -235,6 +235,108 @@ def remove_gaps(rows: list[Row], max_idle_gap_s: float) -> dict[str, float]:
             "think_removed_s": round(removed_think, 1)}
 
 
+# ---------------------------------------------------------------------------
+# the load over time, for a figure
+# ---------------------------------------------------------------------------
+
+#: Bin widths (s) a series picks from: the narrowest that keeps it to
+#: SERIES_MAX_BINS bins.
+SERIES_BINS_S = (5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600)
+SERIES_MAX_BINS = 120
+#: Idle stretches listed in a series, the longest first (a quiet backend has
+#: hundreds; the summary counts them all).
+SERIES_MAX_IDLE = 60
+
+
+def _bin_width(span_s: float, max_bins: int = SERIES_MAX_BINS) -> int:
+    for w in SERIES_BINS_S:
+        if span_s / w <= max_bins:
+            return w
+    return SERIES_BINS_S[-1]
+
+
+def _in_flight(intervals: "list[tuple[float, float]]", t0: float, bin_s: int, n: int) -> list[float]:
+    """Mean requests in flight over each bin: every interval's overlap with a
+    bin, over the bin's width."""
+    acc = [0.0] * n
+    for s, e in intervals:
+        if e <= s:
+            continue
+        i = max(0, int((s - t0) // bin_s))
+        while i < n:
+            lo, hi = t0 + i * bin_s, t0 + (i + 1) * bin_s
+            if lo >= e:
+                break
+            acc[i] += max(0.0, min(e, hi) - max(s, lo))
+            i += 1
+    return [round(a / bin_s, 2) for a in acc]
+
+
+def load_series(rows: list[Row], max_idle_gap_s: float,
+                day: "list[tuple[float, float]] | None" = None) -> dict[str, Any]:
+    """The dataset's load over production's clock, binned, for a figure of
+    what was kept: arrivals per bin (served, and the rejected ones put back),
+    mean requests in flight (all of them, and the served ones alone: the gap
+    is the load the gateway's limit kept off the backend), and the idle
+    stretches the replay cuts. `day`: (start, end) of every served request of
+    the profile's window, binned coarser, for where the slice sits in it.
+
+    `rows` sorted by start, with `timing` filled (origin "rejected" for a
+    request put back, "retried" for a served retry moved to its first 429)."""
+    if not rows:
+        return {}
+    t0 = rows[0].start
+    t1 = max(r.start + r.rt for r in rows)
+    bin_s = _bin_width(t1 - t0)
+    n = max(1, math.ceil((t1 - t0) / bin_s))
+    served, put_back = [0] * n, [0] * n
+    all_spans, served_spans = [], []
+    for r in rows:
+        i = min(n - 1, int((r.start - t0) // bin_s))
+        origin = r.timing.get("origin")
+        # A moved retry arrived at its first 429: it counts as rejected on
+        # arrival, though this backend served it later.
+        (put_back if origin in ("rejected", "retried") else served)[i] += 1
+        all_spans.append((r.start, r.start + r.rt))
+        if origin != "rejected":
+            served_spans.append((r.start, r.start + r.rt))
+    # Idle stretches beyond the cap, as remove_gaps cuts them.
+    idle: list[tuple[float, float]] = []
+    busy_until = t0
+    for r in rows:
+        if r.start - busy_until > max_idle_gap_s:
+            idle.append((busy_until - t0, r.start - t0))
+        busy_until = max(busy_until, r.start + r.rt)
+    idle = sorted(sorted(idle, key=lambda g: g[0] - g[1])[:SERIES_MAX_IDLE])
+    out: dict[str, Any] = {
+        "start": datetime.fromtimestamp(t0, timezone.utc).isoformat(),
+        "bin_s": bin_s,
+        "served": served,
+        "put_back": put_back,
+        "in_flight": _in_flight(all_spans, t0, bin_s, n),
+        "in_flight_served": _in_flight(served_spans, t0, bin_s, n),
+        # Cut to max_idle_gap_s each in the replay: [from, to] s from start.
+        "idle": [[round(a, 1), round(b, 1)] for a, b in idle],
+    }
+    if day:
+        d0 = min(s for s, _ in day)
+        d1 = max(e for _, e in day)
+        dbin = _bin_width(d1 - d0, 96)
+        dn = max(1, math.ceil((d1 - d0) / dbin))
+        arrivals = [0] * dn
+        for s, _ in day:
+            arrivals[min(dn - 1, int((s - d0) // dbin))] += 1
+        out["day"] = {
+            "start": datetime.fromtimestamp(d0, timezone.utc).isoformat(),
+            "bin_s": dbin,
+            "served": arrivals,
+            "in_flight": _in_flight(day, d0, dbin, dn),
+            # Where the slice sits: [from, to] s from the day's start.
+            "slice": [round(t0 - d0, 1), round(t1 - d0, 1)],
+        }
+    return out
+
+
 def summarize(rows: list[Row], sources: dict[str, int], gaps: dict[str, float]) -> dict[str, Any]:
     sessions: dict[str, int] = {}
     for k, r in enumerate(rows):

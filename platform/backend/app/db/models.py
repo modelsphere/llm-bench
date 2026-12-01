@@ -529,7 +529,7 @@ class ReplayDatasetProfile(Base):
     max_idle_gap_s: Mapped[float] = mapped_column(Float, default=5.0, server_default=text("5.0"))
     # Timed layout: also put back the gateway's 429s of the window
     # (app.datasets.rejected), for a replay of the raw arrivals.
-    include_rejected: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    include_rejected: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     max_bytes: Mapped[int] = mapped_column(BigInteger, default=8 * 1024 ** 3,
                                            server_default=text(str(8 * 1024 ** 3)))
 

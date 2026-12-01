@@ -130,23 +130,26 @@ def test_a_later_turn_thinks_on_the_shortened_timeline():
 
 
 class _Source:
-    """Yields nested bodylog records; timing rows are the same records."""
+    """Yields nested bodylog records, filtered as the bodylog files source
+    reads the filters; timing rows are the same records."""
     timing_is_cheap = True
 
     def __init__(self, records):
         self.records = records
 
-    def _between(self, start, end):
+    def _between(self, filters, start, end):
+        from app.datasets.sources import matches
+
         for r in self.records:
             ts = datetime.fromisoformat(r["ts"]).timestamp()
-            if start.timestamp() <= ts < end.timestamp():
+            if start.timestamp() <= ts < end.timestamp() and matches(r, filters):
                 yield r
 
     def iter_timing(self, filters, start, end):
-        return self._between(start, end)
+        return self._between(filters, start, end)
 
     def iter_window(self, filters, start, end, *, limit=0):
-        return self._between(start, end)
+        return self._between(filters, start, end)
 
     def describe(self, *a, **k):
         return "fake"
@@ -193,6 +196,24 @@ def test_a_timed_build_keeps_the_window_whole_in_order(tmp_path):
     assert summary["replay_s"] < summary["window_s"] and summary["gaps"] > 0
     assert summary["missing_share"] == 0 and summary["missing"] == {"not_fetched": 0}
     assert 40 <= summary["sessions"] <= 42 and summary["turns_p50"] == 3
+    # On by default, and a log without 429s puts nothing back.
+    assert summary["rejected"]["rows_429"] == 0 and summary["rejected"]["added"] == 0
+
+    # The load over time, for the dataset's figure.
+    series = summary["series"]
+    n = len(series["served"])
+    assert 1 <= n <= timed.SERIES_MAX_BINS and n * series["bin_s"] >= summary["window_s"]
+    assert sum(series["served"]) == 120 and sum(series["put_back"]) == 0
+    assert len(series["in_flight"]) == len(series["in_flight_served"]) == n
+    assert series["in_flight"] == series["in_flight_served"] and max(series["in_flight"]) > 0
+    # The idle stretches it lists are the ones the replay cut.
+    assert series["idle"] and len(series["idle"]) == min(summary["gaps"], timed.SERIES_MAX_IDLE)
+    assert sum(b - a - 5.0 for a, b in series["idle"]) == pytest.approx(summary["removed_s"], abs=1)
+    # Where the slice sits in the profile's window.
+    day = series["day"]
+    assert sum(day["served"]) == len(recs) and len(day["served"]) <= 96
+    lo, hi = day["slice"]
+    assert 0 <= lo < hi <= len(day["served"]) * day["bin_s"]
 
     path = dataset_feed.resolve_latest(tmp_path, "timed").path
     loaded = list(load_extract_jsonl(path, lean=True))
@@ -260,8 +281,9 @@ class _PiecesSource(_Source):
         self.reads, self.keep = [], keep
 
     def iter_window(self, filters, start, end, *, limit=0):
-        self.reads.append((start, end))
-        return (r for r in self._between(start, end) if int(r["request_id"][1:]) % self.keep == 0)
+        if "429" not in filters.statuses:        # the window's reads, not the 429s'
+            self.reads.append((start, end))
+        return (r for r in self._between(filters, start, end) if int(r["request_id"][1:]) % self.keep == 0)
 
 
 def test_a_timed_window_is_read_in_short_pieces(tmp_path):

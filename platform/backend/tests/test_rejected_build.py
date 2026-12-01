@@ -151,6 +151,14 @@ def test_rejected_requests_are_put_back_moved_or_left_to_their_backend(tmp_path)
     assert recorded_completion_tokens(mv) == 77
     at = [m.timing["at_s"] for m in lines]
     assert at == sorted(at)
+    # The figure's series counts them apart: put back (the moved retry with
+    # them, as it arrived at its first 429) against the admitted ones, and the
+    # in-flight load with them above the load production carried.
+    series = summary["series"]
+    assert sum(series["put_back"]) == rej["added"] + rej["moved"]
+    assert sum(series["served"]) == served - rej["moved"]
+    assert all(a >= b for a, b in zip(series["in_flight"], series["in_flight_served"]))
+    assert sum(series["in_flight"]) > sum(series["in_flight_served"])
 
 
 def test_a_put_back_request_is_waited_on_by_its_sessions_next_turn(tmp_path):

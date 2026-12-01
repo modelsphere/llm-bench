@@ -341,14 +341,17 @@ bodies) per build. A failed reading never fails the build; it is stored as
 to parse whole records, the reading covers the build's own window instead of a
 week. Builds made before the reading existed have no `load`.
 
-### Timed datasets (`layout: timed`)
+### Timed slices (`layout: timed`)
 
-A profile with `"layout": "timed"` builds a different kind of dataset: instead
-of single requests spread over the window, **every** request of one contiguous
-stretch of it, in time order, so a replay can send them as production did and
-the engine sees production's own load.
+A profile with `"layout": "timed"` builds a different kind of dataset, a
+**timed slice**: instead of a fixed sample size of single requests spread over
+the window (`"layout": "sampled"`), **every** request of one continuous slice
+of it, in time order, so a replay can send them as production did and the
+engine sees production's own load. `sample_size` is then the number of
+requests in the slice; `subwindow_minutes` and `max_carry_multiple` do not
+apply.
 
-- **Which stretch.** The builder reads the timing of every request in the
+- **Which slice.** The builder reads the timing of every request in the
   profile's window (no bodies) and takes the run of `sample_size` consecutive
   requests whose median concurrency is closest to the backend's typical value
   (the load reading's `c_typ`), so the replay shows typical load, not a quiet
@@ -382,16 +385,27 @@ its session, but its prefill is lighter than production's.
 
 `current.timed` summarizes the build: requests, sessions,
 `following_share`, `window_s` of traffic against `replay_s` of replay, the
-window chosen, and `missing_share`, the requests of the window that are not in
+slice chosen, and `missing_share`, the requests of the slice that are not in
 the file (unreplayable bodies, truncated captures).
+
+`current.timed.series` is the slice's load over time, for a figure, binned on
+production's clock (`bin_s`, at most 120 bins from `start`): arrivals per bin
+(`served`, and `put_back` for the rejected requests below), mean requests in
+flight (`in_flight`, and `in_flight_served` for the served ones alone; the gap
+is the load the gateway's limit kept off the backend), the idle stretches the
+replay shortens (`idle`, `[from, to]` seconds from `start`, the 60 longest),
+and `day`: the served requests of the profile's whole window, coarser, with
+`slice` marking where the slice sits in it.
 
 #### Rejected requests (`include_rejected`)
 
 A timed dataset holds what one backend served. When the gateway's
 concurrency limit rejects requests (429), the backend never sees them: a
 replay of its 200s shows the load the limit let through, not the load that
-arrived. With `"include_rejected": true` (timed layout only) the builder also
-reads the model's 429s in the window and puts them back:
+arrived. With `"include_rejected": true` (timed layout only; on for a new
+profile, while a profile created before the option keeps it off until it is
+turned on) the builder also reads the model's 429s in the slice and puts them
+back:
 
 - **Retries count once.** The 429s of one session with the same messages
   (system messages ignored: some clients stamp the time into them) within

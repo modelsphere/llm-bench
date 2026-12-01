@@ -157,7 +157,7 @@ class BuildProfile:
     max_idle_gap_s: float = 5.0
     # Timed layout: also put back the requests the gateway rejected (429) in
     # the window, so a replay sees the raw arrivals (app.datasets.rejected).
-    include_rejected: bool = False
+    include_rejected: bool = True
 
     def tzinfo(self):
         try:
@@ -711,6 +711,10 @@ def _collect_timed(
             record["timing"] = r.timing
             yield dumps_record(record), r.payload[1]
     out = timed.summarize(rows, sources, gaps)
+    # The load over time, for the dataset's figure: what was kept, the
+    # rejected requests put back, the idle stretches cut, and where the slice
+    # sits in the profile's window.
+    out["series"] = timed.load_series(rows, max(0.0, profile.max_idle_gap_s), spans)
     out.update(window_start=w_start.isoformat(), window_end=w_end.isoformat(),
                requests_in_window=win["requests"], c_req_median=win["c_req_median"],
                c_target=win["c_target"], max_idle_gap_s=profile.max_idle_gap_s,

@@ -83,7 +83,7 @@ class ProfileBase(ProfileSource):
     session_field: str = Field(default="", max_length=200)
     max_idle_gap_s: float = Field(default=5.0, ge=0.0, le=3600.0)
     # timed only: also put back the requests the gateway rejected (429).
-    include_rejected: bool = False
+    include_rejected: bool = True
     window_timezone: str = Field(default="UTC", max_length=64)
     subwindow_minutes: int = Field(default=60, ge=1, le=24 * 60)
     sample_size: int = Field(default=2000, ge=1, le=1_000_000)

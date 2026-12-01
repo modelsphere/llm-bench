@@ -120,7 +120,7 @@ def profile_to_build_profile(row: ReplayDatasetProfile) -> BuildProfile:
         "layout": getattr(row, "layout", None) or "sampled",
         "session_field": getattr(row, "session_field", None) or "",
         "max_idle_gap_s": getattr(row, "max_idle_gap_s", None) if getattr(row, "max_idle_gap_s", None) is not None else 5.0,
-        "include_rejected": bool(getattr(row, "include_rejected", False)),
+        "include_rejected": bool(getattr(row, "include_rejected", True)),
     })
 
 
