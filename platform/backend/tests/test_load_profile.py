@@ -50,7 +50,7 @@ def test_fit_recovers_the_slowdown_despite_the_mix():
     assert reg["size_coefficients_s"]["per_1k_output"] == pytest.approx(4.0, abs=0.3)
     assert reg["r2_log"] > 0.8
     # Raw medians mistake size for waiting.
-    raw = {g: sorted(q[1] for q, l in zip(reqs, labels) if l == g)[1000] for g in TRUE_S}
+    raw = {g: sorted(q[1] for q, label in zip(reqs, labels) if label == g)[1000] for g in TRUE_S}
     assert raw[4] / raw[1] > 1.4 * TRUE_S[4]
 
 
