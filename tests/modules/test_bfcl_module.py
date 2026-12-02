@@ -195,3 +195,53 @@ class BFCLModuleTest(unittest.TestCase):
                     task_set="bfcl-v4-multi-turn-long-context-v1",
                     cases_per_category=count,
                 )
+
+
+class BFCLProtocolParamsTest(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict("os.environ", {"BFCL_PYTHON": sys.executable})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_with(self, params):
+        seen = {}
+        with tempfile.TemporaryDirectory() as directory:
+
+            def fake(command, **kwargs):
+                root = Path(command[-1])
+                if command[-3] == "generate":
+                    seen["config"] = json.loads((root / "config.json").read_text())
+                else:
+                    (root / "summary.json").write_text('{"metrics":{"accuracy":0.5}}')
+
+            with patch("bench.modules.bfcl_v4.run_process", side_effect=fake):
+                result = BFCLV4Module().run(EndpointConfig("http://localhost/v1", "m"), params, directory)
+        self.assertIsNone(result.error)
+        return seen["config"]
+
+    def test_default_caps_every_reply_at_64k_and_keeps_official_sampling(self):
+        config = self.run_with(BFCLV4Params())
+        self.assertEqual(config["max_tokens"], 65536)
+        self.assertIsNone(config["temperature"])
+        manifest = config["manifest"]
+        self.assertEqual(manifest["max_tokens"], 65536)
+        self.assertEqual(manifest["temperature"], 0.001)
+        self.assertEqual(manifest["sampling"], {"temperature": 0.001, "top_p": None})
+        self.assertEqual(manifest["handler_version"], "llmbench-stream-v4")
+        # The infra limit applies only where request failures are scored at all.
+        self.assertIsNone(config["max_infra_failure_rate"])
+
+    def test_sampling_params_enter_the_protocol_hash(self):
+        base = self.run_with(BFCLV4Params(allow_request_failures=True))
+        hot = self.run_with(BFCLV4Params(allow_request_failures=True, temperature=1.0, top_p=0.95))
+        model = self.run_with(BFCLV4Params(allow_request_failures=True, temperature="model"))
+        self.assertEqual(base["max_infra_failure_rate"], 0.02)
+        self.assertEqual(hot["manifest"]["temperature"], 1.0)
+        self.assertEqual(model["manifest"]["sampling"]["temperature"], "model")
+        hashes = {c["manifest"]["protocol_hash"] for c in (base, hot, model)}
+        self.assertEqual(len(hashes), 3)
+
+    def test_temperature_range(self):
+        with self.assertRaises(ValueError):
+            BFCLV4Params(temperature=3.0)
+        BFCLV4Params(temperature=0.0)

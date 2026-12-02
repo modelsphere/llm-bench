@@ -108,6 +108,22 @@ class OpenCompassParams(BaseModel):
                     "instead of decoding greedily. Off by default — k=1 stays greedy "
                     "and reproducible.",
     )
+    cutoff_scores_zero: bool = Field(
+        default=False,
+        description="Score a reply that ran into max_tokens (finish_reason 'length') as "
+                    "wrong outright. Off by default: such a reply is graded on whatever "
+                    "text it has, its reasoning when the answer is empty, which can give "
+                    "an unfinished (or looping) reply credit. Either way its share is "
+                    "reported as cutoff_rate_<benchmark>.",
+    )
+    max_failed_request_rate: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0,
+        description="Largest share of one benchmark's requests that may fail at the "
+                    "endpoint (HTTP error, timeout, refused input) for the run to stand. "
+                    "Above it the module fails as an infrastructure failure instead of "
+                    "reporting a low score. Unset = no limit (failed requests score as "
+                    "wrong, as before). Reported either way as failed_request_rate_<benchmark>.",
+    )
     stream: bool = Field(
         default=True,
         description="Stream responses (SSE) to measure per-request TTFT/TPOT and "
@@ -246,6 +262,22 @@ class OpenCompassModule(TestModule):
         MetricDescriptor("output_tps",   "Output TPS",  "tok/s", "Per-request output tokens/sec, mean",         higher_is_better=True),
         MetricDescriptor("service_tps",  "Service TPS", "tok/s", "Aggregate output tokens / inference wall time", higher_is_better=True),
         MetricDescriptor("gen_tokens",   "Gen Tokens",  "tok",   "Total output tokens generated across the suite", higher_is_better=True),
+    ] + [
+        MetricDescriptor(f"cutoff_rate_{b}", f"Cut-off rate · {b}", "",
+                         "Share of samples whose reply ran into max_tokens (a loop, or reasoning longer than the budget)",
+                         higher_is_better=False)
+        for b in _ALL_BENCHMARKS
+    ] + [
+        MetricDescriptor(f"failed_request_rate_{b}", f"Failed requests · {b}", "",
+                         "Share of samples whose request failed at the endpoint (infrastructure)",
+                         higher_is_better=False)
+        for b in _ALL_BENCHMARKS
+    ] + [
+        MetricDescriptor(f"refit_samples_{b}", f"Prompts fitted · {b}", "",
+                         "Samples whose prompt the server counted as longer than its context "
+                         "window, shortened and sent again (LongBench)",
+                         higher_is_better=False)
+        for b in _ALL_BENCHMARKS
     ]
 
     default_metric_configs = [
@@ -355,6 +387,7 @@ class OpenCompassModule(TestModule):
                 sample_temperature=p.sample_temperature,
                 sample_top_p=p.sample_top_p,
                 force_temperature=p.force_temperature,
+                cutoff_scores_zero=p.cutoff_scores_zero,
                 stream=p.stream,
                 judge_api_url=p.judge_api_url,
                 judge_model=p.judge_model,
@@ -387,8 +420,30 @@ class OpenCompassModule(TestModule):
             if isinstance(perf_val, (int, float)) and perf_key not in metrics:
                 metrics[perf_key] = perf_val
 
+        # Model failures (replies cut off at max_tokens) and infrastructure
+        # failures (requests that failed), per benchmark, at top level.
+        for key in ("cutoff_rate", "failed_request_rate", "refit_samples"):
+            for bench_name, rate in (metrics.get(key) or {}).items():
+                if isinstance(rate, (int, float)):
+                    metrics[f"{key}_{bench_name}"] = rate
+
         valid_scores = [v for v in scores_dict.values() if isinstance(v, (int, float))]
         avg = sum(valid_scores) / len(valid_scores) if valid_scores else 0.0
         progress_cb(0.99, f"Metrics collected — avg_score={avg:.3f}")
         logger.info("[opencompass] scores=%s avg=%.3f", scores_dict, avg)
-        return ModuleResult(metrics=metrics)
+        error = None
+        if p.max_failed_request_rate is not None:
+            over = {
+                name: rate for name, rate in (metrics.get("failed_request_rate") or {}).items()
+                if isinstance(rate, (int, float)) and rate > p.max_failed_request_rate
+            }
+            if over:
+                # Too many requests lost to the endpoint for the score to measure
+                # the model: an infrastructure failure, not a result.
+                error = (
+                    "infrastructure failure: failed request share above "
+                    f"{p.max_failed_request_rate:g} — "
+                    + ", ".join(f"{name} {rate:.1%}" for name, rate in sorted(over.items()))
+                )
+                logger.error("[opencompass] %s", error)
+        return ModuleResult(metrics=metrics, error=error)

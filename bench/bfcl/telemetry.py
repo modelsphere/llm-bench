@@ -112,6 +112,16 @@ def aggregate_metrics(events, wall_seconds=None):
     result["ttft_mean_ms"] = 1000 * mean(ttft) if ttft else None
     result["ttft_sample_count"] = len(ttft)
     result["ttft_coverage"] = len(ttft) / len(successes) if successes else 0
+    # First generated token of any kind, reasoning included: the engine's own
+    # time to first token. ttft_* above is the time to the first answer token,
+    # which for a thinking model includes its whole thinking.
+    first = [
+        e["first_token_seconds"] for e in successes if e.get("first_token_seconds") is not None
+    ]
+    for percentile in (50, 90, 99):
+        result[f"first_token_p{percentile}_ms"] = _percentile_ms(first, percentile)
+    result["first_token_mean_ms"] = 1000 * mean(first) if first else None
+    result["first_token_sample_count"] = len(first)
     result["request_e2e_p90_ms"] = _percentile_ms(e2e, 90)
     for suffix, group in [
         ("", successes),

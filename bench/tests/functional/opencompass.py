@@ -97,6 +97,7 @@ Mock server test (fast CI check):
 from __future__ import annotations
 
 import concurrent.futures
+import contextvars
 import hashlib
 import inspect
 import json
@@ -111,6 +112,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from bench.context_limit import parse_context_overflow
 from bench.result import TestResult
 from bench.tests.base import BaseTest
 from utils.api import join_endpoint
@@ -1358,6 +1360,15 @@ def _eval_livecodebench(response: str, row: Dict) -> bool:
 # Benchmark runner helpers
 # ---------------------------------------------------------------------------
 
+# Whether a reply cut off at max_tokens (finish_reason "length") is scored as
+# wrong outright, instead of grading whatever text it has (its reasoning, when
+# the answer field is empty). Set by OpenCompassTest.run around each benchmark;
+# read once by _run_benchmark in the calling thread.
+_CUTOFF_SCORES_ZERO: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "opencompass_cutoff_scores_zero", default=False
+)
+
+
 def _run_benchmark(
     name: str,
     items: List[Dict],
@@ -1410,6 +1421,11 @@ def _run_benchmark(
     completed = 0
     correct_so_far = 0   # correct *samples* (not items)
     failed_so_far = 0
+    # Model failures and infrastructure failures, counted apart: a sample whose
+    # reply ran into max_tokens (the request succeeded) vs one whose request
+    # raised (HTTP error, timeout, refused input).
+    cutoff_so_far = 0
+    refit_so_far = 0   # samples whose prompt was shortened to fit the context
 
     # Per-request generation-performance accumulators (updated single-threaded in
     # the as_completed loop below, so no extra locking needed).
@@ -1423,19 +1439,50 @@ def _run_benchmark(
     # avg_k samples to match `score`) declare a 4-arg signature. Detect it once,
     # here, rather than making every other evaluator carry unused parameters.
     eval_wants_coords = len(inspect.signature(evaluate).parameters) >= 4
+    cutoff_scores_zero = _CUTOFF_SCORES_ZERO.get()
+    # A builder that takes `fit` can shorten its prompt: when the server refuses
+    # one as longer than the context window, it is built again from the
+    # server's own token count and sent again (the benchmark counts with
+    # another tokenizer). Up to two times; then the refusal stands.
+    can_fit = "fit" in inspect.signature(build_messages).parameters
+
+    def _complete_fitted(item):
+        fit, refits = 1.0, 0
+        while True:
+            msgs = build_messages(item, fit=fit) if can_fit else build_messages(item)
+            try:
+                response, perf = _chat_complete(
+                    api_url, model, api_key, msgs,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    timeout=request_timeout,
+                    stream=stream,
+                )
+                perf["refits"] = refits
+                return response, perf
+            except Exception as exc:
+                overflow = (
+                    parse_context_overflow(str(exc))
+                    if can_fit and refits < 2 and getattr(getattr(exc, "response", None), "status_code", None) == 400
+                    else None
+                )
+                if overflow is None:
+                    raise
+                window, prompt_tokens = overflow
+                room = window - max_tokens - 256
+                if room <= 0 or prompt_tokens <= 0:
+                    raise
+                fit *= 0.98 * room / prompt_tokens
+                refits += 1
 
     def _infer_and_eval(idx: int, s: int) -> Tuple[int, int, bool, str, Optional[str], Dict[str, Any]]:
         item = items[idx]
-        msgs = build_messages(item)
         try:
-            response, perf = _chat_complete(
-                api_url, model, api_key, msgs,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                timeout=request_timeout,
-                stream=stream,
-            )
+            response, perf = _complete_fitted(item)
+            if cutoff_scores_zero and perf.get("finish_reason") == "length":
+                # The reply never finished: no answer, whatever its text holds.
+                return idx, s, False, response, None, perf
             correct = evaluate(response, item, idx, s) if eval_wants_coords else evaluate(response, item)
             return idx, s, bool(correct), response, None, perf
         except Exception as exc:
@@ -1482,6 +1529,10 @@ def _run_benchmark(
                 if len(error_samples) < 3:
                     error_samples.append(err)
             else:
+                if perf.get("finish_reason") == "length":
+                    cutoff_so_far += 1
+                if perf.get("refits"):
+                    refit_so_far += 1
                 if perf.get("ttft_ms") is not None:
                     ttfts.append(perf["ttft_ms"])
                 if perf.get("tpot_ms") is not None:
@@ -1564,13 +1615,15 @@ def _run_benchmark(
             "correct_samples": correct_samples,
             "elapsed_s": elapsed,
             "canceled": True,
+            "cutoff_samples": cutoff_so_far,
+            "failed_requests": failed_so_far,
             "perf": perf_summary,
         }
     logger.info(
         "[academic] %s: avg@%d=%.4f  pass@%d=%.4f  (items=%d, samples=%d, "
-        "correct_samples=%d) in %.1fs",
+        "correct_samples=%d, cut_off=%d, failed_requests=%d) in %.1fs",
         name, avg_k, avg_score, pass_k, pass_score, total, total_tasks,
-        correct_samples, elapsed,
+        correct_samples, cutoff_so_far, failed_so_far, elapsed,
     )
 
     # Log sampled responses for debugging low scores
@@ -1592,6 +1645,12 @@ def _run_benchmark(
         "total_samples": total_tasks,
         "correct_samples": correct_samples,
         "elapsed_s": elapsed,
+        "cutoff_samples": cutoff_so_far,
+        "cutoff_rate": cutoff_so_far / total_tasks,
+        "failed_requests": failed_so_far,
+        "failed_request_rate": failed_so_far / total_tasks,
+        "refit_samples": refit_so_far,
+        "cutoff_scores_zero": cutoff_scores_zero,
         "perf": perf_summary,
     }
 
@@ -2392,8 +2451,19 @@ def _run_longbench_v2(api_url, model, api_key, data_dir, max_workers, timeout, s
     records: List[Tuple[str, str, bool]] = []   # (difficulty, length, correct)
     rec_lock = threading.Lock()
 
-    def build(item):
-        context = _truncate_middle(item.get("context", "") or "", effective_input_tokens)
+    def build(item, fit=1.0):
+        # fit < 1 shortens the document when the server counted the prompt as
+        # longer than its window (see _run_benchmark): LongBench's own protocol
+        # truncates the middle to fit the model's context, in the model's tokens.
+        doc = item.get("context", "") or ""
+        budget = effective_input_tokens
+        if fit < 1.0:
+            # Shorten from what is actually sent: the document may already be
+            # shorter than the configured budget.
+            enc = _get_tiktoken_encoder()
+            length = len(enc.encode(doc, disallowed_special=())) if enc else len(doc) // 4
+            budget = max(1, int(min(budget or length, length) * fit))
+        context = _truncate_middle(doc, budget)
         user = (
             _LONGBENCH_TEMPLATE
             .replace("$DOC$", context.strip())
@@ -2516,6 +2586,7 @@ class OpenCompassTest(BaseTest):
         sample_temperature: float = SAMPLE_TEMPERATURE,
         sample_top_p: float = SAMPLE_TOP_P,
         force_temperature: bool = FORCE_TEMPERATURE,
+        cutoff_scores_zero: bool = False,
         baseline_file: str = BASELINE_FILE,
         max_regression: float = MAX_REGRESSION,
         stream: bool = True,
@@ -2579,6 +2650,7 @@ class OpenCompassTest(BaseTest):
         self.sample_top_p = sample_top_p
         # Override: apply temperature/top_p even on single-shot (k=1) benchmarks.
         self.force_temperature = force_temperature
+        self.cutoff_scores_zero = cutoff_scores_zero
         self.baseline_file = baseline_file
         self.max_regression = max_regression
         self.baseline: Dict[str, float] = self._load_baseline()
@@ -2707,21 +2779,25 @@ class OpenCompassTest(BaseTest):
                 extra = dict(max_input_tokens=self.longbench_max_input_tokens)
             try:
                 bench_t0 = time.monotonic()
-                result = runner_fn(
-                    self.api_url, self.model, self.api_key,
-                    self.data_dir, self.max_workers, self.request_timeout,
-                    sample_cap, effective_max_tokens,
-                    progress_cb=self.progress_cb,
-                    overall_fraction=idx * step,
-                    overall_step=step,
-                    cancel_event=self.cancel_event,
-                    stream=self.stream,
-                    avg_k=avg_k,
-                    pass_k=pass_k,
-                    temperature=temperature,
-                    top_p=top_p,
-                    **extra,
-                )
+                cutoff_token = _CUTOFF_SCORES_ZERO.set(self.cutoff_scores_zero)
+                try:
+                    result = runner_fn(
+                        self.api_url, self.model, self.api_key,
+                        self.data_dir, self.max_workers, self.request_timeout,
+                        sample_cap, effective_max_tokens,
+                        progress_cb=self.progress_cb,
+                        overall_fraction=idx * step,
+                        overall_step=step,
+                        cancel_event=self.cancel_event,
+                        stream=self.stream,
+                        avg_k=avg_k,
+                        pass_k=pass_k,
+                        temperature=temperature,
+                        top_p=top_p,
+                        **extra,
+                    )
+                finally:
+                    _CUTOFF_SCORES_ZERO.reset(cutoff_token)
                 if result.get("canceled"):
                     details[bench_name] = result
                     if getattr(self.cancel_event, "timed_out", False):
@@ -2766,9 +2842,25 @@ class OpenCompassTest(BaseTest):
             if isinstance(d, dict) and isinstance(d.get("pass_at_k"), (int, float))
         }
 
+        # Per benchmark, the share of samples whose reply ran into max_tokens
+        # (a model failure: a loop, or reasoning too long for the budget) and
+        # the share whose request failed (an infrastructure failure).
+        rates = {
+            key: {
+                n: d[key]
+                for n, d in details.items()
+                if isinstance(d, dict) and isinstance(d.get(key), (int, float))
+            }
+            for key in ("cutoff_rate", "failed_request_rate", "refit_samples")
+        }
+
         metrics: Dict[str, Any] = {
             "scores": scores,
             "pass_at_k": pass_at_k,
+            "cutoff_rate": rates["cutoff_rate"],
+            "failed_request_rate": rates["failed_request_rate"],
+            # Samples whose prompt was shortened to fit the context window.
+            "refit_samples": rates["refit_samples"],
             "details": details,
             "regressions": regressions,
             "elapsed_s": time.monotonic() - t0,

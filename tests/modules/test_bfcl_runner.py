@@ -424,3 +424,245 @@ class RunnerTests(unittest.TestCase):
                 [(0, 1, 503), (0, 2, 200)],
             )
             self.assertEqual(aggregate_metrics(events)["infra_error_count"], 0)
+
+
+class TokenCapAndFailureSeparationTests(unittest.TestCase):
+    def test_sampling_overrides_on_the_request_body(self):
+        from bench.bfcl.runner import apply_sampling
+
+        body = {"temperature": 0.001, "messages": []}
+        self.assertEqual(
+            apply_sampling(dict(body), {"max_tokens": 65536}),
+            {"temperature": 0.001, "messages": [], "max_tokens": 65536},
+        )
+        self.assertEqual(apply_sampling(dict(body), {"temperature": 1.0})["temperature"], 1.0)
+        self.assertNotIn("temperature", apply_sampling(dict(body), {"temperature": "model"}))
+        self.assertEqual(apply_sampling(dict(body), {"top_p": 0.95})["top_p"], 0.95)
+        self.assertNotIn("top_p", apply_sampling(dict(body), {}))
+        self.assertNotIn(
+            "max_completion_tokens",
+            apply_sampling({"max_completion_tokens": 10}, {"max_tokens": 20}),
+        )
+
+    def test_capped_cases_need_agreeing_request_and_case_events(self):
+        from bench.bfcl.runner import read_capped_cases
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = {"irrelevance": ["irrelevance_0", "irrelevance_1"]}
+            requests = [
+                {"case_id": "irrelevance_0", "request_index": 0, "status": "success", "capped": True},
+                {"case_id": "irrelevance_1", "request_index": 0, "status": "success"},
+                {"case_id": "irrelevance_1", "request_index": 0, "phase": "probe",
+                 "status": "success", "capped": True},
+            ]
+            outcomes = [
+                {"case_id": "irrelevance_0", "status": "reply_capped", "request_count": 1},
+                {"case_id": "irrelevance_1", "status": "generated", "request_count": 1},
+            ]
+            (root / "request_events.jsonl").write_text("\n".join(map(json.dumps, requests)))
+            (root / "case_events.jsonl").write_text("\n".join(map(json.dumps, outcomes)))
+            self.assertEqual(read_capped_cases(root, cases), {"irrelevance_0"})
+            # A capped reply is a successful request: it is not an infra failure.
+            _, _, failed = read_generation_events(root, cases, allow_request_failures=False)
+            self.assertEqual(failed, set())
+
+            outcomes[0]["status"] = "generated"
+            (root / "case_events.jsonl").write_text("\n".join(map(json.dumps, outcomes)))
+            with self.assertRaisesRegex(ValueError, "model-failure telemetry"):
+                read_capped_cases(root, cases)
+
+    def test_capped_case_error_rows_are_expected_not_inference_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expected = {"irrelevance": ["irrelevance_0", "irrelevance_1"]}
+            (root / "BFCL_v4_irrelevance_result.json").write_text(
+                json.dumps({"id": "irrelevance_0", "result": "Error during inference: capped",
+                            "traceback": "ReplyCapped"}) + "\n"
+                + json.dumps({"id": "irrelevance_1", "result": []}) + "\n"
+            )
+            check_generated_cases(root, expected, request_failed_cases={"irrelevance_0"})
+            with self.assertRaisesRegex(ValueError, "inference failed"):
+                check_generated_cases(root, expected, request_failed_cases=set())
+
+
+def _sse(chunks):
+    return "".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+
+def _chunk(delta, finish=None):
+    return {
+        "id": "x", "created": 0, "model": "served", "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+
+
+SGLANG_OVERFLOW = (
+    "Requested token count exceeds the model's maximum context length of 1000 tokens. "
+    "You requested a total of 1200 tokens: {prompt} tokens from the input messages and "
+    "{output} tokens for the completion. Please reduce the number of tokens in the input "
+    "messages or the completion to fit within the limit."
+)
+
+
+class ContextAndDeadlineTests(unittest.TestCase):
+    """v4: what a context overflow, a slow reply and a stalled stream count as."""
+
+    def test_overflow_text_from_sglang_and_vllm(self):
+        from bench.context_limit import parse_context_overflow
+
+        self.assertEqual(
+            parse_context_overflow(SGLANG_OVERFLOW.format(prompt=968, output=232)), (1000, 968)
+        )
+        self.assertEqual(
+            parse_context_overflow(
+                "This model's maximum context length is 32768 tokens. However, you requested "
+                "40000 tokens (35000 in the messages, 5000 in the completion)."
+            ),
+            (32768, 35000),
+        )
+        self.assertIsNone(parse_context_overflow("Bad request: unknown field"))
+        self.assertIsNone(parse_context_overflow("maximum context length is 10 tokens"))
+
+    def test_first_token_counts_reasoning_and_ttft_waits_for_the_answer(self):
+        from bench.bfcl.streaming import assemble_stream
+
+        times = iter([1.0, 2.0, 5.0, 6.0, 6.0, 6.0])
+        chunks = [
+            _chunk({"role": "assistant", "content": ""}),
+            _chunk({"reasoning_content": "thinking"}),
+            _chunk({"content": "answer"}),
+            _chunk({}, "stop"),
+        ]
+        _, metrics = assemble_stream(chunks, started=0.0, clock=lambda: next(times))
+        self.assertEqual(metrics["first_token_seconds"], 2.0)
+        self.assertEqual(metrics["ttft_seconds"], 5.0)
+
+    def _run(self, serve, *, config=None, case_id="multi_turn_long_context_0"):
+        import httpx
+        from openai import OpenAI
+
+        from bench.bfcl.runner import handler_class
+
+        class Base:
+            def inference(self, entry, *args):
+                return self.generate_with_backoff(model="served", messages=[])
+
+        directory = tempfile.mkdtemp()
+        root = Path(directory)
+        handler = handler_class(
+            Base,
+            {"manifest": {}, "endpoint": "http://localhost/v1", "timeout": 3,
+             "max_tokens": 500, **(config or {})},
+            root,
+        )()
+        client = OpenAI(
+            api_key="unused", max_retries=0,
+            http_client=httpx.Client(transport=httpx.MockTransport(serve)),
+        )
+        handler.client = client
+        error = None
+        try:
+            handler.inference({"id": case_id}, False, False)
+        except Exception as exc:  # noqa: BLE001 - the case's outcome is what is under test
+            error = exc
+        finally:
+            client.close()
+        def rows(name):
+            return [json.loads(line) for line in (root / name).read_text().splitlines()]
+
+        return error, rows("request_events.jsonl"), rows("case_events.jsonl"), root
+
+    @unittest.skipUnless(find_spec("openai") and find_spec("httpx"), "requires the isolated BFCL SDK")
+    def test_overflow_is_sent_again_with_the_room_left(self):
+        import httpx
+
+        bodies = []
+
+        def serve(request):
+            body = json.loads(request.content)
+            bodies.append(body)
+            if len(bodies) == 1:
+                return httpx.Response(400, json={"object": "error", "message": SGLANG_OVERFLOW.format(
+                    prompt=968, output=body["max_tokens"])})
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"},
+                content=_sse([_chunk({"content": "ok"}, "stop")]),
+            )
+
+        error, requests, cases, _ = self._run(serve)
+        self.assertIsNone(error)
+        self.assertEqual([b["max_tokens"] for b in bodies], [500, 32])
+        self.assertEqual([r["status"] for r in requests], ["error", "success"])
+        self.assertEqual(requests[0]["refit_max_tokens"], 32)
+        self.assertEqual(cases[0]["status"], "generated")
+
+    @unittest.skipUnless(find_spec("openai") and find_spec("httpx"), "requires the isolated BFCL SDK")
+    def test_a_conversation_longer_than_the_window_is_a_model_failure(self):
+        import httpx
+
+        from bench.bfcl.runner import (
+            ContextExceeded,
+            read_generation_events,
+            read_model_failures,
+        )
+
+        def serve(request):
+            return httpx.Response(400, json={"object": "error", "message": SGLANG_OVERFLOW.format(
+                prompt=1100, output=500)})
+
+        error, requests, cases, root = self._run(serve)
+        self.assertIsInstance(error, ContextExceeded)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["model_failure"], "context_exceeded")
+        self.assertEqual(cases[0]["status"], "context_exceeded")
+        ids = {"multi_turn_long_context": ["multi_turn_long_context_0"]}
+        _, _, failed = read_generation_events(root, ids, allow_request_failures=True)
+        self.assertEqual(failed, set())
+        self.assertEqual(
+            read_model_failures(root, ids)["context_exceeded"], {"multi_turn_long_context_0"}
+        )
+
+    @unittest.skipUnless(find_spec("openai") and find_spec("httpx"), "requires the isolated BFCL SDK")
+    def test_a_reply_streaming_past_the_deadline_is_too_slow_not_infra(self):
+        from unittest.mock import patch
+
+        import httpx
+
+        from bench.bfcl.runner import ReplyTimedOut, read_generation_events
+
+        def serve(request):
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"},
+                content=_sse([_chunk({"reasoning_content": "x"})] * 3 + [_chunk({}, "stop")]),
+            )
+
+        clock = iter(range(0, 1000, 2))
+        with patch("bench.bfcl.runner.time.monotonic", lambda: next(clock)), \
+                patch("bench.bfcl.streaming.time.monotonic", lambda: next(clock)):
+            error, requests, cases, root = self._run(serve, config={"timeout": 3})
+        self.assertIsInstance(error, ReplyTimedOut)
+        self.assertEqual(requests[-1]["model_failure"], "timed_out")
+        self.assertEqual(cases[0]["status"], "reply_timed_out")
+        ids = {"multi_turn_long_context": ["multi_turn_long_context_0"]}
+        _, _, failed = read_generation_events(root, ids, allow_request_failures=True)
+        self.assertEqual(failed, set())
+
+    @unittest.skipUnless(find_spec("openai") and find_spec("httpx"), "requires the isolated BFCL SDK")
+    def test_a_stalled_stream_is_an_infrastructure_failure(self):
+        import httpx
+
+        from bench.bfcl.runner import RequestFailed
+
+        seen = []
+
+        def serve(request):
+            seen.append(request.extensions["timeout"])
+            raise httpx.ReadTimeout("no data", request=request)
+
+        error, requests, cases, _ = self._run(serve, config={"timeout": 3600, "idle_timeout": 5})
+        self.assertIsInstance(error, RequestFailed)
+        self.assertEqual(cases[0]["status"], "request_failed")
+        self.assertEqual(requests[0]["status"], "error")
+        # The stall limit, not the whole-reply deadline, bounds each read.
+        self.assertEqual(seen[0]["read"], 5)
