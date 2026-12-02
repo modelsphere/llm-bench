@@ -725,3 +725,212 @@ def test_run_concurrent_covers_every_record_in_order(tmp_path, monkeypatch):
     assert all(r.get("success") for r in results), "every record should be dispatched"
     # results is indexed by position — the contract _aggregate relies on.
     assert [r["request_id"] for r in results] == [f"r{i}" for i in range(25)]
+
+
+# -- fixed output lengths and the figures about the run itself -----------------
+
+from bench.replay_test.log_replay_tool import recorded_completion_tokens  # noqa: E402
+from bench.tests.functional.replay import (  # noqa: E402
+    output_length_metrics,
+    recorded_length_factor,
+    throughput_resample,
+)
+
+
+def _recorded(body: dict, completion_tokens) -> MatchedRequest:
+    rec = _record(body)
+    rec.raw_payload = {"resp_meta": {"usage": {"completion_tokens": completion_tokens}}}
+    return rec
+
+
+def test_recorded_completion_tokens_read_from_the_capture():
+    assert recorded_completion_tokens(_recorded({}, 812)) == 812
+    assert recorded_completion_tokens(_recorded({}, "40")) == 40
+    assert recorded_completion_tokens(_recorded({}, 0)) is None
+    assert recorded_completion_tokens(_record({})) is None
+
+
+def test_recorded_completion_tokens_from_a_lean_record():
+    # Lean loads (what the runner uses) drop raw_payload and keep the usage
+    # block as recorded_usage.
+    rec = _record({})
+    rec.recorded_usage = {"completion_tokens": 321}
+    assert recorded_completion_tokens(rec) == 321
+
+
+def test_fixed_output_length_forces_the_recorded_length():
+    rec = _recorded({"messages": [], "max_completion_tokens": 9000, "stop": ["</x>"], "stop_token_ids": [7]}, 812)
+    body = json.loads(build_replay_body(rec, "m", fixed_output_tokens=812))
+    assert body["max_tokens"] == 812 and body["min_tokens"] == 812 and body["ignore_eos"] is True
+    assert "stop" not in body and "stop_token_ids" not in body and "max_completion_tokens" not in body
+    # The generation cap still holds.
+    capped = json.loads(build_replay_body(rec, "m", max_generation_tokens=500, fixed_output_tokens=812))
+    assert capped["max_tokens"] == 500 and capped["min_tokens"] == 500
+    # Off: the request is as recorded.
+    plain = json.loads(build_replay_body(rec, "m"))
+    assert plain["stop"] == ["</x>"] and "ignore_eos" not in plain
+
+
+def test_fixed_output_lengths_param_and_metrics_registered():
+    cls = get_module("replay")
+    assert cls.descriptor()["params_schema"]["properties"]["fixed_output_lengths"]["default"] is False
+    names = {m["name"] for m in cls.descriptor()["metrics"]} if "metrics" in cls.descriptor() else None
+    if names is not None:
+        for n in ("throughput_resample_p05_change_pct", "throughput_resample_p95_change_pct",
+                  "recorded_length_score_factor", "output_length_match_rate"):
+            assert n in names
+
+
+def _ok(prompt, out, ttft, total, recorded=None):
+    return {"prompt_tokens": prompt, "completion_tokens": out, "ttft_ms": ttft,
+            "total_ms": total, "recorded_completion_tokens": recorded, "success": True}
+
+
+def test_throughput_resample_brackets_the_run_and_is_repeatable():
+    rows = [_ok(1000, 100 + 37 * (i % 11), 200.0, 200.0 + 10.0 * (100 + 37 * (i % 11))) for i in range(200)]
+    a = throughput_resample(rows, seed=1)
+    assert a == throughput_resample(rows, seed=1)
+    assert a["throughput_resample_requests"] == 200
+    assert a["throughput_resample_p05_change_pct"] < 0 < a["throughput_resample_p95_change_pct"]
+    # Identical requests: no range at all.
+    same = throughput_resample([_ok(1000, 300, 200.0, 3200.0)] * 50)
+    assert same["throughput_resample_p05_change_pct"] == 0 == same["throughput_resample_p95_change_pct"]
+    # Too few to say.
+    assert throughput_resample(rows[:5])["throughput_resample_p05_change_pct"] is None
+
+
+def test_recorded_length_factor_swaps_the_lengths():
+    # 10 ms per output token after a 100 ms first token; production answered
+    # twice as long. Tokens per ms: (1000+200)/(100+1990) measured,
+    # (1000+400)/(100+3990) at recorded lengths.
+    rows = [_ok(1000, 200, 100.0, 100.0 + 10.0 * 199, recorded=400)] * 10
+    f = recorded_length_factor(rows)
+    assert f["recorded_length_requests"] == 10
+    assert abs(f["recorded_length_score_factor"] - (1400 / 4090) / (1200 / 2090)) < 1e-4
+    # Already at the recorded lengths: factor 1.
+    assert recorded_length_factor([_ok(1000, 400, 100.0, 4090.0, recorded=400)])["recorded_length_score_factor"] == 1.0
+    assert recorded_length_factor([_ok(1000, 400, 100.0, 4090.0)])["recorded_length_score_factor"] is None
+
+
+def test_output_length_metrics():
+    rows = [_ok(10, 400, 1.0, 2.0, recorded=400), _ok(10, 399, 1.0, 2.0, recorded=400), _ok(10, 100, 1.0, 2.0, recorded=400), _ok(10, 50, 1.0, 2.0)]
+    m = output_length_metrics(rows, True)
+    assert m["fixed_output_lengths"] == 1 and m["requests_with_recorded_length"] == 3
+    assert abs(m["output_length_match_rate"] - 2 / 3) < 1e-9
+    assert abs(m["output_tokens_vs_recorded_ratio"] - 899 / 1200) < 1e-9
+
+
+# --- steady_state_only: throughput over the part where every slot is busy ----
+
+from bench.tests.functional.replay import steady_state_metrics, steady_state_window  # noqa: E402
+
+
+def _slot(start, end, *, prompt=1000, completion=100, cached=0, ttft_ms=None, success=True):
+    total_ms = (end - start) * 1000.0
+    return {"success": success, "slot_started_s": start, "slot_ended_s": end, "total_ms": total_ms,
+            "ttft_ms": ttft_ms, "prompt_tokens": prompt, "completion_tokens": completion, "cached_tokens": cached}
+
+
+def test_steady_window_is_from_the_last_slot_filled_to_the_last_start():
+    # Two slots, five requests; the last starts at 6 s and runs to 20 s.
+    rs = [_slot(0, 4), _slot(0.1, 3), _slot(3, 6), _slot(4, 6.5), _slot(6, 20)]
+    assert steady_state_window(rs, 2) == (0.1, 6)
+    # Never more requests than slots: no steady part.
+    assert steady_state_window(rs[:2], 2) is None
+    assert steady_state_window(rs, 5) is None
+
+
+def test_steady_metrics_drop_the_ramp_down_tail():
+    # Two slots kept busy 0-10 s by equal requests, then one long request alone
+    # to 40 s: the full run reads 4x lower than the steady part.
+    rs = [_slot(t, t + 2, prompt=600, completion=0) for t in (0, 0, 2, 2, 4, 4, 6, 6, 8)]
+    rs.append(_slot(10, 40, prompt=600 * 15, completion=0))
+    full = {"input_tpm": sum(r["prompt_tokens"] for r in rs) / (40 / 60)}
+    out = steady_state_metrics(rs, 2, 40.0, full)
+    assert out["steady_state_applied"] == 1
+    assert out["steady_state_window_s"] == 10
+    assert out["steady_state_fraction"] == 0.25
+    # Inside 0-10 s: nine short requests fully (5400 tokens), the long one not yet.
+    assert out["input_tpm"] == pytest.approx(5400 / (10 / 60))
+    assert out["input_tpm_full_run"] == full["input_tpm"]
+    # Over the whole run, the ramp-down counts: 9 x 2 s + 30 s over 2 slots x 40 s.
+    assert out["slot_utilization_full_run"] == pytest.approx(48 / 80)
+    # Inside the window the slots were busy but for 8-10 s on one of them.
+    assert out["steady_state_slot_utilization"] == pytest.approx(18 / 20)
+
+
+def test_steady_slot_utilization_shows_a_load_generator_that_falls_behind():
+    # Two slots, each left empty for 1 s between requests although requests
+    # are waiting: the engine got two-thirds of its concurrency.
+    rs = [_slot(t, t + 2) for t in (0, 0, 3, 3, 6, 6)] + [_slot(9, 11)]
+    out = steady_state_metrics(rs, 2, 11.0, {})
+    assert steady_state_window(rs, 2) == (0, 9)
+    assert out["steady_state_slot_utilization"] == pytest.approx(12 / 18)
+
+
+def test_steady_metrics_split_input_and_output_at_the_first_token():
+    # One request straddles the window's end (10 s): its prefill (2-4 s) is in,
+    # its decode (4-14 s) is 60 % in.
+    rs = [_slot(0, 10, prompt=0, completion=0), _slot(2, 14, prompt=1000, completion=100, cached=400, ttft_ms=2000),
+          _slot(10, 12, prompt=0, completion=0)]
+    out = steady_state_metrics(rs, 2, 14.0, {})
+    assert steady_state_window(rs, 2) == (2, 10)
+    minutes = 8 / 60
+    assert out["input_tpm"] == pytest.approx(1000 / minutes)
+    assert out["cached_tpm"] == pytest.approx(400 / minutes)
+    assert out["uncached_input_tpm"] == pytest.approx(600 / minutes)
+    assert out["output_tpm"] == pytest.approx(60 / minutes)
+
+
+def test_steady_metrics_leave_the_full_run_when_slots_never_fill():
+    rs = [_slot(0, 5), _slot(0, 6)]
+    out = steady_state_metrics(rs, 4, 6.0, {"input_tpm": 123.0})
+    assert out["steady_state_applied"] == 0
+    assert "input_tpm" not in out  # the caller's full-run figure stays
+    assert out["input_tpm_full_run"] == 123.0
+
+
+def test_steady_state_only_is_for_closed_loop_replays():
+    cls = get_module("replay")
+    assert cls.ParamsSchema(steady_state_only=True).steady_state_only is True
+    assert cls.ParamsSchema().steady_state_only is False
+
+    class Timed(cls.ParamsSchema):  # a schema with the timed schedule's field
+        schedule: str = "closed"
+
+    assert Timed(steady_state_only=True, schedule="closed").steady_state_only
+    with pytest.raises(Exception, match="closed-loop"):
+        Timed(steady_state_only=True, schedule="timed")
+
+
+def test_steady_state_metrics_registered():
+    cls = get_module("replay")
+    names = {d.name for d in cls.metrics_descriptors}
+    cfg_keys = {c.key for c in cls.default_metric_configs}
+    new = {"steady_state_applied", "steady_state_window_s", "steady_state_fraction",
+           "steady_state_slot_utilization", "slot_utilization_full_run",
+           "input_tpm_full_run", "output_tpm_full_run", "cached_tpm_full_run", "uncached_input_tpm_full_run"}
+    assert new <= names and new <= cfg_keys
+
+
+def test_replay_steady_state_end_to_end(mock_endpoint, tmp_path):
+    dataset_file = tmp_path / "steady.jsonl"
+    rows = []
+    for i in range(8):
+        rows.append({
+            "source_file": "test", "line_no": i + 1, "level": "info", "timestamp": "2024-01-01T00:00:00Z",
+            "request_id": f"req_{i}", "channel_id": None, "token_name": None,
+            "request_body": json.dumps({"model": "Kimi-K2.5", "max_tokens": 16, "stream": True,
+                                        "messages": [{"role": "user", "content": f"say hi {i}"}]}),
+            "request_json": None, "raw_payload": {},
+        })
+    dataset_file.write_text("\n".join(json.dumps(r) for r in rows))
+    cls = get_module("replay")
+    params = cls.ParamsSchema(dataset_path=str(dataset_file), concurrency=2, max_samples=8,
+                              request_timeout=30.0, steady_state_only=True)
+    m = cls().run(mock_endpoint, params, str(tmp_path)).metrics
+    assert m["steady_state_applied"] == 1
+    assert 0 < m["steady_state_fraction"] <= 1
+    assert m["input_tpm"] > 0 and m["input_tpm_full_run"] > 0
+    assert 0 < m["slot_utilization_full_run"] <= 1.0001
+    assert 0 < m["steady_state_slot_utilization"] <= 1.0001

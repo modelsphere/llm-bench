@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Replay: `steady_state_only`** (off by default, closed-loop replays only)
+  measures throughput over the part of the run where every concurrency slot
+  is busy, leaving out the ramp-down at the end, where one long request can
+  hold the run open. The full run's throughput is kept as `*_tpm_full_run`;
+  `steady_state_slot_utilization` says whether the load generator kept every
+  slot busy inside the steady part; `slot_utilization_full_run` covers the
+  whole run, ramp-down included.
 - **The chart installs with no values.** `secrets.secretKey`,
   `platformSecretKey`, `adminPassword` and `postgres.password` are generated on
   install when not given and kept on upgrade; `adminEmail` and

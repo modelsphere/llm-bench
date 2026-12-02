@@ -480,16 +480,17 @@
     "probeFailed": "Probe failed",
     "fWindowHours": "Window (hours)",
     "fWindowHoursHint": "24 = one day, 168 = past 7 days.",
-    "fSubwindow": "Slice (minutes)",
-    "fSubwindowHint": "The window is sampled slice by slice, so the daily traffic mix is preserved.",
+    "fSubwindow": "Sub-window (minutes)",
+    "fSubwindowHint": "The window is sampled sub-window by sub-window, so the daily traffic mix is preserved.",
     "fTimezone": "Timezone",
     "fSampleSize": "Sample size (records)",
+    "fSampleSizeTimed": "Requests in the slice",
     "fOversample": "Oversample factor",
     "fOversampleHint": "How many candidates to fetch per kept record; higher costs more download but survives a heavy drop rate.",
     "fMaxCarry": "Per-slice carry multiple",
-    "fMaxCarryHint": "A single sub-window keeps at most base_quota × this. Raise it when traffic is concentrated in a few slices, or the sample can't reach the target size.",
-    "sliceCapLine": "{slices} slices · base quota {base}/slice · per-slice cap = {base} × {mult} = {cap} records kept per slice.",
-    "sliceCapReach": "Traffic spanning fewer than {need} slices cannot reach the target sample size — raise the carry multiple, sample size, or sub-window length.",
+    "fMaxCarryHint": "A single sub-window keeps at most base_quota × this. Raise it when traffic is concentrated in a few sub-windows, or the sample can't reach the target size.",
+    "sliceCapLine": "{slices} sub-windows · base quota {base}/sub-window · per-sub-window cap = {base} × {mult} = {cap} records kept per sub-window.",
+    "sliceCapReach": "Traffic spanning fewer than {need} sub-windows cannot reach the target sample size — raise the carry multiple, sample size, or sub-window length.",
     "fMaxGb": "Max size (GB)",
     "fClean": "Clean requests for a strict backend (drop over-context and broken records, clamp max_tokens)",
     "fMaxModelLen": "Target context (tokens)",
@@ -534,7 +535,20 @@
     "importInFlightChecking": "checking records, {count} so far",
     "importSubmit": "Import",
     "importFailed": "Import failed",
-    "originUpload": "imported"
+    "originUpload": "imported",
+    "fLayout": "Kind",
+    "layoutSampled": "Fixed sample size: single requests spread over the window",
+    "layoutTimed": "Timed slice: every request of one slice of traffic, in time order, for a 1× replay",
+    "layoutTimedShort": "timed slice",
+    "fLayoutHint": "A timed slice keeps a continuous slice of traffic (Sample size requests, at typical load) with each request's send time and session, so a replay can send them as production did.",
+    "fSessionField": "Session field",
+    "fSessionFieldHint": "Where the logs keep a session id, as a dotted field. Empty: sessions are rebuilt from message prefixes.",
+    "fMaxIdleGap": "Longest idle gap (s)",
+    "fMaxIdleGapHint": "Idle stretches of the slice (nothing in flight) are shortened to this, so a quiet hour replays in minutes.",
+    "fIncludeRejected": "Include rejected requests (429)",
+    "fIncludeRejectedHint": "Also put back the requests the gateway's limit rejected in the window, at the time they arrived, so the replay sees the raw arrivals and not only what was admitted. Retries are counted once; output lengths are estimated.",
+    "timedLine": "{requests} requests in {sessions} sessions, {following}% follow an earlier turn; {real} min of traffic replays in {replay} min; typical {c} in flight.",
+    "rejectedLine": "Rejected (429): {rows} rejections = {turns} requests; {added} put back (+{share}% on the served ones), {moved} served retries moved to when they first arrived."
   },
   "users": {
     "subtitle": "Only super admins can promote or revoke admins. The super admin role is granted directly in the backend, not here.",
@@ -684,5 +698,51 @@
     "ready": "✓ Judge looks ready",
     "problems": "✗ Problems found — fix before saving",
     "runFailed": "Judge test failed to run"
+  },
+  "loadReading": {
+    "title": "Load over the last {hours} h",
+    "help": "Read from the gateway logs alone. Requests are grouped by how many others were in flight while they ran; a fitted model of request size tells how much slower the same request gets at each level. The knee is where extra load stops turning into throughput and mostly waits.",
+    "cat": {
+      "idle": "idle",
+      "moderate": "moderate",
+      "busy": "busy",
+      "unclear": "unclear"
+    },
+    "say": {
+      "idle": "Idle: only {share} of requests were served past the knee ({knee}+ in flight). The backend has room; a better config shows up as lower latency.",
+      "moderate": "Moderate: {share} of requests were served past the knee ({knee}+ in flight), where extra load mostly waits instead of adding throughput.",
+      "busy": "Busy: {share} of requests were served past the knee ({knee}+ in flight). The typical request already waits; a better config shows up as more throughput."
+    },
+    "noKnee": "Idle: latency barely grows with load, up to the {max} requests in flight production reached. No knee in sight.",
+    "idleNoOverlap": "Idle: only {share} of requests ran with two or more in flight, too few to reach any knee.",
+    "unclear": "Unclear: the model of request size does not fit this traffic well enough ({checks}). Taken at face value it would read {fitted}.",
+    "tooLittle": "Not enough traffic to read the load: {note}.",
+    "failed": "No load reading for this build: {error}",
+    "chartAria": "Slowdown of the same request and number of requests at each level of concurrency",
+    "slowdownAxis": "same request, slower by",
+    "requestsAxis": "requests",
+    "xAxis": "requests in flight while it ran",
+    "knee": "knee",
+    "tip": "{group} in flight: {requests} requests ({share} at this level or above). Same request {slowdown}× slower than at 1 (raw median {raw}×); e into this level {e}. Mean prompt {prompt} tok, output {out} tok.",
+    "typical": "typical in flight",
+    "busiest": "in flight, busiest hours",
+    "requests": "requests read",
+    "window": "window",
+    "fitTitle": "How far to trust it",
+    "check": {
+      "r2": "request size explains the latency (R² {r2} on log latency, needs 0.5)",
+      "no_drift_by_time_of_day": "no leftover pattern by time of day",
+      "halves_agree": "even and odd days give w_log at most 0.15 apart (even: {even}, odd: {odd})",
+      "single_crossing": "the curve crosses the knee once ({crossings} extra crossings)"
+    },
+    "checkShort": {
+      "r2": "low R²",
+      "no_drift_by_time_of_day": "drift by time of day",
+      "halves_agree": "halves disagree",
+      "single_crossing": "several crossings"
+    },
+    "sizeLine": "Size of a request on its own: {fixed} s + {uncached} s per 1k uncached prompt tokens + {cached} s per 1k cached + {output} s per 1k output tokens.",
+    "pastKnee": "{share} of requests past the knee",
+    "noteOnly": "(a note: does not change the reading)"
   }
 }
