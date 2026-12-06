@@ -6,7 +6,7 @@ create and manage its own rolling-dataset profiles, read and trigger the ones it
 pins, and preflight an endpoint before committing a submission. It must not
 become an admin by another name: it may not touch a benchmark or a profile
 somebody else created, see other people's benchmarks in the admin list, freeze
-datasets, or manage users.
+another account's samples, delete a dataset it did not freeze, or manage users.
 
 Every call here authenticates the way the other platform does — with its API
 key, not a website session.
@@ -233,12 +233,25 @@ def test_a_service_account_cannot_touch_someone_elses_profile(client):
     assert client.delete(f"/replay-datasets/profiles/{pid}", headers=headers).status_code == 403
     assert client.post(f"/replay-datasets/profiles/{pid}/probe", headers=headers,
                        json={"hours": 1}).status_code == 403
-    # It may see the frozen datasets, to replay one; making, importing and
-    # removing them stays an admin's job.
+    # It may see the frozen datasets, to replay one, and freeze only its own
+    # profiles' samples; importing stays an admin's job.
     assert client.get("/replay-datasets/frozen", headers=headers).status_code == 200
+    freeze = client.post(f"/replay-datasets/profiles/{pid}/builds/1/freeze", headers=headers,
+                         json={"name": "not-mine"})
+    assert freeze.status_code == 403 and "collection profiles it created" in freeze.text
     assert client.put("/replay-datasets/frozen/mine", headers=headers,
                       content=b"{}").status_code == 403
-    assert client.delete("/replay-datasets/frozen/any", headers=headers).status_code == 403
+    assert client.delete("/replay-datasets/frozen/none-such", headers=headers).status_code == 404
+
+
+def test_a_service_account_freezes_its_own_profiles_samples(client):
+    svc = _mk_user(UserRole.SERVICE)
+    headers = _key_header(svc)
+    pid = client.post("/replay-datasets/profiles", headers=headers, json=_profile_body()).json()["id"]
+    # Past the permission check: there is no such build of its profile.
+    missing = client.post(f"/replay-datasets/profiles/{pid}/builds/999999/freeze",
+                          headers=headers, json={"name": "mine"})
+    assert missing.status_code == 404, missing.text
 
 
 def test_an_ordinary_user_cannot_create_profiles(client):

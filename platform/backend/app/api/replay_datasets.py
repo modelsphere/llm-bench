@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import (
     ensure_can_manage,
+    is_admin_or_above,
     require_admin,
     require_service_or_admin,
     resolve_user_from_token,
@@ -731,10 +732,13 @@ async def freeze_build(
     profile_id: int,
     build_row_id: int,
     body: FreezeBuildRequest,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_service_or_admin),
     session: AsyncSession = Depends(get_async_session),
 ):
     """Freeze one build into a permanent dataset the rolling retention can't touch.
+    An admin freezes any profile's build; a service account, only the builds of
+    the profiles it created (a platform that samples a replica and freezes the
+    sample as one step).
 
     The build stays where it is; freezing hard-links its bytes into a stable
     `frozen/<name>.jsonl[.gz]` and returns the path an admin pastes into a
@@ -742,6 +746,7 @@ async def freeze_build(
     writer of the datasets volume); this only validates and proxies, exactly like
     'rebuild now'."""
     profile = await _get_profile(session, profile_id)
+    ensure_can_manage(admin, profile, "collection profiles")
     build = await session.get(ReplayDatasetBuild, build_row_id)
     if build is None or build.profile_id != profile.id:
         raise HTTPException(status_code=404, detail="Build not found for this profile")
@@ -796,15 +801,21 @@ async def list_frozen_datasets(
 async def delete_frozen_dataset(
     name: str,
     force: bool = False,
-    _admin: User = Depends(require_admin),
+    user: User = Depends(require_service_or_admin),
     session: AsyncSession = Depends(get_async_session),
 ):
     """Delete a frozen dataset. Refuses (409) when a `fixed` benchmark still
     points at it — deleting it would make that benchmark silently fall back to
-    the worker's default dataset — unless `force=true`."""
+    the worker's default dataset — unless `force=true`. A service account
+    deletes only what it froze (its retention, or a person asking it to)."""
     dataset = await asyncio.to_thread(_resolve_frozen, name)
     if dataset is None:
         raise HTTPException(status_code=404, detail=f"No frozen dataset named {name!r}")
+    if not is_admin_or_above(user.role) and getattr(dataset, "frozen_by", None) not in (
+        getattr(user, "username", None), getattr(user, "email", None), str(user.id),
+    ):
+        raise HTTPException(status_code=403,
+                            detail="A service account may delete only the datasets it froze")
     if not force:
         used = (await _frozen_usage(session)).get(dataset.path, [])
         if used:
