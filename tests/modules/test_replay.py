@@ -476,6 +476,8 @@ def test_replay_with_minimal_dataset(mock_endpoint, tmp_path):
     assert isinstance(result, ModuleResult)
     assert 0.0 <= result.score <= 1.0
     assert "total_requests" in result.metrics
+    p50, p90, p99 = (result.metrics.get(f"total_time_{p}_ms") for p in ("p50", "p90", "p99"))
+    assert p50 is not None and p50 <= p90 <= p99
     # Streamed requests must still surface input-token usage (the server reports
     # it on the final chunk thanks to stream_options.include_usage). Guards the
     # input_tpm / total_input_tokens pipeline against regressing back to 0.

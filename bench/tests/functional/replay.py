@@ -2568,6 +2568,7 @@ class ReplayTest(BaseTest):
             # overall ttft_* metrics.
             **ttft_bucket_metrics,
             "total_time_p50_ms": percentile(total_time_values, 0.50) if total_time_values else None,
+            "total_time_p90_ms": percentile(total_time_values, 0.90) if total_time_values else None,
             "total_time_p99_ms": percentile(total_time_values, 0.99) if total_time_values else None,
             "avg_prompt_tokens": sum(prompt_tokens_values) / len(prompt_tokens_values) if prompt_tokens_values else None,
             "avg_completion_tokens": sum(completion_tokens_values) / len(completion_tokens_values) if completion_tokens_values else None,
