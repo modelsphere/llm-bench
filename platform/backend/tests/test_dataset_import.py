@@ -17,6 +17,7 @@ from fastapi import HTTPException
 
 from bench.replay_test import dataset_feed
 from app.api import replay_datasets as api
+from app.db.models import UserRole
 
 
 def _records(n=3) -> bytes:
@@ -178,7 +179,8 @@ async def test_without_a_collector_the_backend_deletes_a_frozen_dataset(roots, a
     # datasets through the backend, so it must be able to remove them too.
     monkeypatch.setattr(api, "collector_base_url", lambda: "")
     await api.import_frozen_dataset("gone-soon", _Upload(_records()))
-    await api.delete_frozen_dataset("gone-soon", force=True, _admin=None, session=None)
+    admin = SimpleNamespace(id=1, username="ops", role=UserRole.ADMIN)
+    await api.delete_frozen_dataset("gone-soon", force=True, user=admin, session=None)
     assert dataset_feed.list_frozen(None) == []
     assert not list((roots / "frozen").glob("gone-soon*"))
 
