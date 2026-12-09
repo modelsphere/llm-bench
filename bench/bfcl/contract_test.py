@@ -207,6 +207,9 @@ def main():
                     cases_per_category=2,
                     probe_endpoint=True,
                     allow_request_failures=True,
+                    # irrelevance_0 fails on purpose (a 503): one case in ten,
+                    # over the 2% gate this run is not the place to test.
+                    max_infra_failure_rate=0.2,
                 ),
                 directory,
             )
@@ -272,7 +275,10 @@ def main():
             partial = BFCLV4Module().run(
                 EndpointConfig(endpoint, "fixture-model", "fixture-key"),
                 BFCLV4Params(
-                    allow_request_failures=True, min_ttft_coverage=1, min_usage_coverage=1
+                    allow_request_failures=True, min_ttft_coverage=1, min_usage_coverage=1,
+                    # Half of this run's two cases fails on purpose: the point
+                    # is that it is still scored, with uptime 0.5.
+                    max_infra_failure_rate=None,
                 ),
                 directory,
             )
