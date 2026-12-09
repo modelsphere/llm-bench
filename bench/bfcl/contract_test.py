@@ -247,7 +247,7 @@ def main():
             assert expanded.metrics["case_success_count"] == passed
             assert expanded.metrics["accuracy"] == passed / 10
             manifest = json.loads((expanded_attempt / "manifest.json").read_text())
-            assert manifest["handler_version"] == "llmbench-stream-v2"
+            assert manifest["handler_version"] == "llmbench-stream-v4"
             assert all(
                 ids == [f"{category}_0", f"{category}_1"]
                 for category, ids in manifest["cases"].items()
