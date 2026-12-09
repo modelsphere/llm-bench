@@ -11,9 +11,10 @@ from statistics import StatisticsError
 
 from bench.bfcl.diagnostics import DiagnosticError, exception_details, save_state
 from bench.bfcl.smoke import category_output, check_generated_cases, installed_revision
-from bench.bfcl.streaming import assemble_stream
+from bench.bfcl.streaming import StreamDeadline, assemble_stream
 from bench.bfcl.telemetry import EventWriter, aggregate_metrics, peak_concurrency
 from bench.bfcl.trace import TraceWriter
+from bench.context_limit import parse_context_overflow
 from utils.api import join_endpoint, to_base_url
 
 REVISION = "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8"
@@ -23,6 +24,61 @@ _case = contextvars.ContextVar("bfcl_case")
 
 class RequestFailed(RuntimeError):
     """A request with an HTTP, transport, or incomplete-stream failure."""
+
+
+class ModelFailure(RuntimeError):
+    """A case the model failed although the endpoint worked.
+
+    Not an infrastructure failure: the case ends there and is scored as failed
+    in every category (an empty reply would otherwise pass an irrelevance
+    case), and is counted under its own kind, never in infra_failure_rate.
+    """
+    status = "model_failure"
+
+
+class ReplyCapped(ModelFailure):
+    """The model's reply ran into the per-request output token cap: a loop."""
+    status = "reply_capped"
+
+
+class ReplyTimedOut(ModelFailure):
+    """The reply was still streaming at the request deadline: too slow to finish."""
+    status = "reply_timed_out"
+
+
+class ContextExceeded(ModelFailure):
+    """The conversation alone no longer fits the model's context window."""
+    status = "context_exceeded"
+
+
+# Request-event `model_failure` values and the case status each one ends in.
+MODEL_FAILURE_STATUS = {
+    "capped": ReplyCapped.status,
+    "timed_out": ReplyTimedOut.status,
+    "context_exceeded": ContextExceeded.status,
+}
+
+
+def apply_sampling(body, config):
+    """The protocol's output cap and sampling overrides on one request body.
+
+    `max_tokens` caps every reply, so a runaway generation ends at a fixed
+    length instead of at the wall-clock timeout (which depends on the engine's
+    speed). `temperature`: absent keeps the manifest's (the CLI's) value, a
+    number replaces it, "model" removes it so the server's own default (the
+    model's generation config) applies. `top_p` likewise, absent = not sent.
+    """
+    if config.get("max_tokens"):
+        body.pop("max_completion_tokens", None)
+        body["max_tokens"] = config["max_tokens"]
+    temperature = config.get("temperature")
+    if temperature == "model":
+        body.pop("temperature", None)
+    elif temperature is not None:
+        body["temperature"] = temperature
+    if config.get("top_p") is not None:
+        body["top_p"] = config["top_p"]
+    return body
 
 
 def score_results(root, cases):
@@ -97,6 +153,9 @@ def handler_class(base, config, root, *, phase="generate"):
 
     events = EventWriter(root / "request_events.jsonl")
     case_events = EventWriter(root / "case_events.jsonl")
+    # Longest wait for the next byte of a reply (the first one included) before
+    # the stream counts as stalled; the request deadline bounds the whole reply.
+    read_timeout = config.get("idle_timeout") or config["timeout"]
     trace = (
         TraceWriter(
             root,
@@ -120,9 +179,9 @@ def handler_class(base, config, root, *, phase="generate"):
                 "base_url": endpoint,
                 "api_key": key or "unused",
                 "max_retries": 0,
-                "timeout": config["timeout"],
+                "timeout": read_timeout,
                 "http_client": httpx.Client(
-                    timeout=config["timeout"], event_hooks={"request": [remove_auth]}
+                    timeout=read_timeout, event_hooks={"request": [remove_auth]}
                 ),
             }
 
@@ -143,6 +202,8 @@ def handler_class(base, config, root, *, phase="generate"):
             except Exception as exc:
                 if isinstance(exc, RequestFailed):
                     status = "request_failed"
+                elif isinstance(exc, ModelFailure):
+                    status = exc.status
                 diagnostic = exception_details(exc)
                 raise
             finally:
@@ -169,13 +230,19 @@ def handler_class(base, config, root, *, phase="generate"):
                 "phase": phase,
             }
             context["request_index"] += 1
-            body = {**kwargs, "stream": True, "stream_options": {"include_usage": True}}
+            body = apply_sampling(
+                {**kwargs, "stream": True, "stream_options": {"include_usage": True}}, config
+            )
             if trace:
                 trace.write(body, identity)
             deadline = time.monotonic() + config["timeout"]
             max_attempts = 1 + config.get("request_retries", 0)
-            for attempt in range(1, max_attempts + 1):
+            refitted = False
+            attempt = 0
+            while attempt < max_attempts:
+                attempt += 1
                 started = time.monotonic()
+                failure = None
                 event = {
                     **identity,
                     "http_attempt": attempt,
@@ -188,8 +255,11 @@ def handler_class(base, config, root, *, phase="generate"):
                 }
                 stream = None
                 try:
+                    # The client's timeout is per read: a stream that stops
+                    # sending for that long has stalled (an endpoint failure);
+                    # one that keeps sending past the deadline is too slow.
                     stream = self.client.chat.completions.create(
-                        **body, timeout=max(0.001, deadline - started)
+                        **body, timeout=min(read_timeout, max(0.001, deadline - started))
                     )
                     response, metrics = assemble_stream(
                         stream, started=started, deadline=deadline
@@ -212,7 +282,10 @@ def handler_class(base, config, root, *, phase="generate"):
                         event["tool_call_observed"] = bool(tool_ids)
                         observed_ids.update(tool_ids)
                     event.update(status="success", http_status=200)
-                    return completion, metrics["latency_seconds"]
+                    if metrics.get("finish_reason") != "length":
+                        return completion, metrics["latency_seconds"]
+                    # The request succeeded; the reply hit the token cap.
+                    event["capped"] = True
                 except Exception as exc:
                     status = getattr(exc, "status_code", None)
                     event["error_type"] = type(exc).__name__
@@ -220,31 +293,59 @@ def handler_class(base, config, root, *, phase="generate"):
                     event["http_status"] = (
                         status if isinstance(status, int) else (200 if stream else None)
                     )
-                    delay = 0.5 * 2 ** (attempt - 1)
-                    retryable = status == 429 or (
-                        isinstance(status, int) and 500 <= status <= 599
+                    overflow = (
+                        parse_context_overflow(str(exc)) if status == 400 else None
                     )
-                    if (
-                        stream is not None
-                        or not retryable
-                        or attempt == max_attempts
-                        or time.monotonic() + delay >= deadline
-                    ):
-                        request_failure = (
-                            isinstance(exc, (APIError, httpx.HTTPError, TimeoutError))
-                            or (isinstance(exc, DiagnosticError)
-                                and exc.code == "completion_stream_incomplete")
+                    room = None if overflow is None else overflow[0] - overflow[1]
+                    if overflow is not None:
+                        event["context_window"], event["prompt_tokens"] = overflow
+                    if isinstance(exc, StreamDeadline):
+                        # Alive and streaming, only too slow to finish in time.
+                        failure = ReplyTimedOut("BFCL reply still streaming at the deadline")
+                        event.update(status="model_failure", model_failure="timed_out")
+                    elif room is not None and room < 1:
+                        failure = ContextExceeded("BFCL conversation exceeds the context window")
+                        event.update(status="model_failure", model_failure="context_exceeded")
+                    elif room is not None and not refitted:
+                        # The output reservation, not the conversation, was too
+                        # long: send it again with the room that is left,
+                        # counted by the server's own tokenizer. Not a retry.
+                        refitted = True
+                        event["refit_max_tokens"] = room
+                        body["max_tokens"] = room
+                        max_attempts += 1
+                    else:
+                        delay = 0.5 * 2 ** (attempt - 1)
+                        retryable = status == 429 or (
+                            isinstance(status, int) and 500 <= status <= 599
                         )
-                        error_type = RequestFailed if request_failure else RuntimeError
-                        raise error_type(
-                            f"BFCL request failed: {type(exc).__name__}"
-                        ) from None
+                        if (
+                            stream is not None
+                            or not retryable
+                            or attempt == max_attempts
+                            or time.monotonic() + delay >= deadline
+                        ):
+                            request_failure = (
+                                isinstance(exc, (APIError, httpx.HTTPError, TimeoutError))
+                                or (isinstance(exc, DiagnosticError)
+                                    and exc.code == "completion_stream_incomplete")
+                            )
+                            error_type = RequestFailed if request_failure else RuntimeError
+                            raise error_type(
+                                f"BFCL request failed: {type(exc).__name__}"
+                            ) from None
                 finally:
                     event["finished_monotonic"] = time.monotonic()
                     event["latency_seconds"] = event["finished_monotonic"] - started
                     events.write(event)
                     if stream is not None:
                         stream.close()
+                if failure is not None:
+                    raise failure
+                if event.get("capped"):
+                    raise ReplyCapped("BFCL reply reached the output token cap")
+                if event.get("refit_max_tokens"):
+                    continue
                 time.sleep(delay)
 
     return StreamingHandler
@@ -266,9 +367,11 @@ def read_generation_events(root, cases, *, allow_request_failures):
     if set(timing) != expected or len(timing) != len(case_events):
         raise ValueError("BFCL case telemetry coverage mismatch")
     request_keys = {(event["case_id"], event["request_index"]) for event in events}
+    # A model failure is an answered request (the case failed on the model's
+    # side), never an unsuccessful one: it does not count as infrastructure.
     successful = {
         (event["case_id"], event["request_index"])
-        for event in events if event["status"] == "success"
+        for event in events if event["status"] in ("success", "model_failure")
     }
     failed_cases = {case_id for case_id, _ in request_keys - successful}
     if allow_request_failures:
@@ -284,6 +387,43 @@ def read_generation_events(root, cases, *, allow_request_failures):
     elif failed_cases:
         raise ValueError("BFCL generation contains unsuccessful model calls")
     return events, timing, failed_cases
+
+
+def read_model_failures(root, cases):
+    """Cases the model failed although the endpoint worked, by case status.
+
+    {"reply_capped": loops (a reply ran into the output cap), "reply_timed_out":
+    replies still streaming at the deadline, "context_exceeded": conversations
+    longer than the context window}. The request events and the case events
+    must agree, or the telemetry is not trusted.
+    """
+    def rows(name):
+        path = root / name
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    expected = {case_id for ids in cases.values() for case_id in ids}
+    from_requests = {status: set() for status in MODEL_FAILURE_STATUS.values()}
+    for event in rows("request_events.jsonl"):
+        if event.get("phase", "generate") != "generate":
+            continue
+        kind = "capped" if event.get("capped") else event.get("model_failure")
+        if kind in MODEL_FAILURE_STATUS:
+            from_requests[MODEL_FAILURE_STATUS[kind]].add(event["case_id"])
+    from_cases = {status: set() for status in MODEL_FAILURE_STATUS.values()}
+    for event in rows("case_events.jsonl"):
+        if event.get("status") in from_cases:
+            from_cases[event["status"]].add(event["case_id"])
+    every = set().union(*from_cases.values())
+    if from_requests != from_cases or not every <= expected:
+        raise ValueError("BFCL model-failure telemetry disagrees with case outcomes")
+    return from_cases
+
+
+def read_capped_cases(root, cases):
+    """Cases a reply of which ran into the output token cap (loops)."""
+    return read_model_failures(root, cases)["reply_capped"]
 
 
 def select_tail_cases(root):
@@ -378,8 +518,13 @@ def run_phase(phase, root):
             _, _, failed_cases = read_generation_events(
                 root, manifest["cases"], allow_request_failures=True
             )
+        model_failed = (
+            set().union(*read_model_failures(root, manifest["cases"]).values())
+            if phase == "generate" else set()
+        )
         check_generated_cases(
-            root / "result" / REGISTRY_KEY, manifest["cases"], request_failed_cases=failed_cases
+            root / "result" / REGISTRY_KEY, manifest["cases"],
+            request_failed_cases=failed_cases | model_failed,
         )
         if phase == "probe":
             return
@@ -391,9 +536,23 @@ def run_phase(phase, root):
         events, case_timing, failed_cases = read_generation_events(
             root, manifest["cases"], allow_request_failures=allow_request_failures
         )
+        model_failures = read_model_failures(root, manifest["cases"])
+        capped_cases = model_failures["reply_capped"]
+        model_failed = set().union(*model_failures.values())
         check_generated_cases(
-            root / "result" / REGISTRY_KEY, manifest["cases"], request_failed_cases=failed_cases
+            root / "result" / REGISTRY_KEY, manifest["cases"],
+            request_failed_cases=failed_cases | model_failed,
         )
+        total_cases = sum(len(ids) for ids in manifest["cases"].values())
+        limit = config.get("max_infra_failure_rate")
+        if failed_cases and limit is not None and len(failed_cases) / total_cases > limit:
+            # Too much of the run lost to the endpoint or the network to be a
+            # measurement of the model: no score rather than a low one.
+            raise DiagnosticError(
+                "BFCL infrastructure failures exceed the allowed rate",
+                "infra_failure_rate_exceeded",
+                infra_failed_cases=len(failed_cases), case_count=total_cases, limit=limit,
+            )
         stage("evaluate")
         started = time.monotonic()
         try:
@@ -414,7 +573,7 @@ def run_phase(phase, root):
             frames = [
                 (frame["file"], frame["function"]) for frame in exception_details(exc)["frames"]
             ]
-            if not failed_cases or frames[-2:] != [
+            if not (failed_cases or model_failed) or frames[-2:] != [
                 ("eval_runner_helper.py", "get_cost_latency_info"), ("statistics.py", "stdev")
             ]:
                 raise
@@ -427,10 +586,15 @@ def run_phase(phase, root):
         with (root / "case_results.jsonl").open("w") as output:
             for case in cases:
                 timing = case_timing[case["case_id"]]
+                # BFCL can accept an inference error as no tool call in
+                # irrelevance cases, so neither kind of failure may pass.
                 if case["case_id"] in failed_cases:
-                    # BFCL can accept an inference error as no tool call in irrelevance cases.
                     case["success"] = False
                     case["request_failed"] = True
+                for status, ids in model_failures.items():
+                    if case["case_id"] in ids:
+                        case["success"] = False
+                        case[status] = True
                 case["request_count"] = timing["request_count"]
                 case["wall_seconds"] = (
                     timing["finished_monotonic"] - timing["started_monotonic"]
@@ -448,11 +612,36 @@ def run_phase(phase, root):
             grading_wall_seconds=grading_seconds,
             passed_cases_per_hour=passed * 3600 / generation_seconds,
         )
+        # Model failures and infrastructure failures, kept apart: a loop is a
+        # reply that ran into the token cap (the request succeeded); an infra
+        # failure is a case whose request never completed after its retries.
+        metrics.update(
+            loop_case_count=len(capped_cases),
+            loop_rate=len(capped_cases) / len(cases),
+            capped_reply_count=sum(
+                1 for e in events
+                if e.get("capped") and e.get("phase", "generate") == "generate"
+            ),
+            infra_failed_case_count=len(failed_cases),
+            infra_failure_rate=len(failed_cases) / len(cases),
+            # Still streaming at the request deadline: too slow to finish.
+            timed_out_case_count=len(model_failures["reply_timed_out"]),
+            timed_out_rate=len(model_failures["reply_timed_out"]) / len(cases),
+            # The conversation alone outgrew the context window.
+            context_exceeded_case_count=len(model_failures["context_exceeded"]),
+            context_exceeded_rate=len(model_failures["context_exceeded"]) / len(cases),
+            # Requests sent again with max_tokens fitted to the context left.
+            context_refit_count=sum(
+                1 for e in events
+                if e.get("refit_max_tokens") and e.get("phase", "generate") == "generate"
+            ),
+        )
         for category, expected in manifest["cases"].items():
             metrics[f"case_count_{category}"] = len(expected)
             metrics[f"accuracy_{category}"] = sum(
                 case["success"] for case in cases if case["category"] == category
             ) / len(expected)
+            metrics[f"loop_rate_{category}"] = len(capped_cases & set(expected)) / len(expected)
         if config.get("export_trace"):
             import hashlib
 

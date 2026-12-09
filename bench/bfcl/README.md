@@ -180,7 +180,7 @@ metrics are displayed by default, but can be configured as score or redline
 terms; `total_tpm` also drives scan selection. Display-only defaults do not
 prevent such benchmark overrides.
 
-The `llmbench-stream-v2` handler enables the official evaluator's
+The `llmbench-stream-v4` handler enables the official evaluator's
 `underscore_to_dot` setting, matching the dot-to-underscore conversion in OpenAI
 tool schemas. Its version participates in the attempt protocol hash. Results
 from older handler versions can have different accuracy for dotted function
