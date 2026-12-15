@@ -446,6 +446,13 @@ postgres:
 # Backups (in-cluster pg_dump CronJob → dedicated PVC)
 # ---------------------------------------------------------------------------
 # Daily pg_dump from the live postgres into a separate PVC. The backup PVC
+# The install and upgrade hook Jobs (schema, migrate). Kubernetes collects a
+# finished one this many seconds later; helm itself never deletes them on
+# uninstall and only replaces one when the next hook runs. Empty or 0 keeps
+# them until the next install or upgrade, and past an uninstall.
+hooks:
+  ttlSecondsAfterFinished: 86400
+
 # also gets helm.sh/resource-policy: keep so backups survive uninstall and
 # can be used to recover even from an accidental data-PVC delete.
 #
@@ -513,6 +520,13 @@ initContainer:
     registry: docker.io
     repository: library/busybox
     tag: "1.36"
+  # How long the backend and the hook Jobs wait for Postgres to answer before
+  # they fail and say so. Generous: initdb on slow network storage can take
+  # many minutes, and the pod should not give up on an install that is merely
+  # slow. It exists so that a database which will never answer (a Service with
+  # no endpoints, a name that does not resolve) ends with a message naming the
+  # address, instead of waiting for ever behind an opaque helm timeout.
+  waitForDbSeconds: 1800
 
 
 # Optional shared volume for downloadable BFCL archives. Use a dedicated RWX
