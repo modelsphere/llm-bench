@@ -238,6 +238,68 @@ kubectl -n llm-bench exec -i deploy/llm-bench-postgres -- pg_restore -U postgres
 kubectl -n llm-bench scale deploy -l 'app.kubernetes.io/component in (backend,worker)' --replicas=1
 ```
 
+**Restore the datasets volume.** The claim holds academic data and the frozen
+replay captures benchmarks replay, and nothing in the chart fills it: a
+restore writes into the claim through a pod that mounts it. Any pod that
+already does will serve — `kubectl -n llm-bench exec -i deploy/llm-bench-worker
+-- tar -C /app/dataset -xf - < datasets.tar` — but during a restore the
+workers are usually scaled to zero, so a throwaway pod of its own is the
+general way:
+
+```bash
+kubectl -n llm-bench apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata: { name: datasets-restore }
+spec:
+  restartPolicy: Never
+  securityContext: { runAsUser: 0 }
+  containers:
+    - name: tar
+      image: busybox:1.36
+      command: [sleep, "86400"]
+      volumeMounts: [{ name: data, mountPath: /app/dataset }]
+  volumes:
+    - name: data
+      persistentVolumeClaim: { claimName: llm-bench-datasets }
+EOF
+kubectl -n llm-bench wait --for=condition=Ready pod/datasets-restore --timeout=10m
+tar -xOf backup.tar datasets.tar.zst | zstd -dc \
+  | kubectl -n llm-bench exec -i datasets-restore -- tar -C /app/dataset -xf -
+kubectl -n llm-bench exec datasets-restore -- find /app/dataset -type f | wc -l
+kubectl -n llm-bench delete pod datasets-restore
+```
+
+Stream it rather than copying the archive into the pod first: these volumes
+run to tens of gigabytes and the pod has no room for both. The claim is
+`ReadWriteMany` where several pods read it, so this works while the rest of
+the release runs; the backend and workers pick up new files without a restart.
+
+## An install that did not finish
+
+`helm install --wait` gives up with `context deadline exceeded` and says
+nothing about what it was waiting for. The release exists but is incomplete,
+and `helm uninstall` may then report `release: not found` or fail in turn.
+The pods hold the answer:
+
+```bash
+kubectl -n llm-bench get pods
+kubectl -n llm-bench logs <pod> -c wait-for-db   # it names the address it tried
+```
+
+A backend or hook Job stuck at `Init:0/1` is waiting for Postgres; its
+`wait-for-db` container says which name and port, and whether that name
+resolves, then gives up after `initContainer.waitForDbSeconds` rather than
+waiting for ever. A name that does not resolve while the database pod is
+running points at the cluster's DNS, not at this release — CoreDNS that has
+lost its connection to the API server keeps serving the records it already
+had, so a Service created after that point resolves nowhere. `kubectl -n
+kube-system logs deploy/coredns` says so, and restarting it fixes it.
+
+Once the cause is fixed, `helm upgrade --install` again: same release, no
+uninstall. Uninstall, and delete the namespace, only to start the data over
+too.
+
 ## Accounts
 
 `user` submits and reads; `admin` manages benchmarks, users and card types;
