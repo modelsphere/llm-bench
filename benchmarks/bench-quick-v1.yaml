@@ -1,0 +1,72 @@
+# Integration check only. Small samples and an illustrative throughput baseline.
+slug: bench-quick-v1
+name: Quick replay, sweep and quality check
+description: >
+  Replay 12 short synthetic conversations, sweep two GuideLLM concurrency
+  levels, then check six IFEval prompts with the built-in OpenCompass module.
+  No production logs or judge endpoint required.
+version: "1"
+status: active
+modules:
+  - module_name: replay
+    order_index: 0
+    weight: 0.25
+    params:
+      dataset_source: fixed
+      dataset_path: bench/examples/frozen/quick-replay-v1.jsonl
+      schedule: closed
+      concurrency: 4
+      max_samples: 12
+      max_generation_tokens: 64
+      max_seconds: 45
+      request_timeout: 15
+      max_retries: 0
+    metric_configs:
+      - {key: uptime, role: score, weight: 1.0, formula: passthrough}
+      - {key: uptime, role: redline, min_val: 0.95}
+      - {key: ttft_p99_ms, role: display}
+      - {key: total_requests, role: redline, min_val: 12}
+      - {key: dataset_id, role: display}
+      - {key: total_requests, role: display}
+      - {key: total_time_p99_ms, role: display}
+      - {key: output_tpm, role: display}
+  - module_name: perf_guidellm_sweep
+    order_index: 1
+    weight: 0.5
+    params:
+      search_mode: grid
+      report_level: peak
+      input_tokens: 256
+      output_tokens: 64
+      concurrencies: "1,4"
+      requests_per_concurrency: 6
+      warmup_fraction: 0.15
+      cooldown_fraction: 0
+      max_seconds: 30
+      request_timeout: 20
+    metric_configs:
+      - {key: output_tps, role: score, weight: 1.0, formula: ratio_capped, baseline: 2000.0}
+      - {key: uptime, role: redline, min_val: 0.95}
+      - {key: ttft_p99_ms, role: display}
+      - {key: itl_p99_ms, role: display}
+      - {key: reported_concurrency, role: display}
+  - module_name: opencompass
+    order_index: 2
+    weight: 0.25
+    params:
+      dataset_dir: bench/examples/quick
+      selected_benchmarks: [ifeval]
+      sample_cap_ifeval: 6
+      avg_k_ifeval: 1
+      pass_k_ifeval: 1
+      max_workers: 3
+      max_tokens: 256
+      max_seconds: 60
+      request_timeout: 25
+      require_all_scores: true
+      max_failed_request_rate: 0
+      cutoff_scores_zero: true
+    metric_configs:
+      - {key: ifeval, role: score, weight: 1.0, formula: passthrough}
+      - {key: failed_request_rate_ifeval, role: display}
+      - {key: cutoff_rate_ifeval, role: display}

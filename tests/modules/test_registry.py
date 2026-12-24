@@ -63,26 +63,31 @@ def test_default_params_validate_against_schema():
         assert instance is not None
 
 
-def test_benchmark_yaml_modules_exist():
-    """All modules named in perf-suite-v1.yaml must exist in the registry."""
+@pytest.mark.parametrize("filename", ["perf-suite-v1.yaml", "bench-smoke-v1.yaml", "bench-quick-v1.yaml"])
+def test_benchmark_yaml_modules_exist(filename):
+    """Seeded modules must be available and accept the supplied parameters."""
     import yaml
     import os
     yaml_path = os.path.join(
-        os.path.dirname(__file__), "..", "..", "benchmarks", "perf-suite-v1.yaml"
+        os.path.dirname(__file__), "..", "..", "benchmarks", filename
     )
     with open(yaml_path) as f:
         bench = yaml.safe_load(f)
+    assert bench["status"] == "active"
+    assert bench["slug"] + ".yaml" == filename
     for entry in bench["modules"]:
         assert entry["module_name"] in MODULE_REGISTRY, (
             f"Module {entry['module_name']!r} in YAML not found in registry"
         )
+        MODULE_REGISTRY[entry["module_name"]].ParamsSchema(**entry.get("params", {}))
 
 
-def test_benchmark_yaml_weights_sum_to_one():
+@pytest.mark.parametrize("filename", ["perf-suite-v1.yaml", "bench-smoke-v1.yaml", "bench-quick-v1.yaml"])
+def test_benchmark_yaml_weights_sum_to_one(filename):
     import yaml
     import os
     yaml_path = os.path.join(
-        os.path.dirname(__file__), "..", "..", "benchmarks", "perf-suite-v1.yaml"
+        os.path.dirname(__file__), "..", "..", "benchmarks", filename
     )
     with open(yaml_path) as f:
         bench = yaml.safe_load(f)

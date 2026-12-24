@@ -1,5 +1,7 @@
 # Deploying LLMBench
 
+For a versioned PoC or development build, use the [preview chart](../deploy/helm/PREVIEWS.md).
+
 Two supported ways to run it:
 
 | | For |
@@ -7,33 +9,54 @@ Two supported ways to run it:
 | `docker compose` at the repository root | One machine: trying it, a small team, CI. See the [README](../README.md). |
 | The Helm chart, `deploy/helm/llm-bench` | A Kubernetes cluster. This page. |
 
-To try it next to LLM AutoTune, its `deploy/quickstart.sh` installs both on one
-cluster and connects them.
+For a paired deployment, install LLMBench first. LLM AutoTune can read the
+service key from the same namespace. Its `deploy/quickstart.sh` remains an
+option for a local trial.
 
 ## Install
 
+Use a cluster with a default StorageClass and access to the images. Build
+from this checkout or use matching CI images. Set `REGISTRY` to the registry
+and project prefix and use an immutable tag for each image. The default
+0.3.0 tags predate the quick benchmark. The following example also prepares
+a service account for AutoTune.
+
 ```bash
-scripts/gen-prod-secrets.sh --out secrets.prod.yaml --service-key   # needs only openssl; prints the admin password once
+set -e
+: "${REGISTRY:?}" "${BENCH_BACKEND_TAG:?}" "${BENCH_FRONTEND_TAG:?}"
 helm upgrade --install llm-bench deploy/helm/llm-bench \
-  -n llm-bench --create-namespace -f secrets.prod.yaml
+  -n llm-bench --create-namespace --wait --timeout 15m \
+  --set-string image.backend.repository="$REGISTRY/llm-bench-backend" \
+  --set-string image.backend.tag="$BENCH_BACKEND_TAG" \
+  --set-string image.frontend.repository="$REGISTRY/llm-bench-frontend" \
+  --set-string image.frontend.tag="$BENCH_FRONTEND_TAG" \
+  --set secrets.serviceAccount=true
+helm test llm-bench -n llm-bench --timeout 5m
+kubectl -n llm-bench logs job/llm-bench-test
 kubectl -n llm-bench port-forward svc/llm-bench-frontend 8080:80
 ```
 
-Open <http://localhost:8080> and sign in with the admin the script printed.
-`--service-key` is only needed if LLM AutoTune (or another platform) will
-submit here; see [Connecting LLM AutoTune](#connecting-llm-autotune).
-
-The secrets file is optional. Every secret it would set (`secrets.*`,
-`postgres.password`) is generated on install when not given and kept on
-upgrade, in the release's Secret; read a generated admin password with
+Open <http://localhost:8080>. The first administrator is `admin`. Retrieve the
+initial password in a private terminal with
 `kubectl -n llm-bench get secret llm-bench -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 -d`.
+For a standalone instance set `secrets.serviceAccount=false`.
+The chart generates missing passwords and signing secrets once and keeps them
+across upgrades. Use `imagePullSecrets` for a private registry.
 
-What a release contains: the API (`backend`), the benchmark `worker`, the
-`frontend` (nginx serving the SPA and proxying `/api`), Postgres, Redis, and a
-`migrate` Job that runs after every install and upgrade. That Job applies the
-schema, then `seed.py` creates the first admin, the `perf-suite-v1` benchmark
-and — when `secrets.serviceApiKey` is set — the service account. It never
-rewrites anything that already exists, so it is safe on every upgrade.
+The initial `-schema-init` Job runs alongside PostgreSQL. The API, worker,
+optional dataset builder and seed Job wait for Alembic to reach the image's
+schema revision. Upgrades run `-schema` as a pre-upgrade hook against the
+existing database. The `-migrate` post-install/post-upgrade hook runs
+`seed.py --skip-migrations`. Check both Jobs when troubleshooting. A rollback
+across schema versions may require restoring the matching database backup.
+
+The seed creates the first administrator and three benchmarks,
+`perf-suite-v1`, `bench-smoke-v1` and [`bench-quick-v1`](#quick-integration-test).
+A matching slug keeps its existing owner and settings. AutoTune creates and locks its own
+`autotune-screen-v1` after connecting. Select `bench-smoke-v1` in LLMBench,
+supply a reachable OpenAI-compatible endpoint and model, then submit to
+check throughput, uptime, TTFT and inter-token latency. The score baseline
+is illustrative. No request is sent to a model during installation.
 
 The images are `docker.io/4pdosc/llm-bench-{backend,frontend}` (amd64 and arm64),
 tagged with the chart's `appVersion` unless you set `image.*.tag`. If the cluster
@@ -57,6 +80,70 @@ app:
 
 A module's `processor_path` parameter overrides both. A Hugging Face repo id
 works there too; it is downloaded at first use, through `HF_ENDPOINT` if set.
+
+## Quick integration test
+
+Build the backend and frontend from this checkout and pass their immutable
+image references to Helm. The API, worker, seed Job and test Job use the same
+backend image. A Helm upgrade adds missing benchmarks. The released 0.3.0
+images predate these examples.
+
+1. Run `helm test llm-bench -n llm-bench`. It checks the frontend
+   health route, validates the replay file against its metadata and checks
+   the six questions against all 541 IFEval rows. With a service key it also
+   reads the active template and verifies its module order and dataset links.
+   A modified starter can fail these checks. Inspect the current configuration
+   before deciding whether to restore it.
+2. As an administrator open **Replay Datasets** and find the frozen sample
+   `quick-replay-v1`. It is read-only, downloadable and linked to **Quick replay,
+   sweep and quality check**. If a dataset already has that name on a mounted
+   volume, it keeps the name and the sample appears as `builtin.quick-replay-v1`.
+   The benchmark always replays the bundled file.
+3. Select **Quick replay, sweep and quality check** (`bench-quick-v1`).
+   Enter the URL reachable from a worker, the served model name and a key
+   if required. Leave concurrency overrides blank. Submit once, then open the
+   submission and check all three runs and their metrics.
+
+| Stage | Work | What to verify |
+| --- | --- | --- |
+| Replay | 12 synthetic English and Chinese chat requests, concurrency 4, up to 64 output tokens per request, 45 s module cap | `total_requests=12`, `uptime` at least 0.95, TTFT and total time |
+| GuideLLM sweep | Synthetic 256 input / 64 output tokens, concurrency 1 and 4, six requests per slot (6 and 24 target requests), 30 s cap per level | Both `c1` and `c4`, output tokens/s, TTFT and ITL. The peak level supplies the reported metrics |
+| OpenCompass | Six fixed IFEval prompts, one response each, three workers, up to 256 output tokens each, 60 s cap | Six results, `ifeval` score, no failed requests. Missing scores fail this check. Truncated answers score zero |
+
+The caps apply to the measurement stages. Queueing, tokenizer setup and
+teardown add time. Use this small sample to validate the pipeline. The
+throughput baseline and weights are illustrative. No judge, traffic source,
+collector, extra volume or cluster internet access is needed. To try a file
+import as well, mount a writable shared dataset volume
+(`datasets.enabled=true`, `datasets.accessMode=ReadWriteMany`), download the
+sample and import it under a new name. Compare SHA-256 and count, then use the
+new path in a copy of the benchmark. Rolling collection is a separate test.
+
+### Bundled academic data
+
+LLMBench implements the `opencompass` module in its worker. It grades IFEval
+locally. The Dockerfile fetches [Google IFEval](../NOTICE) at a pinned revision
+and verifies SHA-256 when building the backend. To use a local copy of that
+file during a build, place the original `ifeval_input_data.jsonl` in an
+otherwise empty directory as `input_data.jsonl`. From the LLMBench root run
+
+```bash
+docker build --build-context ifeval="$IFEVAL_DIR" -f platform/backend/Dockerfile \
+  -t "$REGISTRY/llm-bench-backend:$BENCH_BACKEND_TAG" .
+```
+
+Other build inputs, including the tokenizer and dependency layers, still
+need their respective caches or network access. Helm installation and worker
+startup do not contact Hugging Face.
+
+To try all 541 questions, duplicate the benchmark, select only `ifeval` in
+OpenCompass, clear `dataset_dir`, set `sample_cap_ifeval=0` and raise the
+time and token budgets for the model. At the default location the worker
+prefers `/app/dataset/opencompass/data/ifeval/input_data.jsonl` when present,
+then uses `/app/bundled/ifeval/input_data.jsonl`. The quick benchmark always
+selects its six prompts from `/app/bench/examples/quick`. Additional academic
+suites require separate data and may require license acceptance. See
+[Storage](#storage) for the volume layout.
 
 ## Sizing
 
@@ -104,10 +191,11 @@ roll with `Recreate`. Check this before adding any RWO-backed component.
 storage the final checkpoint has been seen to take ~50 s; the startup probe
 allows 10 minutes so liveness cannot kill it mid-recovery and loop.
 
-**Datasets.** The examples every module defaults to are inside the image. For
-real measurements, put data on the datasets volume (mounted at `/app/dataset`):
-the academic suites with `scripts/fetch_academic_datasets.py` (run it anywhere,
-then copy `dataset/opencompass/data` over), and replay captures as JSONL.
+**Datasets.** For additional suites run `scripts/fetch_academic_datasets.py`
+on a connected machine, then copy the selected folders from
+`dataset/opencompass/data` to `/app/dataset/opencompass/data` on the shared
+volume. Supply your own replay captures as JSONL. The bundled examples work
+with `datasets.enabled=false`.
 
 ## Rolling replay datasets
 
@@ -139,15 +227,31 @@ and lock the benchmarks it runs (and only those), read and trigger rolling
 dataset builds, and preflight endpoints — never manage users or other people's
 benchmarks.
 
-1. Generate a key and give it to LLMBench: `secrets.serviceApiKey`
-   (`gen-prod-secrets.sh --service-key` does this), or set
-   `secrets.serviceAccount=true` to have the chart generate one and keep it in
-   the release's Secret (`SERVICE_API_KEY`). Upgrade the release; the migrate
-   Job creates the account.
-2. Give AutoTune the same value: `llmbench.apiKey` in its chart, or, installed
-   in the same namespace, `llmbench.apiKeySecret.name` naming this release's
-   Secret; and `llmbench.url` pointing at LLMBench's backend service —
-   `http://llm-bench-backend.llm-bench:8000` from inside the cluster.
+The example above generates `SERVICE_API_KEY` in the `llm-bench` Secret.
+Set AutoTune's `llmbench.apiKeySecret.name=llm-bench` and
+`llmbench.url=http://llm-bench-backend.llm-bench:8000` in that namespace.
+The existing `secrets.serviceApiKey` option also accepts a value directly,
+which puts the value in Helm release history.
+
+For an external key, create a Secret in the same namespace with a
+cryptographically random key prefixed with `llmb_` and at least 32 random
+characters after the prefix. Set the following on LLMBench.
+
+```yaml
+secrets:
+  serviceUsername: autotune
+  serviceApiKeySecret:
+    name: bench-integration
+    key: bench-key
+```
+
+On AutoTune set `llmbench.apiKeySecret` to the same `name` and `key`.
+The external reference takes precedence over automatic generation. The seed
+and test Jobs read the key directly. Do not also supply `secrets.serviceApiKey`
+or service credentials via `app.extraEnv`. A key that already belongs to a
+different user will fail initialization. Verify with `helm test` after each
+change. When updating a Secret in place, restart the AutoTune API and worker
+to refresh their environment after seeding the new key.
 
 The contract AutoTune relies on — routes, metric names, run identity — is in
 [api/for-autotune.md](api/for-autotune.md).
@@ -155,6 +259,29 @@ The contract AutoTune relies on — routes, metric names, run identity — is in
 To rotate the key: set the new value and upgrade (the old key keeps working —
 keys are added, never swapped), move AutoTune to the new value, then delete the
 old key from the service account on the API Keys page.
+
+### Optional Console integration
+
+For a separate Console reader on a fresh database, use the following values.
+With `createUser: true` the seed Job creates a missing ordinary user with a
+random discarded password. An existing user must have the ordinary user role.
+The default (`false`) requires an existing account. Keep the integration key
+above and this credential separate. Use a raw `llmb_` key generated from 32
+random bytes without whitespace. Store it in the named Secret in this namespace.
+
+```yaml
+consoleApiKey:
+  createUser: true
+  username: pocreader
+  existingSecret: autotune-llmbench-read
+  key: LLMBENCH_READ_API_KEY
+```
+
+The seed Job registers the key hash and fails for a missing required user, malformed
+key or conflicting owner. The test Job checks `/auth/me`. The user keeps
+their existing privileges. The proxy is responsible for restricting which
+routes are accessible. Removing these values stops seeding. Revoke obsolete
+keys separately and remove any stale provisioning source to prevent re-seeding.
 
 ## Upgrades
 

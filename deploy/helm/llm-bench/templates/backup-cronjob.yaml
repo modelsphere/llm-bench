@@ -43,6 +43,9 @@ spec:
             {{- include "llm-bench.selectorLabels" . | nindent 12 }}
             app.kubernetes.io/component: backup
         spec:
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets: {{- toYaml . | nindent 12 }}
+          {{- end }}
           restartPolicy: OnFailure
           containers:
             - name: pg-backup

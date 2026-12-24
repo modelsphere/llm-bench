@@ -24,6 +24,9 @@ spec:
         {{- include "llm-bench.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: redis
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: redis
           image: "{{ .Values.redis.image.registry }}/{{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}"
@@ -38,6 +41,7 @@ spec:
               containerPort: 6379
               protocol: TCP
           livenessProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             exec:
               command:
                 - redis-cli
@@ -45,6 +49,7 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 10
           readinessProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             exec:
               command:
                 - redis-cli

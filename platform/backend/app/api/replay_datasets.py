@@ -18,6 +18,7 @@ import asyncio
 import logging
 import os
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -141,12 +142,31 @@ async def _frozen_usage(session: AsyncSession) -> dict[str, list[str]]:
     return usage
 
 
+# Dots are outside the valid upload/freeze slug alphabet. An existing file
+# keeps its public name and the sample stays addressable by its own path.
+_BUILTIN_ALIAS = "builtin."
+
+
+def _example_root() -> Path:
+    # A PVC mounted at /app/dataset must never hide the small bundled examples.
+    from bench.replay_test import dataset_feed
+
+    return Path(dataset_feed.__file__).resolve().parents[1] / "examples" / "frozen"
+
+
 def _frozen_from_disk() -> list[FrozenDatasetResponse]:
     """Read the frozen datasets straight off the volume. The frozen file is the
     source of truth (there is no DB mirror), so this must survive a DB wipe —
     the same reason `_current_build` reads the pointer file, not a build row."""
     from bench.replay_test import dataset_feed
 
+    datasets = dataset_feed.list_frozen(None)
+    # The mounted catalog wins on an existing name. Never replace user data.
+    names = {d.name for d in datasets}
+    for sample in dataset_feed.list_frozen(_example_root()):
+        if sample.name in names:
+            sample = replace(sample, name=_BUILTIN_ALIAS + sample.name)
+        datasets.append(sample)
     return [
         FrozenDatasetResponse(
             name=d.name, path=d.path, bytes=d.bytes, records=d.records,
@@ -155,14 +175,15 @@ def _frozen_from_disk() -> list[FrozenDatasetResponse]:
             window_start=d.window_start, window_end=d.window_end,
             frozen_by=d.frozen_by, origin=d.origin,
         )
-        for d in dataset_feed.list_frozen(None)
+        for d in datasets
     ]
 
 
 def _resolve_frozen(name: str):
     from bench.replay_test import dataset_feed
 
-    return dataset_feed.resolve_frozen(None, name)
+    return (dataset_feed.resolve_frozen(None, name)
+            or dataset_feed.resolve_frozen(_example_root(), name.removeprefix(_BUILTIN_ALIAS)))
 
 
 def _build_response(
@@ -753,6 +774,10 @@ async def freeze_build(
     frozen_by = (
         getattr(admin, "username", None) or getattr(admin, "email", None) or str(admin.id)
     )
+    from bench.replay_test import dataset_feed
+
+    if dataset_feed.resolve_frozen(_example_root(), body.name):
+        raise HTTPException(status_code=409, detail="That name belongs to a built-in dataset")
     resp = await _collector_call("POST", "/freeze", json={
         "name": body.name,
         "profile": profile.name,
@@ -805,6 +830,8 @@ async def delete_frozen_dataset(
     dataset = await asyncio.to_thread(_resolve_frozen, name)
     if dataset is None:
         raise HTTPException(status_code=404, detail=f"No frozen dataset named {name!r}")
+    if Path(dataset.path).parent == _example_root():
+        raise HTTPException(status_code=409, detail="Built-in replay datasets are read-only")
     if not force:
         used = (await _frozen_usage(session)).get(dataset.path, [])
         if used:

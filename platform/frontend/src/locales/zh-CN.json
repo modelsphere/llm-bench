@@ -535,6 +535,7 @@
     "importInFlightChecking": "检查记录中，已检查 {count} 条",
     "importSubmit": "导入",
     "importFailed": "导入失败",
+    "originBuiltin": "内置 · 只读",
     "originUpload": "已导入",
     "fLayout": "类型",
     "layoutSampled": "固定样本量：在时间窗口内分散抽取单个请求",

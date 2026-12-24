@@ -1,0 +1,25 @@
+# A short synthetic endpoint check, installed once by seed.py.
+slug: bench-smoke-v1
+name: Small endpoint smoke test
+description: Short synthetic requests for checking the serving path and metrics.
+version: "1"
+status: active
+modules:
+  - module_name: perf_guidellm_sweep
+    order_index: 0
+    weight: 1.0
+    params:
+      search_mode: grid
+      input_tokens: 128
+      output_tokens: 32
+      concurrencies: "1,4"
+      requests_per_concurrency: 5
+      max_seconds: 60
+      warmup_seconds: 10
+      request_timeout: 300
+    metric_configs:
+      - {key: output_tps, role: score, weight: 1.0, formula: ratio_capped, baseline: 5000.0}
+      - {key: uptime, role: redline, min_val: 0.95}
+      - {key: ttft_p99_ms, role: display}
+      - {key: itl_p99_ms, role: display}
+      - {key: reported_concurrency, role: display}

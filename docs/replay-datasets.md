@@ -11,6 +11,16 @@ This page is the end-to-end recipe: where the traffic comes from, creating a
 profile, rebuilding it on demand, reading back what was collected, pointing a
 benchmark at it, and tracing a score to the bytes behind it.
 
+## Try the bundled file first
+
+Open **Replay Datasets** as an admin. The read-only `quick-replay-v1` entry
+contains [12 synthetic chats](../bench/examples/frozen/quick-replay-v1.jsonl).
+Download it or copy its path to a fixed-source benchmark. The
+[quick integration test](deploying.md#quick-integration-test) already uses it.
+You can run that test with the collector disabled and no datasets PVC.
+To test import, use a writable shared volume and a new name. An existing
+file keeps its name on upgrade, even if it matches the sample.
+
 ## Where the traffic comes from
 
 A profile names a **source**:

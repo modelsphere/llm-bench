@@ -1,0 +1,45 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "llm-bench.fullname" . }}-test
+  labels:
+    {{- include "llm-bench.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  activeDeadlineSeconds: 240
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: check
+          image: {{ include "llm-bench.backendImage" . | quote }}
+          imagePullPolicy: {{ .Values.image.backend.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            {{- include "llm-bench.consoleEnv" . | nindent 12 }}
+            - name: FRONTEND
+              value: "http://{{ include "llm-bench.fullname" . }}-frontend:{{ .Values.service.frontend.port }}/api"
+            {{- if or .Values.secrets.serviceAccount .Values.secrets.serviceApiKey .Values.secrets.serviceApiKeySecret.name }}
+            {{- include "llm-bench.serviceEnv" . | nindent 12 }}
+            {{- end }}
+          command: ["python", "-c"]
+          args:
+            - |
+              {{- .Files.Get "files/check_install.py" | nindent 14 }}

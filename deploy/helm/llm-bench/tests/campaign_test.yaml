@@ -1,0 +1,183 @@
+suite: Campaign installation
+release:
+  name: llm-bench
+set:
+  imagePullSecrets:
+    - name: registry-pull
+tests:
+  - it: starts the initial schema job without waiting for application pods
+    template: templates/job-schema.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: llm-bench-schema-init
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+      - contains:
+          path: spec.template.spec.imagePullSecrets
+          content: {name: registry-pull}
+
+  - it: migrates the existing database before upgrading the application
+    template: templates/job-schema.yaml
+    release:
+      upgrade: true
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-upgrade
+      - equal:
+          path: metadata.name
+          value: llm-bench-schema
+
+  - it: checks database readiness before serving requests, consuming jobs or seeding
+    templates:
+      - templates/backend-deployment.yaml
+      - templates/worker-deployment.yaml
+      - templates/job-migrate.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-schema
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].args[0]
+          pattern: get_current_heads
+      - contains:
+          path: spec.template.spec.imagePullSecrets
+          content: {name: registry-pull}
+
+  - it: generates a service key when enabled
+    template: templates/secret.yaml
+    set:
+      secrets.serviceAccount: true
+    asserts:
+      - matchRegex:
+          path: stringData.SERVICE_API_KEY
+          pattern: ^llmb_[A-Za-z0-9]{43}$
+
+  - it: leaves an externally managed service key out of the shared Secret
+    template: templates/secret.yaml
+    set:
+      secrets.serviceAccount: true
+      secrets.serviceApiKeySecret.name: integration
+    asserts:
+      - notExists:
+          path: stringData.SERVICE_API_KEY
+      - notExists:
+          path: stringData.SERVICE_USERNAME
+
+  - it: supplies an existing service key to seed and test jobs
+    templates:
+      - templates/job-migrate.yaml
+      - templates/test-connection.yaml
+    set:
+      secrets.serviceApiKeySecret.name: integration
+      secrets.serviceApiKeySecret.key: bench-key
+      secrets.serviceUsername: poc
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICE_API_KEY
+            valueFrom:
+              secretKeyRef: {name: integration, key: bench-key}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICE_USERNAME, value: poc}
+
+  - it: rejects two explicit service key sources
+    # Rendering the worker checksum is the first inclusion of secret.yaml.
+    template: templates/worker-deployment.yaml
+    set:
+      secrets.serviceApiKey: dummy
+      secrets.serviceApiKeySecret.name: integration
+    asserts:
+      - failedTemplate:
+          errorMessage: set only one of secrets.serviceApiKey and secrets.serviceApiKeySecret.name
+
+  - it: rejects overriding a referenced key through app.extraEnv
+    # Rendering the worker checksum is the first inclusion of secret.yaml.
+    template: templates/worker-deployment.yaml
+    set:
+      secrets.serviceApiKeySecret.name: integration
+      app.extraEnv:
+        - {name: SERVICE_API_KEY, value: dummy}
+    asserts:
+      - failedTemplate:
+          errorMessage: remove SERVICE_USERNAME and SERVICE_API_KEY from app.extraEnv before setting secrets.serviceApiKeySecret.name
+
+  - it: uses the configured startup budget
+    template: templates/backend-deployment.yaml
+    set:
+      probes.timeoutSeconds: 8
+      probes.apiStartupFailureThreshold: 25
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.timeoutSeconds
+          value: 8
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.failureThreshold
+          value: 25
+
+  - it: gives only the bootstrap and test jobs a reference to the Console key
+    templates:
+      - templates/job-migrate.yaml
+      - templates/test-connection.yaml
+    set:
+      consoleApiKey.username: reader
+      consoleApiKey.existingSecret: proxy
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BOOTSTRAP_CONSOLE_API_KEY
+            valueFrom:
+              secretKeyRef: {name: proxy, key: LLMBENCH_READ_API_KEY}
+
+  - it: requires an explicit Console account
+    template: templates/test-connection.yaml
+    set:
+      consoleApiKey.existingSecret: proxy
+    asserts:
+      - failedTemplate:
+          errorMessage: consoleApiKey.username is required
+
+  - it: checks offline samples even on a standalone installation
+    template: templates/test-connection.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: quick-replay-v1
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: bench-quick-v1
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: _load_ifeval
+
+  - it: proxies the frozen catalog URL without an nginx slash redirect
+    template: templates/frontend-configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["default.conf"]
+          pattern: 'location = /api/replay-datasets/frozen [{]'
+      - matchRegex:
+          path: data["default.conf"]
+          pattern: 'proxy_pass http://llm-bench-backend:8000/replay-datasets/frozen;'
+
+  - it: rolls out nginx when the proxy configuration changes
+    template: templates/frontend-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/nginx"]
+          pattern: '^[0-9a-f]{64}$'
+
+  - it: supports a dedicated ordinary Console account on a clean installation
+    template: templates/job-migrate.yaml
+    set:
+      consoleApiKey.username: pocreader
+      consoleApiKey.existingSecret: console-credential
+      consoleApiKey.createUser: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BOOTSTRAP_CONSOLE_CREATE_USER, value: "true"}

@@ -535,6 +535,7 @@
     "importInFlightChecking": "checking records, {count} so far",
     "importSubmit": "Import",
     "importFailed": "Import failed",
+    "originBuiltin": "built-in · read-only",
     "originUpload": "imported",
     "fLayout": "Kind",
     "layoutSampled": "Fixed sample size: single requests spread over the window",

@@ -545,7 +545,7 @@ export interface FrozenDataset {
   window_start?: string | null
   window_end?: string | null
   frozen_by: string
-  /** "upload" when it was imported from a file; "" when frozen from a build here. */
+  /** "builtin" for read-only examples, "upload" for imports, "" for a local build. */
   origin?: string
   used_by: string[]
 }

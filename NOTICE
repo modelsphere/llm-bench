@@ -34,8 +34,14 @@ Tokenizer
 Datasets
   The academic suites scripts/fetch_academic_datasets.py downloads (AIME 2025,
   GPQA, IFEval, MMLU-Pro, HLE, LiveCodeBench, SimpleQA, LongBench v2) are
-  separate works under their own licenses and terms. None is redistributed here;
-  the script fetches them from their publishers on Hugging Face.
+  separate works under their own licenses and terms. Only the IFEval data
+  described below is included. Fetch other datasets from their publishers.
 
 Container base images
   python, node, nginx, postgres, redis, busybox — see each image's own license.
+
+Google IFEval (Apache License 2.0, see LICENSE)
+  https://huggingface.co/datasets/google/IFEval/tree/966cd89545d6b6acfd7638bc708b98261ca58e84
+  bench/examples/quick/ifeval/input_data.jsonl selects six unmodified records
+  (keys 1051, 1162, 1593, 1675, 2015 and 2324) for a short integration test.
+  The backend image also includes the full input file from this revision.

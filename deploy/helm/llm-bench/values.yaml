@@ -12,9 +12,25 @@ image:
     pullPolicy: IfNotPresent
     tag: ""
 
-imagePullSecrets: []
+# Used by all pods, including migrations, databases and optional backups.
+imagePullSecrets: []  # e.g. [{name: registry-pull}]
+# Optional Console integration. Set both username and existingSecret.
+# Only the seed and test Jobs need the key.
+consoleApiKey:
+  # Create the named ordinary user if missing, with a randomly discarded password.
+  # Set false to require an existing user. Never changes roles or passwords.
+  createUser: false
+  username: ""
+  existingSecret: ""
+  key: LLMBENCH_READ_API_KEY
+
 nameOverride: ""
 fullnameOverride: ""
+
+# A busy node can exceed the Kubernetes default of one second even when healthy.
+probes:
+  timeoutSeconds: 5
+  apiStartupFailureThreshold: 30  # checks every ten seconds
 
 # ---------------------------------------------------------------------------
 # Replicas
@@ -197,6 +213,12 @@ secrets:
   # admin: no users, no card types, no collection profiles.
   serviceUsername: "autotune"
   serviceApiKey: ""
+  # Existing Secret in this namespace. Only the seed and test Jobs read this
+  # reference. Set AutoTune llmbench.apiKeySecret to the same name and key.
+  # Overrides automatic generation. Do not also set serviceApiKey.
+  serviceApiKeySecret:
+    name: ""
+    key: SERVICE_API_KEY
   # true = create the service account even with no serviceApiKey given: its key
   # is generated once and kept, and read from this release's Secret
   # (SERVICE_API_KEY) by AutoTune in the same namespace.

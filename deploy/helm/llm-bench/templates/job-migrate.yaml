@@ -16,42 +16,36 @@ spec:
         {{- include "llm-bench.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: migrate
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       restartPolicy: OnFailure
       serviceAccountName: {{ include "llm-bench.serviceAccountName" . }}
       initContainers:
-        - name: wait-for-db
-          image: "{{ .Values.initContainer.image.registry }}/{{ .Values.initContainer.image.repository }}:{{ .Values.initContainer.image.tag }}"
-          imagePullPolicy: {{ .Values.image.backend.pullPolicy }}
-          command:
-            - sh
-            - -c
-            - |
-              until nc -z {{ include "llm-bench.postgresql.fullname" . }} 5432; do
-                echo "Waiting for PostgreSQL..."
-                sleep 2
-              done
-              echo "PostgreSQL is ready"
+        {{- include "llm-bench.waitForSchema" . | nindent 8 }}
       containers:
         - name: migrate
           image: {{ include "llm-bench.backendImage" . | quote }}
           imagePullPolicy: {{ .Values.image.backend.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          command:
-            - sh
-            - -c
-            - |
-              python preflight_migration.py && alembic upgrade head && python seed.py --skip-migrations
+          command: ["python", "seed.py", "--skip-migrations"]
           envFrom:
             - configMapRef:
                 name: {{ include "llm-bench.fullname" . }}
             - secretRef:
                 name: {{ include "llm-bench.fullname" . }}
-          {{- with .Values.app.extraEnv }}
+          {{- if or .Values.app.extraEnv .Values.secrets.serviceApiKeySecret.name .Values.consoleApiKey.username .Values.consoleApiKey.existingSecret }}
           env:
+            {{- include "llm-bench.consoleEnv" . | nindent 12 }}
+            {{- if .Values.secrets.serviceApiKeySecret.name }}
+            {{- include "llm-bench.serviceEnv" . | nindent 12 }}
+            {{- end }}
+            {{- with .Values.app.extraEnv }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           {{- if .Values.datasets.enabled }}
           volumeMounts:

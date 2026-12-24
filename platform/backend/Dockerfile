@@ -91,6 +91,14 @@ COPY scripts/fetch_tokenizer.py /fetch_tokenizer.py
 RUN HF_ENDPOINT="$HF_ENDPOINT" python /fetch_tokenizer.py --repo Qwen/Qwen3-0.6B \
       --revision c1899de289a04d12100db370d81485cdf75e47ca --out /tokenizer
 
+# Use --build-context ifeval=/dir containing input_data.jsonl for offline builds.
+# The same SHA256 check applies to both sources.
+FROM python:3.12-slim AS ifeval
+ARG HF_ENDPOINT=https://huggingface.co
+COPY scripts/fetch_tokenizer.py /fetch_tokenizer.py
+RUN python -c 'from fetch_tokenizer import fetch; import sys; sys.exit(0 if fetch(sys.argv[1], "/input_data.jsonl") else 1)' \
+    "$HF_ENDPOINT/datasets/google/IFEval/resolve/966cd89545d6b6acfd7638bc708b98261ca58e84/ifeval_input_data.jsonl"
+
 # ---------------------------------------------------------------------------
 # Production stage
 # ---------------------------------------------------------------------------
@@ -109,6 +117,11 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 # Copy source — repo root is the build context
 COPY bench/                          /app/bench/
+COPY LICENSE NOTICE                   /app/
+COPY --from=ifeval /input_data.jsonl  /app/bundled/ifeval/input_data.jsonl
+# Offline inputs can be root-only. The Chart runs test and worker Pods as UID 1000.
+RUN chmod 0755 /app/bundled /app/bundled/ifeval && chmod 0644 /app/bundled/ifeval/input_data.jsonl
+RUN echo "6a85310ca8ce15eff755aa08a3a4ff931c7e273e7515ebb3c492ea85fd8288f2  /app/bundled/ifeval/input_data.jsonl" | sha256sum -c -
 COPY utils/                          /app/utils/
 COPY benchmarks/                     /app/benchmarks/
 # The fake model the quickstart and the module tests benchmark against.

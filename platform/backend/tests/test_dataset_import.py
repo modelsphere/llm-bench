@@ -253,3 +253,43 @@ async def test_a_meta_file_left_without_its_dataset_does_not_take_the_name(roots
     out = await api.import_frozen_dataset("leftover", _Upload(_records()))
     assert out.records == 3
     assert dataset_feed.resolve_frozen(None, "leftover").records == 3
+
+
+@pytest.mark.asyncio
+async def test_example_download_and_import_roundtrip(roots, as_admin, monkeypatch):
+    name = "quick-replay-v1"
+    sample = api._resolve_frozen(name)
+    assert sample.origin == "builtin" and sample.records == 12
+
+    async def usage(session):
+        return {sample.path: ["Quick check"]}
+
+    monkeypatch.setattr(api, "_frozen_usage", usage)
+    listing = await api.list_frozen_datasets(_admin=None, session=None)
+    [row] = [item for item in listing.frozen if item.name == name]
+    assert row.used_by == ["Quick check"]
+    response = await api.download_frozen(name, _Upload(b""))
+    with open(response.path, "rb") as handle:
+        data = handle.read()
+    assert hashlib.sha256(data).hexdigest() == row.sha256
+    for force in (False, True):
+        with pytest.raises(HTTPException) as blocked:
+            await api.delete_frozen_dataset(name, force=force, _admin=None, session=None)
+        assert blocked.value.status_code == 409
+    with pytest.raises(HTTPException) as taken:
+        await api.import_frozen_dataset(name, _Upload(data))
+    assert taken.value.status_code == 409
+    uploaded = await api.import_frozen_dataset("copy-of-quick", _Upload(data))
+    assert (uploaded.sha256, uploaded.records, uploaded.origin) == (row.sha256, 12, "upload")
+    assert api._resolve_frozen(name).path == row.path
+
+
+def test_example_does_not_shadow_an_existing_frozen_dataset(roots):
+    name = "quick-replay-v1"
+    mounted = dataset_feed.import_frozen(None, name, _staged(roots, _records(2)), compressed=False)
+    assert api._resolve_frozen(name).path == mounted.path
+    rows = {row.name: row for row in api._frozen_from_disk()}
+    assert rows[name].records == 2
+    example = rows["builtin." + name]
+    assert example.records == 12 and example.origin == "builtin"
+    assert api._resolve_frozen(example.name).path == example.path != mounted.path

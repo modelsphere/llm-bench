@@ -47,22 +47,22 @@ endpoints.
 Nothing is downloaded while a benchmark runs: the image carries the tokenizer
 the throughput modules size their prompts with.
 
-**Optional: datasets.** Every module runs on the example data in the image.
-For the academic suites, fetch the public datasets into `dataset/` first:
+**Check the installation.** With images built from this checkout, select
+[`bench-quick-v1`](docs/deploying.md#quick-integration-test) to replay 12
+synthetic requests, measure throughput at two concurrency levels and grade
+six IFEval prompts. The backend image includes all 541 IFEval prompts.
+For other academic suites, fetch the required datasets into `dataset/` first:
 `uv run --project platform/backend python scripts/fetch_academic_datasets.py`.
 For replaying your own traffic, see [docs/replay-datasets.md](docs/replay-datasets.md).
 
 ## On Kubernetes
 
-```bash
-scripts/gen-prod-secrets.sh --out secrets.prod.yaml     # prints the admin login
-helm upgrade --install llm-bench deploy/helm/llm-bench -n llm-bench --create-namespace -f secrets.prod.yaml
-kubectl -n llm-bench port-forward svc/llm-bench-frontend 8080:80
-```
-
-Open <http://localhost:8080> and sign in with the admin the script printed.
-[docs/deploying.md](docs/deploying.md) covers sizing, storage, the rolling
-dataset collector, upgrades that don't kill running benchmarks, and backups.
+Follow the [Helm install instructions](docs/deploying.md#install) with the
+backend and frontend built from this checkout. The chart initializes the
+first admin, secrets and benchmarks during installation. Run `helm test`
+before submitting [the quick integration test](docs/deploying.md#quick-integration-test).
+The [deployment guide](docs/deploying.md) also covers sizing, storage, the
+rolling dataset collector, upgrades and backups.
 
 ## Used by LLM AutoTune
 

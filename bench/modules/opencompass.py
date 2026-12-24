@@ -124,6 +124,11 @@ class OpenCompassParams(BaseModel):
                     "reporting a low score. Unset = no limit (failed requests score as "
                     "wrong, as before). Reported either way as failed_request_rate_<benchmark>.",
     )
+    require_all_scores: bool = Field(
+        default=False,
+        description="Fail the module when a selected dataset yields no score, "
+                    "including a missing file or a time cap before the score is ready.",
+    )
     stream: bool = Field(
         default=True,
         description="Stream responses (SSE) to measure per-request TTFT/TPOT and "
@@ -367,6 +372,8 @@ class OpenCompassModule(TestModule):
             # (which is itself env-driven at worker startup).
             effective_dataset_dir = p.dataset_dir if (p.dataset_dir and os.path.isdir(p.dataset_dir)) else None
             if p.dataset_dir and not effective_dataset_dir:
+                if p.require_all_scores:
+                    return ModuleResult(error="Configured academic dataset directory is missing")
                 logger.warning("[opencompass] dataset_dir %s not found — falling back to ACADEMIC_DATA_DIR", p.dataset_dir)
             test = OpenCompassTest(
                 api_url=endpoint.api_url,
@@ -432,6 +439,12 @@ class OpenCompassModule(TestModule):
         progress_cb(0.99, f"Metrics collected — avg_score={avg:.3f}")
         logger.info("[opencompass] scores=%s avg=%.3f", scores_dict, avg)
         error = None
+        if p.require_all_scores:
+            missing = sorted(set(p.selected_benchmarks) - {
+                name for name, score in scores_dict.items() if isinstance(score, (int, float))
+            })
+            if missing:
+                error = "No academic score for " + ", ".join(missing)
         if p.max_failed_request_rate is not None:
             over = {
                 name: rate for name, rate in (metrics.get("failed_request_rate") or {}).items()

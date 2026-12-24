@@ -614,8 +614,8 @@ class FrozenDataset:
     window_start: "datetime | None" = None
     window_end: "datetime | None" = None
     frozen_by: str = ""
-    # "upload" for a dataset imported from a file (from another installation,
-    # typically); empty for one frozen out of this installation's own feed.
+    # "builtin" for read-only examples, "upload" for file imports, empty
+    # for a dataset frozen out of this installation's own feed.
     origin: str = ""
 
     def to_meta(self) -> dict:

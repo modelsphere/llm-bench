@@ -26,22 +26,14 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       serviceAccountName: {{ include "llm-bench.serviceAccountName" . }}
       initContainers:
-        - name: wait-for-db
-          image: "{{ .Values.initContainer.image.registry }}/{{ .Values.initContainer.image.repository }}:{{ .Values.initContainer.image.tag }}"
-          imagePullPolicy: {{ .Values.image.backend.pullPolicy }}
-          command:
-            - sh
-            - -c
-            - |
-              until nc -z {{ include "llm-bench.postgresql.fullname" . }} 5432; do
-                echo "Waiting for PostgreSQL..."
-                sleep 2
-              done
-              echo "PostgreSQL is ready"
+        {{- include "llm-bench.waitForSchema" . | nindent 8 }}
       containers:
         - name: backend
           image: {{ include "llm-bench.backendImage" . | quote }}
@@ -84,12 +76,14 @@ spec:
           # flaky-DNS node. Readiness uses /health (DB+Redis) so the pod is just
           # pulled from the Service while a dep is down, then re-added on recovery.
           startupProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             httpGet:
               path: /livez
               port: http
-            failureThreshold: 12
+            failureThreshold: {{ .Values.probes.apiStartupFailureThreshold }}
             periodSeconds: 10
           livenessProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             httpGet:
               path: /livez
               port: http
@@ -105,6 +99,7 @@ spec:
               exec:
                 command: ["sleep", "8"]
           readinessProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             httpGet:
               path: /health
               port: http

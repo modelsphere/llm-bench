@@ -712,6 +712,12 @@ def _load_gpqa_diamond(data_dir: str, cap: int) -> List[Dict]:
 
 def _load_ifeval(data_dir: str, cap: int) -> List[Dict]:
     path = Path(data_dir) / "ifeval" / "input_data.jsonl"
+    # An operator-supplied dataset wins. Only the default location can
+    # fall back to the pinned image copy when a PVC hides /app/dataset.
+    if data_dir == _DEFAULT_DATA_DIR and not path.exists():
+        bundled = _REPO_ROOT / "bundled" / "ifeval" / "input_data.jsonl"
+        if bundled.is_file():
+            path = bundled
     rows = _read_jsonl_rows(path, cap)
     return rows[:cap] if cap else rows
 

@@ -302,7 +302,10 @@
               <td class="py-2 px-4">
                 <div class="font-medium text-gray-800">
                   {{ f.name }}
-                  <span v-if="f.origin === 'upload'"
+                  <span v-if="f.origin === 'builtin'"
+                    class="ml-1 px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-normal">
+                    {{ $t('replayDs.originBuiltin') }}</span>
+                  <span v-else-if="f.origin === 'upload'"
                     class="ml-1 px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-normal">
                     {{ $t('replayDs.originUpload') }}</span>
                 </div>
@@ -330,7 +333,8 @@
                   :href="replayDatasetsApi.frozenDownloadUrl(f.name)" download>
                   {{ $t('replayDs.download') }}
                 </a>
-                <button class="font-medium text-red-600 hover:text-red-800" @click="removeFrozen(f)">
+                <button v-if="f.origin !== 'builtin'" class="font-medium text-red-600 hover:text-red-800"
+                  @click="removeFrozen(f)">
                   {{ $t('common.delete') }}
                 </button>
               </td>

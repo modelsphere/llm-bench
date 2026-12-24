@@ -85,3 +85,59 @@ explicit override rather than a value that silently means "latest".
 {{- define "llm-bench.frontendImage" -}}
 {{- printf "%s:%s" .Values.image.frontend.repository (.Values.image.frontend.tag | default .Chart.AppVersion) }}
 {{- end }}
+
+{{- define "llm-bench.waitForSchema" -}}
+- name: wait-for-schema
+  image: {{ include "llm-bench.backendImage" . | quote }}
+  imagePullPolicy: {{ .Values.image.backend.pullPolicy }}
+  securityContext:
+    {{- toYaml .Values.securityContext | nindent 4 }}
+  env:
+    - name: DATABASE_URL_SYNC
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "llm-bench.fullname" . }}
+          key: DATABASE_URL_SYNC
+  command: ["python", "-c"]
+  args:
+    - |
+      {{- .Files.Get "files/wait_for_schema.py" | nindent 6 }}
+{{- end }}
+
+{{- define "llm-bench.serviceEnv" -}}
+{{- $s := .Values.secrets -}}
+- name: SERVICE_USERNAME
+  value: {{ $s.serviceUsername | default "autotune" | quote }}
+- name: SERVICE_API_KEY
+  valueFrom:
+    secretKeyRef:
+      {{- if $s.serviceApiKeySecret.name }}
+      name: {{ $s.serviceApiKeySecret.name | quote }}
+      key: {{ required "secrets.serviceApiKeySecret.key is required" $s.serviceApiKeySecret.key | quote }}
+      {{- else }}
+      name: {{ include "llm-bench.fullname" . }}
+      key: SERVICE_API_KEY
+      {{- end }}
+{{- end }}
+
+{{- define "llm-bench.consoleEnv" -}}
+{{- $cfg := .Values.consoleApiKey -}}
+{{- if or $cfg.username $cfg.existingSecret $cfg.createUser -}}
+{{- range .Values.app.extraEnv -}}
+{{- if hasPrefix "BOOTSTRAP_CONSOLE_" .name -}}
+{{- fail "do not combine consoleApiKey with BOOTSTRAP_CONSOLE_* in extraEnv" -}}
+{{- end -}}
+{{- end -}}
+{{- if $cfg.createUser }}
+- name: BOOTSTRAP_CONSOLE_CREATE_USER
+  value: "true"
+{{- end }}
+- name: BOOTSTRAP_CONSOLE_USERNAME
+  value: {{ required "consoleApiKey.username is required" $cfg.username | quote }}
+- name: BOOTSTRAP_CONSOLE_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "consoleApiKey.existingSecret is required" $cfg.existingSecret | quote }}
+      key: {{ required "consoleApiKey.key is required" $cfg.key | quote }}
+{{- end -}}
+{{- end }}

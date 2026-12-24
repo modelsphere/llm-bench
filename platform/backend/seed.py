@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bring a database to a usable state: schema, first admin, starter benchmark,
+"""Bring a database to a usable state: schema, first admin, starter benchmarks,
 and — optionally — a service account for another platform.
 
 Runs as the chart's migrate Job after every install and upgrade, and by hand
@@ -12,6 +12,10 @@ Environment:
     ADMIN_EMAIL, ADMIN_USERNAME, ADMIN_PASSWORD
         Required. There is deliberately no default password: a platform whose
         first admin is `admin / AdminPass123` is a platform anyone can log into.
+    BOOTSTRAP_CONSOLE_USERNAME, BOOTSTRAP_CONSOLE_API_KEY
+        Optional pair. Register a separate Console key for an existing account.
+    BOOTSTRAP_CONSOLE_CREATE_USER
+        Set to true to create the missing ordinary user with a random password.
     SERVICE_USERNAME, SERVICE_API_KEY
         Optional. Creates an account with the `service` role and gives it this
         exact API key — the value the other platform is configured with (e.g.
@@ -22,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
@@ -33,7 +38,7 @@ import yaml  # noqa: E402
 from app.core.auth import API_KEY_PREFIX, get_password_hash, hash_api_key  # noqa: E402
 from app.core.config import settings  # noqa: E402
 
-SEED_BENCHMARK = "perf-suite-v1.yaml"
+SEED_BENCHMARKS = ("perf-suite-v1.yaml", "bench-smoke-v1.yaml", "bench-quick-v1.yaml")
 # A seeded key is a secret someone generated for this deployment, not a
 # placeholder; refuse anything short enough to have been typed by hand.
 MIN_SERVICE_KEY_LENGTH = len(API_KEY_PREFIX) + 32
@@ -83,14 +88,23 @@ def ensure_admin(email: str, username: str, password: str) -> int:
         session.close()
 
 
-def ensure_seed_benchmark(owner_id: int) -> None:
-    """benchmarks/perf-suite-v1.yaml, created once, owned by the first admin."""
+def ensure_seed_benchmark(owner_id: int, filename: str) -> None:
+    """Create each starter once. An existing slug belongs to its current owner."""
     from sqlalchemy.orm import selectinload
 
     from app.api.benchmarks import _compute_config_hash
     from app.db.models import Benchmark, BenchmarkModule, BenchmarkStatus
 
-    data = yaml.safe_load((_repo_root() / "benchmarks" / SEED_BENCHMARK).read_text())
+    root = _repo_root()
+    data = yaml.safe_load((root / "benchmarks" / filename).read_text())
+    # The frozen catalog identifies references by absolute path. Keep the
+    # source YAML portable and resolve bundled paths on the installing host.
+    if filename == "bench-quick-v1.yaml":
+        for module in data["modules"]:
+            params = module["params"]
+            for field in ("dataset_path", "dataset_dir"):
+                if field in params:
+                    params[field] = str(root / params[field])
     session = _session()
     try:
         if session.query(Benchmark).filter_by(slug=data["slug"]).first() is not None:
@@ -156,13 +170,56 @@ def ensure_service_account(username: str, api_key: str) -> None:
                 "turn a person's account into a service account — pick another SERVICE_USERNAME"
             )
         key_hash = hash_api_key(api_key)
-        if session.query(ApiKey).filter_by(key_hash=key_hash).first() is None:
+        existing = session.query(ApiKey).filter_by(key_hash=key_hash).first()
+        if existing is not None and existing.user_id != user.id:
+            raise SystemExit("[seed] SERVICE_API_KEY already belongs to a different account")
+        if existing is None:
             session.add(ApiKey(user_id=user.id, name="seeded",
                                key_prefix=api_key[:12], key_hash=key_hash))
             print(f"[seed] installed the service API key for {username!r}")
         session.commit()
     finally:
         session.close()
+
+
+def ensure_console_key() -> None:
+    """Register the Console credential independently of AutoTune's service key."""
+    from app.db.models import ApiKey, User, UserRole
+
+    username = os.environ.get("BOOTSTRAP_CONSOLE_USERNAME")
+    token = os.environ.get("BOOTSTRAP_CONSOLE_API_KEY")
+    if username is None and token is None:
+        return
+    if not username or not token:
+        raise SystemExit("[seed] Console bootstrap requires an existing username and a nonempty key")
+    if not re.fullmatch(re.escape(API_KEY_PREFIX) + r"[A-Za-z0-9_-]{32,}", token):
+        raise SystemExit("[seed] invalid Console API key format")
+    with _session() as session:
+        owner = session.query(User).filter_by(username=username).one_or_none()
+        if os.getenv("BOOTSTRAP_CONSOLE_CREATE_USER") == "true":
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{2,63}", username):
+                raise SystemExit("[seed] invalid Console username")
+            if owner is None:
+                email = f"{username}@console.invalid"
+                if session.query(User.id).filter_by(email=email).first():
+                    raise SystemExit("[seed] Console email already in use")
+                owner = User(username=username, email=email, role=UserRole.USER,
+                             password_hash=get_password_hash(secrets.token_urlsafe(32)))
+                session.add(owner)
+                session.flush()
+            elif owner.role != UserRole.USER:
+                raise SystemExit("[seed] Console provisioning requires an ordinary user")
+        if owner is None:
+            raise SystemExit("[seed] Console API key owner does not exist")
+        key_hash = hash_api_key(token)
+        existing = session.query(ApiKey).filter_by(key_hash=key_hash).one_or_none()
+        if existing is not None:
+            if existing.user_id != owner.id:
+                raise SystemExit("[seed] Console API key belongs to another account")
+            return
+        session.add(ApiKey(user_id=owner.id, name="console-proxy",
+                           key_prefix=token[:12], key_hash=key_hash))
+        session.commit()
 
 
 def main() -> None:
@@ -184,9 +241,13 @@ def main() -> None:
     if not args.skip_migrations:
         run_migrations()
     admin_id = ensure_admin(args.admin_email, args.admin_username, args.admin_password)
-    ensure_seed_benchmark(admin_id)
+    for filename in SEED_BENCHMARKS:
+        ensure_seed_benchmark(admin_id, filename)
     if args.service_api_key:
+        if args.service_api_key == os.environ.get("BOOTSTRAP_CONSOLE_API_KEY"):
+            raise SystemExit("[seed] use separate service and Console API keys")
         ensure_service_account(args.service_username, args.service_api_key)
+    ensure_console_key()
     print("[seed] done")
 
 

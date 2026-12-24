@@ -37,6 +37,9 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       # A build in flight is abandoned on SIGTERM, not published — the staged
       # file is discarded and the previous build keeps serving. So this only
       # needs to cover an orderly stop, not a whole collection.
@@ -44,6 +47,8 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       serviceAccountName: {{ include "llm-bench.serviceAccountName" . }}
+      initContainers:
+        {{- include "llm-bench.waitForSchema" . | nindent 8 }}
       containers:
         - name: dataset-builder
           image: {{ include "llm-bench.backendImage" . | quote }}
@@ -55,12 +60,14 @@ spec:
             - name: http
               containerPort: {{ .Values.datasetBuilder.port }}
           livenessProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             httpGet:
               path: /healthz
               port: http
             initialDelaySeconds: 20
             periodSeconds: 20
           readinessProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             httpGet:
               path: /healthz
               port: http

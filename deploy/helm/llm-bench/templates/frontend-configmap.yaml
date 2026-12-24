@@ -26,6 +26,17 @@ data:
             proxy_set_header X-Forwarded-Proto $scheme;
         }
 
+        # The collection URL has no trailing slash. Without an exact match,
+        # nginx redirects to the upload prefix and FastAPI redirects out of /api.
+        location = /api/replay-datasets/frozen {
+            proxy_pass http://{{ include "llm-bench.fullname" . }}-backend:8000/replay-datasets/frozen;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
         # Frozen dataset imports and downloads: files of gigabytes. No body
         # limit (the backend enforces REPLAY_IMPORT_MAX_GB) and no buffering,
         # so an upload streams to the backend rather than into temp files.

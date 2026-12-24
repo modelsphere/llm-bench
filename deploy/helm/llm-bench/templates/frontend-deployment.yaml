@@ -16,11 +16,15 @@ spec:
       labels:
         {{- include "llm-bench.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: frontend
-      {{- with .Values.podAnnotations }}
       annotations:
+        checksum/nginx: {{ include (print $.Template.BasePath "/frontend-configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       serviceAccountName: {{ include "llm-bench.serviceAccountName" . }}
       containers:
         - name: frontend
@@ -45,6 +49,7 @@ spec:
             - name: nginx-config
               mountPath: /etc/nginx/conf.d
           livenessProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             httpGet:
               path: /health
               port: http
@@ -58,6 +63,7 @@ spec:
               exec:
                 command: ["sleep", "8"]
           readinessProbe:
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
             httpGet:
               path: /health
               port: http

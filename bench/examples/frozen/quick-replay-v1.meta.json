@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "quick-replay-v1",
+  "file": "quick-replay-v1.jsonl",
+  "bytes": 4027,
+  "records": 12,
+  "sha256": "711020341d9630db3591af4ecdcfe901de74a33428b233763ae986fc5089f650",
+  "frozen_at": null,
+  "source_profile": "",
+  "source_build_id": "",
+  "window_start": null,
+  "window_end": null,
+  "frozen_by": "",
+  "origin": "builtin"
+}
