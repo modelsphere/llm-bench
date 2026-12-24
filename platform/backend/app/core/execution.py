@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.core.config import settings
+from app.core.metric_catalog import stored_catalog
 from app.core.module_caps import resolve_concurrency_override
 from app.core.param_secrets import redact_params
 from app.core.security import decrypt_api_key, encrypt_api_key
@@ -54,7 +55,15 @@ def definition(benchmark):
         })
     if not modules:
         raise SnapshotError("Benchmark has no modules")
-    return {"id": benchmark.id, "version": benchmark.version, "modules": modules}
+    document = {"id": benchmark.id, "version": benchmark.version, "modules": modules}
+    try:
+        catalog = stored_catalog(benchmark)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise SnapshotError("Invalid sealed metric catalog") from exc
+    # Absent for pre-catalog seals. Their original digest must remain verifiable.
+    if catalog is not None:
+        document["metric_catalog_digest"] = catalog["digest"]
+    return document
 
 
 def definition_digest(document):

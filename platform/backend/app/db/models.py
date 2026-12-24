@@ -259,6 +259,7 @@ class Benchmark(Base):
     )
     config_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
     sealed_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metric_catalog_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     is_locked: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )

@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+from llm_metric_schema import MetricCatalog
 
 # Length caps for the submitter-authored description fields, counted in
 # characters (code points) regardless of script — 100 CJK chars = 100 ASCII
@@ -111,6 +112,15 @@ class BenchmarkModuleCreate(BaseModel):
     skip_if_prev_failed: bool = False
 
 
+class MetricPreviewRequest(BaseModel):
+    modules: list[BenchmarkModuleCreate] = Field(min_length=1)
+
+
+class MetricPreview(BaseModel):
+    metric_catalog: MetricCatalog
+    preview_digest: str
+
+
 class BenchmarkCreate(BaseModel):
     slug: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9-]+$")
     name: str
@@ -153,6 +163,8 @@ class BenchmarkResponse(BaseModel):
     status: str
     config_hash: str | None
     sealed_digest: str | None = None
+    metric_catalog: MetricCatalog | None = None
+    metric_catalog_digest: str | None = None
     is_locked: bool
     group_tags: list[str] = []
     created_by_user_id: int

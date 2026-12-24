@@ -28,6 +28,10 @@ from bench.modules.hallucination import HallucinationModule
 from bench.modules.tool_call_success import ToolCallSuccessModule
 from bench.modules.functional_acceptance import FunctionalAcceptanceModule
 
+from bench.modules.replay_metrics import describe_replay
+
+ReplayModule.metric_provider = staticmethod(describe_replay)
+
 MODULE_REGISTRY: Dict[str, Type[TestModule]] = {
     BFCLV4Module.name: BFCLV4Module,
     PerfGuidellmModule.name:      PerfGuidellmModule,

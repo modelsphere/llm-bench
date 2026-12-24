@@ -20,6 +20,8 @@ from app.api.auth import (
     require_service_or_admin,
 )
 from app.core.execution import SnapshotError, definition, definition_digest
+from app.core.metric_catalog import snapshot as catalog_snapshot
+from app.core.metric_catalog import stored_catalog
 from app.db.models import (
     Benchmark,
     BenchmarkModule,
@@ -38,6 +40,8 @@ from app.schemas.benchmarks import (
     BenchmarkListResponse,
     BenchmarkResponse,
     BenchmarkUpdate,
+    MetricPreview,
+    MetricPreviewRequest,
     normalize_group_tags,
 )
 
@@ -177,6 +181,27 @@ def _validate_module_params(module_name: str, params_json: dict, order_index: in
 # ---------------------------------------------------------------------------
 # Admin endpoints
 # ---------------------------------------------------------------------------
+
+
+def _catalog_snapshot(modules: list) -> dict:
+    try:
+        return catalog_snapshot(modules)
+    except (KeyError, TypeError, ValueError) as exc:
+        # Validation input can contain judge credentials.
+        raise HTTPException(422, "Invalid module parameters or metric declarations") from exc
+
+
+@router.post("/admin/benchmarks/metric-preview", response_model=MetricPreview)
+async def preview_metric_catalog(
+    body: MetricPreviewRequest,
+    admin: User = Depends(require_service_or_admin),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Preview the effective capabilities. No benchmark, submission or inference."""
+    _validate_module_weights(body.modules)
+    saved = _catalog_snapshot(body.modules)
+    await _validate_dataset_profiles(session, body.modules)
+    return MetricPreview(metric_catalog=saved["catalog"], preview_digest=saved["preview_digest"])
 
 
 @router.post("/admin/benchmarks", response_model=BenchmarkResponse, status_code=status.HTTP_201_CREATED)
@@ -442,6 +467,7 @@ async def seal_benchmark(
     expected_config_hash: str,
     admin: User = Depends(require_service_or_admin),
     session: AsyncSession = Depends(get_async_session),
+    expected_preview_digest: str | None = None,
 ):
     """Publish an immutable definition. Existing reversible locks stay reversible."""
     result = await session.execute(
@@ -455,6 +481,14 @@ async def seal_benchmark(
     ensure_can_manage(admin, benchmark)
     if not expected_config_hash or benchmark.config_hash != expected_config_hash:
         raise HTTPException(409, "Benchmark changed before sealing")
+    saved = (getattr(benchmark, "metric_catalog_json", None) if benchmark.sealed_digest
+             else _catalog_snapshot(benchmark.modules))
+    if expected_preview_digest is not None and (
+        not saved or saved.get("preview_digest") != expected_preview_digest
+    ):
+        raise HTTPException(409, "Metric preview changed. Preview this benchmark again.")
+    if not benchmark.sealed_digest:
+        benchmark.metric_catalog_json = saved
     try:
         digest = definition_digest(definition(benchmark))
     except SnapshotError as exc:
@@ -533,7 +567,7 @@ async def export_benchmark(
                 "metric_configs": bm.metric_configs_json or [],
                 "skip_if_prev_failed": bm.skip_if_prev_failed,
             }
-            for bm in sorted(benchmark.modules, key=lambda m: m.order_index)
+            for bm in sorted(benchmark.modules, key=lambda m: (m.order_index, m.id))
         ],
     }
     yaml_text = yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False)
@@ -679,6 +713,7 @@ def _build_benchmark_response(benchmark: Benchmark, *, redact_secrets: bool) -> 
     from app.core.module_caps import supports_concurrency_override
     from app.core.param_secrets import redact_params
 
+    saved = stored_catalog(benchmark) if getattr(benchmark, "sealed_digest", None) else None
     return {
         "id": benchmark.id,
         "slug": benchmark.slug,
@@ -689,6 +724,8 @@ def _build_benchmark_response(benchmark: Benchmark, *, redact_secrets: bool) -> 
         "config_hash": benchmark.config_hash,
         "is_locked": benchmark.is_locked,
         "sealed_digest": getattr(benchmark, "sealed_digest", None),
+        "metric_catalog": saved["catalog"] if saved else None,
+        "metric_catalog_digest": saved["digest"] if saved else None,
         "group_tags": list(benchmark.group_tags or []),
         "created_by_user_id": benchmark.created_by_user_id,
         "created_at": benchmark.created_at,
@@ -712,6 +749,6 @@ def _build_benchmark_response(benchmark: Benchmark, *, redact_secrets: bool) -> 
                 "params_schema": bm.module.params_schema_json if bm.module else {},
                 "supports_concurrency_override": supports_concurrency_override(bm.module_name),
             }
-            for bm in sorted(benchmark.modules, key=lambda m: m.order_index)
+            for bm in sorted(benchmark.modules, key=lambda m: (m.order_index, m.id))
         ],
     }

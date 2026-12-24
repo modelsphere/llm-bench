@@ -15,9 +15,12 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 from threading import Event
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Dict, List, Optional, Type
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from llm_metric_schema import MetricDefinition, ModuleMetrics
 
 
 @dataclass
@@ -227,6 +230,16 @@ class TestModule(ABC):
     metrics_descriptors: ClassVar[List[MetricDescriptor]] = []
     default_metric_configs: ClassVar[List[MetricConfig]] = []
 
+    # A provider can live outside the execution file, preserving old implementation pins.
+    metric_provider: ClassVar[Callable[[BaseModel], ModuleMetrics] | None] = None
+    metric_definitions: ClassVar[tuple[MetricDefinition, ...]] = ()
+
+    @classmethod
+    def describe_metrics(cls, params: BaseModel) -> ModuleMetrics:
+        from llm_metric_schema import ModuleMetrics
+
+        return cls.metric_provider(params) if cls.metric_provider else ModuleMetrics()
+
     @classmethod
     def time_budget_seconds(cls, params) -> "float | None":
         """This module's own effective wall-clock bound, or None if it has none.
@@ -331,12 +344,20 @@ class TestModule(ABC):
     @classmethod
     def descriptor(cls) -> dict:
         """Serialisable summary consumed by GET /modules and the startup sync hook."""
+        from llm_metric_schema import ModuleMetrics
+
+        # Some editors supply placeholders for required fields (e.g. Agentic's path).
+        defaults = cls.default_params()
+        metrics = ModuleMetrics()
+        if not any(field.is_required() for field in cls.ParamsSchema.model_fields.values()):
+            metrics = cls.describe_metrics(cls.ParamsSchema.model_validate(defaults))
         return {
             "name": cls.name,
             "display_name": cls.display_name,
             "description": cls.description,
+            **metrics.model_dump(mode="json"),
             "params_schema": cls.params_schema_json(),
-            "default_params": cls.default_params(),
+            "default_params": defaults,
             "metrics_descriptors": [asdict(m) for m in cls.metrics_descriptors],
             "default_metric_configs": [asdict(mc) for mc in cls.default_metric_configs],
             "deprecated": cls.deprecated,
