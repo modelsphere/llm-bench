@@ -219,8 +219,10 @@ def test_submit_freezes_bfcl_rules_separately_from_display_snapshot(monkeypatch,
     from app.schemas.benchmarks import SubmissionCreate
 
     configs = [{"key": "accuracy", "role": "redline", "min_val": 0.8}]
-    mod = SimpleNamespace(id=1, module_name="bfcl_v4", params_json={}, metric_configs_json=configs)
-    benchmark = SimpleNamespace(id=1, config_hash="frozen", modules=[mod])
+    mod = SimpleNamespace(id=1, module_name="bfcl_v4", params_json={}, metric_configs_json=configs,
+                          order_index=0, skip_if_prev_failed=False, weight=1)
+    benchmark = SimpleNamespace(id=1, config_hash="frozen", modules=[mod],
+                                version="1", sealed_digest=None)
     session = MagicMock()
     session.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: benchmark))
     session.commit = AsyncMock()
@@ -231,6 +233,8 @@ def test_submit_freezes_bfcl_rules_separately_from_display_snapshot(monkeypatch,
     async def flush():
         added[0].id = 41
         added[0].created_at = datetime.now()
+        if len(added) > 1:
+            added[1].id = 42
 
     session.flush = AsyncMock(side_effect=flush)
     monkeypatch.setattr(submissions, "_reject_if_cordoned", AsyncMock())
@@ -240,6 +244,7 @@ def test_submit_freezes_bfcl_rules_separately_from_display_snapshot(monkeypatch,
                             extra_params={"bfcl_concurrency_grid": grid} if grid else None)
     asyncio.run(submissions.submit_benchmark("bfcl", body, SimpleNamespace(id=1), session))
     run = next(row for row in added if isinstance(row, SubmissionRun))
+    assert run.params_json["concurrency_grid"] == grid
     assert run.metric_configs_json == run.frozen_metric_configs_json == configs
     run.metric_configs_json.append({"key": "runtime_only", "role": "display"})
     assert run.frozen_metric_configs_json == configs[:1]
@@ -298,7 +303,7 @@ def test_worker_handles_unloaded_benchmark_relationship(
     # Restore the ORM state returned by a fresh worker query, without needing
     # database services. A namespace cannot reproduce the lazy='raise' guard.
     submission = Submission(
-        id=41, benchmark_id=benchmark_id, benchmark_config_hash="frozen",
+        id=41, benchmark_id=benchmark_id, benchmark_config_hash="frozen", execution_snapshot_json=None,
         extra_params={"bfcl_concurrency_grid": [1, 4]} if grid_source == "submission" else {},
         status=SubmissionStatus.CANCELED,
     )

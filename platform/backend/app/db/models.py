@@ -258,6 +258,7 @@ class Benchmark(Base):
         default=BenchmarkStatus.DRAFT,
     )
     config_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sealed_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_locked: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
@@ -276,7 +277,7 @@ class Benchmark(Base):
     created_by: Mapped["User"] = relationship(back_populates="benchmarks", lazy="raise")
     modules: Mapped[list["BenchmarkModule"]] = relationship(
         back_populates="benchmark",
-        order_by=lambda: BenchmarkModule.order_index,
+        order_by=lambda: (BenchmarkModule.order_index, BenchmarkModule.id),
         lazy="raise",
         cascade="all, delete-orphan",
     )
@@ -348,6 +349,8 @@ class Submission(Base):
     run_attempts: Mapped[int] = mapped_column(
         Integer, default=0, server_default=text("0"), nullable=False
     )
+    execution_snapshot_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    prior_attempts_json: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     benchmark_config_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Optional, free-form bag of submission-level knobs (JSONB so new keys need no
     # migration). NULL/{} = nothing set. Currently holds at most:

@@ -19,6 +19,7 @@ from app.api.auth import (
     require_admin,
     require_service_or_admin,
 )
+from app.core.execution import SnapshotError, definition, definition_digest
 from app.db.models import (
     Benchmark,
     BenchmarkModule,
@@ -314,7 +315,7 @@ async def update_benchmark(
     result = await session.execute(
         select(Benchmark)
         .options(selectinload(Benchmark.modules).selectinload(BenchmarkModule.module))
-        .where(Benchmark.id == benchmark_id)
+        .where(Benchmark.id == benchmark_id).with_for_update()
     )
     benchmark = result.scalar_one_or_none()
     if benchmark is None:
@@ -323,6 +324,8 @@ async def update_benchmark(
 
     # Lock check: structural changes (modules, version) are blocked when locked
     config_changed = body.modules is not None or (body.version is not None and body.version != benchmark.version)
+    if benchmark.sealed_digest and config_changed:
+        raise HTTPException(409, "Sealed benchmark. Create a new definition to change it.")
     if benchmark.is_locked and config_changed:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -389,8 +392,11 @@ async def update_benchmark(
 
     # Recompute hash if structural fields changed
     if config_changed:
+        # The relationship may still contain the original list after inserts/deletes.
+        await session.flush()
         refreshed_modules = await session.execute(
-            select(Benchmark).options(selectinload(Benchmark.modules)).where(Benchmark.id == benchmark_id)
+            select(Benchmark).options(selectinload(Benchmark.modules))
+            .where(Benchmark.id == benchmark_id).execution_options(populate_existing=True)
         )
         benchmark = refreshed_modules.scalar_one()
         benchmark.config_hash = _compute_config_hash(benchmark)
@@ -408,12 +414,14 @@ async def delete_benchmark(
     admin: User = Depends(require_service_or_admin),
     session: AsyncSession = Depends(get_async_session),
 ):
-    result = await session.execute(select(Benchmark).where(Benchmark.id == benchmark_id))
+    result = await session.execute(select(Benchmark).where(Benchmark.id == benchmark_id).with_for_update())
     benchmark = result.scalar_one_or_none()
     if benchmark is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Benchmark not found")
     ensure_can_manage(admin, benchmark)
 
+    if benchmark.sealed_digest:
+        raise HTTPException(409, "Cannot delete a sealed benchmark. Archive it instead.")
     # Block delete if any submissions exist (integrity protection)
     count_result = await session.execute(
         select(Submission).where(Submission.benchmark_id == benchmark_id).limit(1)
@@ -428,6 +436,38 @@ async def delete_benchmark(
     await session.commit()
 
 
+@router.put("/admin/benchmarks/{benchmark_id}/seal", response_model=BenchmarkResponse)
+async def seal_benchmark(
+    benchmark_id: int,
+    expected_config_hash: str,
+    admin: User = Depends(require_service_or_admin),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Publish an immutable definition. Existing reversible locks stay reversible."""
+    result = await session.execute(
+        select(Benchmark)
+        .options(selectinload(Benchmark.modules).selectinload(BenchmarkModule.module))
+        .where(Benchmark.id == benchmark_id).with_for_update()
+    )
+    benchmark = result.scalar_one_or_none()
+    if benchmark is None:
+        raise HTTPException(404, "Benchmark not found")
+    ensure_can_manage(admin, benchmark)
+    if not expected_config_hash or benchmark.config_hash != expected_config_hash:
+        raise HTTPException(409, "Benchmark changed before sealing")
+    try:
+        digest = definition_digest(definition(benchmark))
+    except SnapshotError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if benchmark.sealed_digest and benchmark.sealed_digest != digest:
+        raise HTTPException(409, "Sealed benchmark implementation or defaults changed")
+    benchmark.sealed_digest = digest
+    benchmark.is_locked = True
+    response = _build_benchmark_response(benchmark, redact_secrets=False)
+    await session.commit()
+    return response
+
+
 @router.put("/admin/benchmarks/{benchmark_id}/lock", response_model=BenchmarkResponse)
 async def toggle_benchmark_lock(
     benchmark_id: int,
@@ -438,13 +478,15 @@ async def toggle_benchmark_lock(
     result = await session.execute(
         select(Benchmark)
         .options(selectinload(Benchmark.modules).selectinload(BenchmarkModule.module))
-        .where(Benchmark.id == benchmark_id)
+        .where(Benchmark.id == benchmark_id).with_for_update()
     )
     benchmark = result.scalar_one_or_none()
     if benchmark is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Benchmark not found")
     ensure_can_manage(admin, benchmark)
 
+    if benchmark.sealed_digest:
+        raise HTTPException(409, "Cannot unlock a sealed benchmark")
     benchmark.is_locked = not benchmark.is_locked
     await session.commit()
     await session.refresh(benchmark)
@@ -646,6 +688,7 @@ def _build_benchmark_response(benchmark: Benchmark, *, redact_secrets: bool) -> 
         "status": benchmark.status.value,
         "config_hash": benchmark.config_hash,
         "is_locked": benchmark.is_locked,
+        "sealed_digest": getattr(benchmark, "sealed_digest", None),
         "group_tags": list(benchmark.group_tags or []),
         "created_by_user_id": benchmark.created_by_user_id,
         "created_at": benchmark.created_at,

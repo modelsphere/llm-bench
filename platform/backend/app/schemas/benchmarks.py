@@ -152,6 +152,7 @@ class BenchmarkResponse(BaseModel):
     version: str
     status: str
     config_hash: str | None
+    sealed_digest: str | None = None
     is_locked: bool
     group_tags: list[str] = []
     created_by_user_id: int
@@ -222,7 +223,10 @@ class SubmissionExtraParams(BaseModel):
     # with `concurrency_override` — a submission picks one mechanism or neither.
     module_concurrency_overrides: dict[str, int] | None = None
     bfcl_concurrency_grid: list[int] | None = Field(default=None, min_length=2, max_length=16)
-    expected_benchmark_config_hash: str | None = None
+    expected_benchmark_id: int | None = Field(default=None, gt=0)
+    expected_dataset_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    expected_benchmark_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    expected_benchmark_config_hash: str | None = Field(default=None, min_length=1)
 
     @field_validator("bfcl_concurrency_grid", mode="before")
     @classmethod
@@ -374,6 +378,9 @@ class SubmissionResponse(BaseModel):
     passed: bool | None
     error: str | None
     benchmark_config_hash: str | None = None
+    benchmark_digest: str | None = None
+    execution_digest: str | None = None
+    run_attempts: int = 0
     contributor: str | None = None
     extra_params: dict | None = None
     cards_per_machine: int | None = None
