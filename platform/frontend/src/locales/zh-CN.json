@@ -580,6 +580,12 @@
     "rejectFailed": "拒绝失败"
   },
   "editor": {
+    "sealedCatalog": "封存时的指标目录",
+    "previewCatalog": "预览可用指标",
+    "legacyCatalog": "这个旧版本未保存指标目录。",
+    "catalogError": "无法预览指标，请检查模块参数后重试。",
+    "undeclaredMetrics": "该模块尚未声明指标。",
+    "noMetrics": "该配置明确不产出指标。",
     "titleEdit": "编辑榜单",
     "titleClone": "克隆榜单",
     "titleCreate": "创建榜单",

@@ -106,7 +106,26 @@ export interface BenchmarkModule {
   supports_concurrency_override?: boolean
 }
 
+export type DraftModule = Pick<BenchmarkModule,
+  'module_name' | 'params_json' | 'metric_configs' | 'weight' | 'order_index' | 'skip_if_prev_failed'>
+
+export interface MetricCatalog {
+  version: number
+  definitions: { id: string; name: string; description: string; unit: string }[]
+  instances: {
+    instance: string
+    capabilities: {
+      id: string
+      description: string | null
+      statistics: string[]
+      dimensions: Record<string, (string | number)[]>
+    }[] | null
+  }[]
+}
+
 export interface Benchmark {
+  sealed_digest?: string | null
+  metric_catalog?: MetricCatalog | null
   id: number
   slug: string
   name: string
@@ -689,6 +708,11 @@ export const passwordResetApi = {
 }
 
 export const benchmarksApi = {
+  preview(modules: DraftModule[]) {
+    return api.post<{ metric_catalog: MetricCatalog; preview_digest: string }>(
+      '/benchmarks/admin/benchmarks/metric-preview', { modules },
+    )
+  },
   list() {
     return api.get<{ benchmarks: Benchmark[] }>('/benchmarks')
   },
@@ -705,7 +729,7 @@ export const benchmarksApi = {
     version?: string
     status?: string
     group_tags?: string[]
-    modules: { module_name: string; params_json: Record<string, any>; metric_configs: MetricConfig[]; weight: number; order_index: number; skip_if_prev_failed?: boolean }[]
+    modules: DraftModule[]
   }) {
     return api.post<Benchmark>('/benchmarks/admin/benchmarks', data)
   },

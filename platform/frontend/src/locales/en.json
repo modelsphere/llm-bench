@@ -580,6 +580,12 @@
     "rejectFailed": "Failed to reject request"
   },
   "editor": {
+    "sealedCatalog": "Sealed metric catalog",
+    "previewCatalog": "Preview available metrics",
+    "legacyCatalog": "This version predates metric catalogs.",
+    "catalogError": "Check the module parameters and try again.",
+    "undeclaredMetrics": "This module has no metric declaration yet.",
+    "noMetrics": "This configuration declares no metrics.",
     "titleEdit": "Edit Benchmark",
     "titleClone": "Clone Benchmark",
     "titleCreate": "Create Benchmark",
