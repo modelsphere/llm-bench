@@ -167,9 +167,9 @@ perf_guidellm_sweep	search_research_rounds		display	diagnostic		retain raw
 perf_guidellm_sweep	drain_wait_seconds	s		review		verify semantics before conversion
 perf_guidellm_sweep	pre_level_canary_ms	ms		review		verify semantics before conversion
 perf_guidellm_sweep	started_drained			review		verify semantics before conversion
-case_truncation	completion_ratio	%	score	review		verify semantics before conversion
-case_truncation	truncation_rate	%	redline	review		verify semantics before conversion
-case_truncation	error_rate	%	redline	review		verify semantics before conversion
+case_truncation	completion_ratio	%	score	review		one minus truncation rate, distinct from input length threshold
+case_truncation	truncation_rate	%	redline	review		includes transport errors, length below configured threshold
+case_truncation	error_rate	%	redline	review		errors also marked truncated, overlapping counts
 case_truncation	total_requests		display	review		verify semantics before conversion
 opencompass	aime2025	%	score	review	accuracy[task=aime2025]	require source scale and avg_k
 opencompass	gpqa_diamond	%	score	review	accuracy[task=gpqa_diamond]	require source scale and avg_k
@@ -208,9 +208,9 @@ opencompass	refit_samples_hle			diagnostic		per task, never accuracy
 opencompass	refit_samples_livecodebench_v6			diagnostic		per task, never accuracy
 opencompass	refit_samples_simpleqa			diagnostic		per task, never accuracy
 opencompass	refit_samples_longbench_v2			diagnostic		per task, never accuracy
-replay	uptime	%	display,redline	review		attempted logical requests
+replay	uptime	%	display,redline	direct	success_rate	ratio, requires attempted_requests > 0
 replay	ttft_p99_ms	ms	display,redline	direct	ttft@p99	ms, check first token source
-replay	total_time_p99_ms	ms	display,redline	review		verify semantics before conversion
+replay	total_time_p99_ms	ms	display,redline	direct	e2e_latency@p99	successes, timed includes lag
 replay	ttft_p50_ms	ms	display	direct	ttft@p50	ms, check first token source
 replay	ttft_p90_ms	ms	display	direct	ttft@p90	ms, check first token source
 replay	ttft_mean_ms	ms	display	direct	ttft@mean	ms, check first token source
@@ -274,7 +274,7 @@ replay	total_output_tokens		display	review		verify semantics before conversion
 replay	total_cached_tokens		display	review		verify semantics before conversion
 replay	total_uncached_input_tokens		display	review		verify semantics before conversion
 replay	cache_usage_coverage	%	display	diagnostic		retain raw
-replay	cache_hit_rate	%	display	review		verify semantics before conversion
+replay	cache_hit_rate	%	display	direct	cache_hit_rate	ratio, positive input tokens with paired cached counts
 replay	tokens_after_finish_count		display	diagnostic		retain raw
 replay	repetitive_token_count		display	diagnostic		retain raw
 replay	retried_requests		display	review	client_retried_requests	overwritten if timed with origins
@@ -294,9 +294,9 @@ replay	judge_poor_rate	%	display,redline	direct	judge_poor_rate	judge enabled an
 replay	judge_halluc_clear_rate	%	display,redline	direct	judge_halluc_clear_rate	judge enabled and kept replies
 replay	judge_halluc_suspected_count		display	diagnostic		retain raw
 replay	judge_failures		display	diagnostic		retain raw
-replay	e2e_p50_ms	ms	display	review		verify semantics before conversion
-replay	e2e_p90_ms	ms	display	review		verify semantics before conversion
-replay	e2e_mean_ms	ms	display	review		verify semantics before conversion
+replay	e2e_p50_ms	ms	display	direct	e2e_latency@p50	timed, successes after warmup including lag
+replay	e2e_p90_ms	ms	display	direct	e2e_latency@p90	timed, successes after warmup including lag
+replay	e2e_mean_ms	ms	display	direct	e2e_latency@mean	timed, successes after warmup including lag
 replay	tpot_p50_ms	ms	display	review		decode, verify endpoint and token counts
 replay	session_time_p50_s	s	display	review		verify semantics before conversion
 replay	session_time_mean_s	s	display	review		verify semantics before conversion
@@ -305,7 +305,7 @@ replay	measured_requests		display	review		verify semantics before conversion
 replay	warmup_requests		display	review		verify semantics before conversion
 replay	schedule_s	s	display	review		verify semantics before conversion
 replay	replay_s	s	display	review		verify semantics before conversion
-replay	schedule_lag_p99_s	s	display	review		verify semantics before conversion
+replay	schedule_lag_p99_s	s	display	convert	schedule_lag@p99	timed, includes warmup, multiply by 1000
 replay	fell_behind		display,redline	diagnostic		retain raw
 replay	max_in_flight_hit		display	review		verify semantics before conversion
 replay	in_flight_mean		display	review		verify semantics before conversion
@@ -352,7 +352,7 @@ replay	ttft_ge_256k_p90_ms	ms	display	direct	ttft@p90[input_length_bucket=ge_256
 replay	ttft_ge_256k_p50_ms	ms	display	direct	ttft@p50[input_length_bucket=ge_256k]	ms, check first token source
 replay	ttft_ge_256k_avg_ms	ms	display	direct	ttft@mean[input_length_bucket=ge_256k]	ms, check first token source
 replay	ttft_ge_256k_count		display	diagnostic		retain raw
-agentic	output_cps_mean	chars/s	score	review		verify semantics before conversion
+agentic	output_cps_mean	chars/s	score	review		decode characters per second, not tokens
 agentic	uptime	%	redline	review		excludes incomplete
 agentic	ttft_p99_ms	ms	redline	direct	ttft@p99	ms, check first token source
 agentic	itl_p99_ms	ms	redline	review		verify sample weighting
@@ -363,8 +363,8 @@ agentic	itl_mean_ms	ms	display	review		verify sample weighting
 agentic	total_queries		display	review		verify semantics before conversion
 agentic	errored_queries		display	review		verify semantics before conversion
 agentic	incomplete_queries		display	review		verify semantics before conversion
-hallucination	non_hallucination_rate	%	score	review		verify semantics before conversion
-hallucination	hallucination_rate	%	redline	review		verify semantics before conversion
+hallucination	non_hallucination_rate	%	score	review		requires judged_requests > 0, 1.0 sentinel when no verdicts
+hallucination	hallucination_rate	%	redline	review		requires judged_requests > 0, 0.0 sentinel when no verdicts
 hallucination	hallucination_count		display	diagnostic		retain raw
 hallucination	judged_requests		display	review		verify semantics before conversion
 hallucination	judge_error_count		display	diagnostic		retain raw
@@ -374,7 +374,7 @@ hallucination	error_requests		display	review		verify semantics before conversion
 hallucination	empty_response_count		display	diagnostic		retain raw
 hallucination	reasoning_only_count		display	diagnostic		retain raw
 hallucination	avg_completion_tokens		display	review		verify semantics before conversion
-tool_call_success	tool_call_success_rate	%	redline,score	review		verify semantics before conversion
+tool_call_success	tool_call_success_rate	%	redline,score	review		valid tool requests divided by configured request count
 tool_call_success	valid_tool_call_count		display	diagnostic		retain raw
 tool_call_success	invalid_tool_call_count		display	diagnostic		retain raw
 tool_call_success	no_tool_call_count		display	diagnostic		retain raw
@@ -385,7 +385,7 @@ tool_call_success	completed_requests		display	review		verify semantics before co
 tool_call_success	error_requests		display	review		verify semantics before conversion
 tool_call_success	error_rate	%	display	review		verify semantics before conversion
 tool_call_success	avg_completion_tokens		display	review		verify semantics before conversion
-functional_acceptance	pass_rate	%	display,score	review		verify semantics before conversion
+functional_acceptance	pass_rate	%	display,score	review		pass divided by executed checks, skips excluded
 functional_acceptance	tests_total		display	review		verify semantics before conversion
 functional_acceptance	tests_executed		display	review		verify semantics before conversion
 functional_acceptance	tests_passed		display	review		verify semantics before conversion
