@@ -22,6 +22,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.9.22 /uv /usr/local/bin/uv
 ARG UV_HTTP_TIMEOUT=120
 ARG UV_HTTP_RETRIES=3
 ENV UV_HTTP_TIMEOUT=${UV_HTTP_TIMEOUT} UV_HTTP_RETRIES=${UV_HTTP_RETRIES}
+COPY packages/metric-schema/ /packages/metric-schema/
 COPY platform/backend/pyproject.toml platform/backend/uv.lock /app/
 # Persist uv's download cache across image builds via a BuildKit cache mount,
 # so a busted layer re-resolves without re-downloading torch and friends.
