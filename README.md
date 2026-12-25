@@ -57,7 +57,7 @@ For replaying your own traffic, see [docs/replay-datasets.md](docs/replay-datase
 
 ## On Kubernetes
 
-[Campaign 双平台 Helm 安装与验收](https://github.com/modelsphere/llm-autotune/blob/poc/campaign/docs/helm-install.zh-CN.md) · Includes Secret rotation and an RTX 3090 smoke test.
+[Campaign 双平台 Helm 安装与配置](https://github.com/modelsphere/llm-autotune/blob/poc/campaign/docs/helm-install.zh-CN.md) · Includes optional GPU and Console setup.
 
 Follow the [Helm install instructions](docs/deploying.md#install) with the
 backend and frontend built from this checkout. The chart initializes the

@@ -1,6 +1,6 @@
 # Deploying LLMBench
 
-[Campaign 双平台 Helm 安装与验收](https://github.com/modelsphere/llm-autotune/blob/poc/campaign/docs/helm-install.zh-CN.md) · Follow this guide for a paired installation on the PoC branch.
+[Campaign 双平台 Helm 安装与配置](https://github.com/modelsphere/llm-autotune/blob/poc/campaign/docs/helm-install.zh-CN.md) · Follow this guide for a paired installation on the PoC branch.
 
 For a versioned PoC or development build, use the [preview chart](../deploy/helm/PREVIEWS.md).
 
