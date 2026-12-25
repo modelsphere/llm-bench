@@ -122,7 +122,7 @@ explicit override rather than a value that silently means "latest".
 
 {{- define "llm-bench.consoleEnv" -}}
 {{- $cfg := .Values.consoleApiKey -}}
-{{- if or $cfg.username $cfg.existingSecret $cfg.createUser -}}
+{{- if or $cfg.username $cfg.existingSecret $cfg.createUser $cfg.revokePreviousSecret -}}
 {{- range .Values.app.extraEnv -}}
 {{- if hasPrefix "BOOTSTRAP_CONSOLE_" .name -}}
 {{- fail "do not combine consoleApiKey with BOOTSTRAP_CONSOLE_* in extraEnv" -}}

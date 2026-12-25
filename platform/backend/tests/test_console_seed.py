@@ -12,6 +12,8 @@ from app.db.models import ApiKey, User, UserRole
 
 @pytest.fixture
 def engine(monkeypatch):
+    for var in ("BOOTSTRAP_CONSOLE_REVOKE_KEY", "BOOTSTRAP_SERVICE_REVOKE_KEY"):
+        monkeypatch.delenv(var, raising=False)
     db = create_engine("sqlite://")
     User.__table__.create(db)
     ApiKey.__table__.create(db)
@@ -75,4 +77,50 @@ def test_console_fresh_account(engine, monkeypatch):
     seed.ensure_service_account("autotune", generate_api_key()[0])
     monkeypatch.setenv("BOOTSTRAP_CONSOLE_USERNAME", "autotune")
     with pytest.raises(SystemExit, match="ordinary user"):
+        seed.ensure_console_key()
+
+
+@pytest.mark.parametrize("kind", ["CONSOLE", "SERVICE"])
+@pytest.mark.parametrize("staged", [True, False])
+def test_scoped_rotation_and_replay(engine, monkeypatch, kind, staged):
+    def install(token):
+        if kind == "SERVICE":
+            seed.ensure_service_account("autotune", token)
+        else:
+            monkeypatch.setenv("BOOTSTRAP_CONSOLE_USERNAME", "reader")
+            monkeypatch.setenv("BOOTSTRAP_CONSOLE_API_KEY", token)
+            seed.ensure_console_key()
+
+    old, spare, new = [generate_api_key()[0] for _ in range(3)]
+    install(old)
+    install(spare)
+    if staged:
+        install(new)
+    monkeypatch.setenv(f"BOOTSTRAP_{kind}_REVOKE_KEY", old)
+    install(new)
+    install(new)
+    with Session(engine) as session:
+        assert {k.key_hash for k in session.query(ApiKey)} == {
+            seed.hash_api_key(new), seed.hash_api_key(spare)
+        }
+
+
+def test_rotation_refuses_current_foreign_and_personal_keys(engine, monkeypatch):
+    old, new = generate_api_key()[0], generate_api_key()[0]
+    monkeypatch.setenv("BOOTSTRAP_CONSOLE_USERNAME", "reader")
+    monkeypatch.setenv("BOOTSTRAP_CONSOLE_API_KEY", old)
+    seed.ensure_console_key()
+    monkeypatch.setenv("BOOTSTRAP_CONSOLE_API_KEY", new)
+    for owner, previous in [("reader", new), ("other", old), ("reader", old + "x")]:
+        monkeypatch.setenv("BOOTSTRAP_CONSOLE_USERNAME", owner)
+        monkeypatch.setenv("BOOTSTRAP_CONSOLE_REVOKE_KEY", previous)
+        with pytest.raises(SystemExit):
+            seed.ensure_console_key()
+    with Session(engine) as session:
+        key = session.query(ApiKey).one()
+        assert key.key_hash == seed.hash_api_key(old)
+        key.name = "personal"
+        session.commit()
+    monkeypatch.setenv("BOOTSTRAP_CONSOLE_REVOKE_KEY", old)
+    with pytest.raises(SystemExit, match="not seeded"):
         seed.ensure_console_key()

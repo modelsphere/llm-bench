@@ -10,6 +10,8 @@ metadata:
     "helm.sh/hook-weight": "1"
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
+  # Seed reads only the image's bundled fixtures. Never hold the upload PVC.
+  ttlSecondsAfterFinished: 3600
   template:
     metadata:
       labels:
@@ -37,27 +39,38 @@ spec:
                 name: {{ include "llm-bench.fullname" . }}
             - secretRef:
                 name: {{ include "llm-bench.fullname" . }}
-          {{- if or .Values.app.extraEnv .Values.secrets.serviceApiKeySecret.name .Values.consoleApiKey.username .Values.consoleApiKey.existingSecret }}
+          {{- $service := .Values.secrets.serviceApiKeySecret }}
+          {{- $console := .Values.consoleApiKey }}
+          {{- if or .Values.app.extraEnv $service.name $service.revokePreviousSecret $console.username $console.existingSecret $console.createUser $console.revokePreviousSecret }}
           env:
             {{- include "llm-bench.consoleEnv" . | nindent 12 }}
             {{- if .Values.secrets.serviceApiKeySecret.name }}
             {{- include "llm-bench.serviceEnv" . | nindent 12 }}
             {{- end }}
+            {{- with $console.revokePreviousSecret }}
+            {{- if eq . $console.existingSecret }}
+            {{- fail "consoleApiKey.revokePreviousSecret must differ from existingSecret" }}
+            {{- end }}
+            - name: BOOTSTRAP_CONSOLE_REVOKE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $console.key | quote }}
+            {{- end }}
+            {{- with $service.revokePreviousSecret }}
+            {{- if or (not $service.name) (eq . $service.name) }}
+            {{- fail "secrets.serviceApiKeySecret.revokePreviousSecret requires a different current Secret name" }}
+            {{- end }}
+            - name: BOOTSTRAP_SERVICE_REVOKE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $service.key | quote }}
+            {{- end }}
             {{- with .Values.app.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- end }}
-          {{- if .Values.datasets.enabled }}
-          volumeMounts:
-            - name: datasets
-              mountPath: {{ .Values.datasets.mountPath }}
-          {{- end }}
-      {{- if .Values.datasets.enabled }}
-      volumes:
-        - name: datasets
-          persistentVolumeClaim:
-            claimName: {{ include "llm-bench.fullname" . }}-datasets
-      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

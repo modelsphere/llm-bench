@@ -181,3 +181,93 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: BOOTSTRAP_CONSOLE_CREATE_USER, value: "true"}
+
+  - it: passes the previous Console credential to the seed job by reference
+    template: templates/job-migrate.yaml
+    set:
+      consoleApiKey:
+        username: proxy
+        existingSecret: console-v2
+        key: token
+        revokePreviousSecret: console-v1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BOOTSTRAP_CONSOLE_REVOKE_KEY
+            valueFrom:
+              secretKeyRef: {name: console-v1, key: token}
+
+  - it: rejects revoking the current Console Secret
+    set:
+      consoleApiKey:
+        username: proxy
+        existingSecret: console-v1
+        revokePreviousSecret: console-v1
+    asserts:
+      - failedTemplate:
+          errorMessage: consoleApiKey.revokePreviousSecret must differ from existingSecret
+
+  - it: reads the old integration key using the same field as the current key
+    template: templates/job-migrate.yaml
+    set:
+      secrets.serviceApiKeySecret:
+        name: integration-v2
+        key: token
+        revokePreviousSecret: integration-v1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BOOTSTRAP_SERVICE_REVOKE_KEY
+            valueFrom:
+              secretKeyRef: {name: integration-v1, key: token}
+
+  - it: rejects rotating without a new integration Secret
+    set:
+      secrets.serviceApiKeySecret.revokePreviousSecret: integration-v1
+    asserts:
+      - failedTemplate:
+          errorMessage: secrets.serviceApiKeySecret.revokePreviousSecret requires a different current Secret name
+
+  - it: seeds from packaged data without holding the upload PVC
+    template: templates/job-migrate.yaml
+    set:
+      datasets.enabled: true
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 3600
+
+  - it: leaves uninstall RBAC opt-in
+    template: templates/drain-workers.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: limits scale permission to the release worker and runs the drain before deletion
+    template: templates/drain-workers.yaml
+    set:
+      uninstall.drainWorkers: true
+    asserts:
+      - equal:
+          path: rules[1]
+          value:
+            apiGroups: ["apps"]
+            resources: ["deployments/scale"]
+            resourceNames: ["llm-bench-worker"]
+            verbs: ["patch"]
+        documentIndex: 1
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-delete
+        documentIndex: 3
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: llm-bench-drain
+        documentIndex: 3
+      - notExists:
+          path: spec.template.spec.containers[0].envFrom
+        documentIndex: 3

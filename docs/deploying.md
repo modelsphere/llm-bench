@@ -1,5 +1,7 @@
 # Deploying LLMBench
 
+[Campaign 双平台 Helm 安装与验收](https://github.com/modelsphere/llm-autotune/blob/poc/campaign/docs/helm-install.zh-CN.md) · Follow this guide for a paired installation on the PoC branch.
+
 For a versioned PoC or development build, use the [preview chart](../deploy/helm/PREVIEWS.md).
 
 Two supported ways to run it:
@@ -256,9 +258,19 @@ to refresh their environment after seeding the new key.
 The contract AutoTune relies on — routes, metric names, run identity — is in
 [api/for-autotune.md](api/for-autotune.md).
 
-To rotate the key: set the new value and upgrade (the old key keeps working —
-keys are added, never swapped), move AutoTune to the new value, then delete the
-old key from the service account on the API Keys page.
+For uninterrupted rotation, put the new key in a second Secret. Upgrade Bench,
+then change AutoTune to the new Secret and test both releases. The old key
+remains valid by default. Once all consumers have switched, run one more Bench
+upgrade with the full new values and
+`--set-string secrets.serviceApiKeySecret.revokePreviousSecret=bench-integration-v1`.
+Use the old Secret name and the same data field in both Secrets. The seed Job
+checks the complete credential, account and seeded name before deleting the
+old key. Verify the old credential gets 401 and the new one gets 200 from
+`/api/auth/me`. Omit the one-time setting on subsequent upgrades. Keep stale
+references out of rollback manifests since Bench can seed a deleted key again.
+For an old key generated in the release Secret, copy **only** its
+`SERVICE_API_KEY` field into a separate protected Secret before switching
+to external references, or revoke that specific key via the account API.
 
 ### Optional Console integration
 
@@ -282,6 +294,35 @@ key or conflicting owner. The test Job checks `/auth/me`. The user keeps
 their existing privileges. The proxy is responsible for restricting which
 routes are accessible. Removing these values stops seeding. Revoke obsolete
 keys separately and remove any stale provisioning source to prevent re-seeding.
+
+For the Console credential, use the same two-stage process with
+`consoleApiKey.existingSecret` and `consoleApiKey.revokePreviousSecret`.
+Neither operation changes user roles. A one-step swap is possible during
+a maintenance window when all clients are stopped.
+
+## Pinned nodes and uninstall
+
+On a fresh install with a hostname selector, set `preflight.minFreePods` to the
+number of free slots needed for the installation. Allow room for hooks and
+surge Pods. The paired example budgets 15 for the two small releases. The Helm
+caller needs to list nodes and all Pods. Use a live cluster or server-side dry
+run. Zero disables the check. It runs only on install and reserves no capacity.
+
+Before uninstalling, stop producers, wait for queued and running submissions
+to finish and back up the databases, Secrets and datasets. The upload PVC
+can be removed on uninstall. The seed Job uses packaged data and no longer
+mounts this claim. With `uninstall.drainWorkers: true`, a pre-delete Job scales
+the release worker to zero and waits for terminating Pods before Helm removes
+Redis and PostgreSQL. This leaves the long rollout grace period intact.
+The option defaults to false and is enabled in the paired example. It adds a
+dedicated ServiceAccount and namespaced Role to read the worker Deployment,
+patch its scale and list Pods. Allow the drain Pod to reach the Kubernetes API.
+Leave a Pod slot available. Use `helm uninstall --wait --timeout 10m` with the
+default `uninstall.timeoutSeconds: 240`. If draining fails, inspect the
+`<fullname>-drain` Job and any terminating Pods before retrying. The worker
+may already be scaled down. Restore its previous replica count if cancelling
+the uninstall. Without these grants, scale the worker to zero yourself and
+wait for its Pods to disappear before running Helm uninstall.
 
 ## Upgrades
 

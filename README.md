@@ -57,6 +57,8 @@ For replaying your own traffic, see [docs/replay-datasets.md](docs/replay-datase
 
 ## On Kubernetes
 
+[Campaign 双平台 Helm 安装与验收](https://github.com/modelsphere/llm-autotune/blob/poc/campaign/docs/helm-install.zh-CN.md) · Includes Secret rotation and an RTX 3090 smoke test.
+
 Follow the [Helm install instructions](docs/deploying.md#install) with the
 backend and frontend built from this checkout. The chart initializes the
 first admin, secrets and benchmarks during installation. Run `helm test`

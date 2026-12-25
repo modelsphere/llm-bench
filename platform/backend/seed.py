@@ -16,6 +16,8 @@ Environment:
         Optional pair. Register a separate Console key for an existing account.
     BOOTSTRAP_CONSOLE_CREATE_USER
         Set to true to create the missing ordinary user with a random password.
+    BOOTSTRAP_CONSOLE_REVOKE_KEY, BOOTSTRAP_SERVICE_REVOKE_KEY
+        Optional old keys to retire after the corresponding consumers switch.
     SERVICE_USERNAME, SERVICE_API_KEY
         Optional. Creates an account with the `service` role and gives it this
         exact API key — the value the other platform is configured with (e.g.
@@ -139,12 +141,32 @@ def ensure_seed_benchmark(owner_id: int, filename: str) -> None:
         session.close()
 
 
+def _retire_previous(session, user_id, name, current, previous, *, installed):
+    """Retire only the specified seed key in the same transaction as its replacement."""
+    from app.db.models import ApiKey
+
+    if previous is None:
+        return
+    if (not previous.startswith(API_KEY_PREFIX) or len(previous) < MIN_SERVICE_KEY_LENGTH
+            or previous == current):
+        raise SystemExit("[seed] expected a different previous API key")
+    old = session.query(ApiKey).filter_by(key_hash=hash_api_key(previous)).one_or_none()
+    if old is None and installed:
+        # Bench revocation deletes the row. A repeated upgrade has nothing left to do.
+        return
+    if old is None or old.user_id != user_id or old.name != name:
+        raise SystemExit("[seed] previous API key was not seeded for this account")
+    session.delete(old)
+
+
 def ensure_service_account(username: str, api_key: str) -> None:
-    """A `service` user holding exactly `api_key`. If the user exists with a
-    different key, the key is ADDED, not swapped: rotating is add-new, move the
-    consumer, then delete the old key from the API Keys page."""
+    """Add a service key. An explicit previous key opts in to scoped rotation."""
     from app.db.models import ApiKey, User, UserRole
 
+    if os.getenv("BOOTSTRAP_SERVICE_REVOKE_KEY") is not None and not re.fullmatch(
+        re.escape(API_KEY_PREFIX) + r"[A-Za-z0-9_-]{32,}", api_key
+    ):
+        raise SystemExit("[seed] invalid replacement service API key format")
     if not api_key.startswith(API_KEY_PREFIX) or len(api_key) < MIN_SERVICE_KEY_LENGTH:
         raise SystemExit(
             f"[seed] SERVICE_API_KEY must start with {API_KEY_PREFIX!r} and be at least "
@@ -173,6 +195,8 @@ def ensure_service_account(username: str, api_key: str) -> None:
         existing = session.query(ApiKey).filter_by(key_hash=key_hash).first()
         if existing is not None and existing.user_id != user.id:
             raise SystemExit("[seed] SERVICE_API_KEY already belongs to a different account")
+        _retire_previous(session, user.id, "seeded", api_key,
+                         os.getenv("BOOTSTRAP_SERVICE_REVOKE_KEY"), installed=existing is not None)
         if existing is None:
             session.add(ApiKey(user_id=user.id, name="seeded",
                                key_prefix=api_key[:12], key_hash=key_hash))
@@ -213,12 +237,13 @@ def ensure_console_key() -> None:
             raise SystemExit("[seed] Console API key owner does not exist")
         key_hash = hash_api_key(token)
         existing = session.query(ApiKey).filter_by(key_hash=key_hash).one_or_none()
-        if existing is not None:
-            if existing.user_id != owner.id:
-                raise SystemExit("[seed] Console API key belongs to another account")
-            return
-        session.add(ApiKey(user_id=owner.id, name="console-proxy",
-                           key_prefix=token[:12], key_hash=key_hash))
+        if existing is not None and existing.user_id != owner.id:
+            raise SystemExit("[seed] Console API key belongs to another account")
+        _retire_previous(session, owner.id, "console-proxy", token,
+                         os.getenv("BOOTSTRAP_CONSOLE_REVOKE_KEY"), installed=existing is not None)
+        if existing is None:
+            session.add(ApiKey(user_id=owner.id, name="console-proxy",
+                               key_prefix=token[:12], key_hash=key_hash))
         session.commit()
 
 

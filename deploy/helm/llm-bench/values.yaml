@@ -22,6 +22,9 @@ consoleApiKey:
   createUser: false
   username: ""
   existingSecret: ""
+  # Optional previous Secret name (same key field). Set once after consumer cutover.
+  # Only the seed Job reads this. Clear on the next upgrade.
+  revokePreviousSecret: ""
   key: LLMBENCH_READ_API_KEY
 
 nameOverride: ""
@@ -49,8 +52,15 @@ replicaCount:
   frontend: 1
 
 # ---------------------------------------------------------------------------
-# Service account
+# Uninstall and service account
 # ---------------------------------------------------------------------------
+# A dedicated pre-delete Job scales only this release's worker to zero and
+# waits for its Pods (including terminating Pods) while Redis and Postgres live.
+# Requires namespaced RBAC. Quiesce clients before uninstalling.
+uninstall:
+  drainWorkers: false
+  timeoutSeconds: 240
+
 serviceAccount:
   create: true
   annotations: {}
@@ -154,6 +164,12 @@ autoscaling:
 # ---------------------------------------------------------------------------
 nodeSelector: {}
 
+# Opt-in first-install guard for a platform pinned by kubernetes.io/hostname.
+# Helm needs list access to Nodes and Pods across namespaces. No workload grants.
+# Use a live install or --dry-run=server. Zero disables the guard.
+preflight:
+  minFreePods: 0
+
 tolerations: []
 
 affinity: {}
@@ -217,6 +233,9 @@ secrets:
   # reference. Set AutoTune llmbench.apiKeySecret to the same name and key.
   # Overrides automatic generation. Do not also set serviceApiKey.
   serviceApiKeySecret:
+    # Optional old Secret to revoke after AutoTune has switched to the new one.
+    # Both Secrets must use the same key field. Omit for additive registration.
+    revokePreviousSecret: ""
     name: ""
     key: SERVICE_API_KEY
   # true = create the service account even with no serviceApiKey given: its key
