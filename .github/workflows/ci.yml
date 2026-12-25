@@ -235,3 +235,12 @@ jobs:
             --set datasets.enabled=true --set datasetBuilder.enabled=true \
             --set datasetBuilder.bodylog.hostPath=/data/bodylog \
             --set secrets.serviceApiKey=llmb_ci > /dev/null
+          # The wait for Postgres is bounded and says which address it gave up
+          # on; without that an install that cannot reach the database hangs
+          # until helm's own timeout, which reports nothing useful. The hook
+          # Jobs are collected after they finish; helm leaves them otherwise.
+          rendered=$(helm template ci deploy/helm/llm-bench "${STUBS[@]}")
+          echo "$rendered" | grep -q "did not answer in" \
+            || { echo "the wait for Postgres lost its timeout"; exit 1; }
+          jobs=$(echo "$rendered" | grep -c "ttlSecondsAfterFinished")
+          test "$jobs" = 2 || { echo "expected 2 collected hook Jobs, rendered $jobs"; exit 1; }

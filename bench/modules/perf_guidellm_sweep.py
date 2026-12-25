@@ -119,7 +119,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from bench.modules.base import (
     AllRequestsFailed, BenchmarkCancelled, EndpointConfig, MetricConfig,
-    MetricDescriptor, ModuleResult, ProgressCallback, TestModule, _noop_progress,
+    MetricDescriptor, ModuleResult, PointObservation, ProgressCallback, TestModule, _noop_progress,
 )
 from bench.modules.perf_guidellm import (
     _EMPTY_WINDOW_ERROR,
@@ -665,7 +665,19 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
                 p.search_max_concurrency, p.max_total_seconds,
                 "yes" if p.bisect_by_total_tps else "no",
             )
-            return self._run_auto(endpoint, p, output_dir, progress_cb, cancel_event)
+            trace = ModuleResult()
+            try:
+                return self._run_auto(endpoint, p, output_dir, progress_cb, cancel_event, trace)
+            except Exception as exc:
+                if trace.observations:
+                    trace.error = "Auto search aborted"
+                    trace.search_extension = {
+                        "final_confirmation_point_id": None,
+                        "stop_reason": ("canceled" if isinstance(exc, BenchmarkCancelled) else
+                                        "baseline_failed" if isinstance(exc, AllRequestsFailed) else "worker_error"),
+                    }
+                    exc.partial_result = trace
+                raise
 
         levels = p.concurrency_levels()
         progress_cb(0.05, f"Starting guidellm sweep: concurrency levels={levels}, "
@@ -702,6 +714,11 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
                 level_metrics, wall_seconds=float(run_seconds),
                 measured_fraction=1.0 - p.warmup_fraction - p.cooldown_fraction,
             ) else 0.0
+        if endpoint.run_context.get("measurement_only") is True:
+            # The grid is the result. There is no canonical level for a managed run.
+            if not any(not _level_is_empty(m) for _, m in _iter_levels(metrics)):
+                return ModuleResult(metrics=metrics, error=_EMPTY_WINDOW_ERROR.format(level="all levels"))
+            return ModuleResult(metrics=metrics)
         _add_level_slo_flags(metrics, p)
         _add_peak_metrics(metrics)
         reported = _select_reported_level(metrics, p)
@@ -732,6 +749,7 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
         output_dir: str,
         progress_cb: ProgressCallback,
         cancel_event,
+        trace: ModuleResult,
     ) -> ModuleResult:
         """SLO-driven concurrency search: c=1 baseline → doubling ramp →
         binary search → full-length confirmation run at the winner (stepping
@@ -745,6 +763,8 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
         # bounded but usually zero on a quiet endpoint).
         confirm_cost = p.level_settle_seconds + p.warmup_seconds + p.max_seconds
         runs: Dict[int, _ProbeOutcome] = {}
+        # This index follows the legacy report only. The search trace never overwrites a point.
+        report_ids: dict[int, int] = {}
         http_totals: Dict[int, float] = {}
         probe_walls: List[float] = []
         state = {"spent_runs": 0, "budget_stopped": False, "research_rounds": 0}
@@ -808,14 +828,35 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
                         f"(search {int(time.monotonic() - t0)}s / "
                         f"budget {int(p.max_total_seconds)}s)")
 
-                out = _run_probe(endpoint, p, level, duration,
-                                 os.path.join(output_dir, subdir),
-                                 tick, cancel_event,
-                                 log_tag=f"{self.name}:{tag}_c{level}",
-                                 requests_per_concurrency=requests_cap,
-                                 random_seed=seed,
-                                 warmup_fraction=warmup_frac,
-                                 cooldown_fraction=cooldown_frac)
+                point = PointObservation(
+                    level, tag, details={
+                        "duration_cap_seconds": duration, "requests_per_concurrency": requests_cap,
+                        "warmup_fraction": warmup_frac, "cooldown_fraction": cooldown_frac,
+                        "random_seed": seed,
+                    },
+                )
+                trace.observations.append(point)
+                try:
+                    out = _run_probe(endpoint, p, level, duration,
+                                     os.path.join(output_dir, subdir),
+                                     tick, cancel_event,
+                                     log_tag=f"{self.name}:{tag}_c{level}",
+                                     requests_per_concurrency=requests_cap,
+                                     random_seed=seed,
+                                     warmup_fraction=warmup_frac,
+                                     cooldown_fraction=cooldown_frac)
+                except BenchmarkCancelled:
+                    point.status = point.reason = "canceled"
+                    raise
+                except Exception:
+                    point.status, point.reason = "failed", "worker_error"
+                    raise
+                point.metrics = dict(out.level_metrics or {})
+                if not _level_has_data(out):
+                    point.status = "timed_out" if out.timed_out else "failed"
+                    point.reason = ("timeout" if out.timed_out else
+                                    "all_requests_failed" if out.all_requests_failed else
+                                    "no_samples" if _level_is_empty(out.level_metrics) else "worker_error")
                 if out.level_metrics is not None and drain is not None:
                     # Kept per level so a run can be read back later: a long
                     # wait or an undrained start explains a level that looks
@@ -843,6 +884,7 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
                         and not (_level_is_empty(out.level_metrics)
                                  and _level_has_data(runs[level])))):
                 runs[level] = out
+                report_ids[level] = len(trace.observations)
             wall = time.monotonic() - run_started
             if out.level_metrics is not None:
                 truncated = _warn_if_truncated(
@@ -850,6 +892,7 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
                     out.level_metrics, wall_seconds=wall,
                     measured_fraction=1.0 - warmup_frac - cooldown_frac)
                 out.level_metrics["truncated"] = 1.0 if truncated else 0.0
+                point.details["truncated"] = bool(truncated)
                 why = _level_inconclusive(level, out.level_metrics)
                 out.level_metrics["inconclusive"] = 1.0 if why else 0.0
                 if why:
@@ -927,8 +970,9 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
             if base.all_requests_failed:
                 raise AllRequestsFailed(
                     f"auto search aborted: every request failed at concurrency 1 — {base.error}")
-            return ModuleResult(
-                error=f"auto search aborted: baseline probe produced no metrics — {base.error}")
+            trace.error = f"auto search aborted: baseline probe produced no metrics — {base.error}"
+            trace.search_extension = {"final_confirmation_point_id": None, "stop_reason": "baseline_failed"}
+            return trace
 
         lo = 1 if slo_ok(base) else 0        # highest passing level (0 = none yet)
         hi: Optional[int] = None if lo else 1  # lowest failing level
@@ -1016,6 +1060,8 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
         # examines the range between, reporting a needlessly conservative
         # answer (e.g. confirming c=32 fails, reporting c=16, having never
         # measured 17..31).
+        final_id = None
+        stop_reason = "round_limit"
         for round_index in range(_MAX_CONFIRM_ROUNDS):
             logger.info(
                 "[%s] confirming c=%d at full length (%.0fs cap, %s requests/slot) "
@@ -1023,14 +1069,17 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
                 self.name, chosen, p.max_seconds,
                 p.requests_per_concurrency or "unlimited")
             out = run_level(chosen, p.max_seconds, "confirm")
-            if slo_ok(out) or chosen <= 1:
+            passing_below = [lvl for lvl, o in runs.items()
+                             if lvl < chosen and slo_ok(o)]
+            if slo_ok(out) or chosen <= 1 or not passing_below:
+                if _level_has_data(out):
+                    final_id = len(trace.observations)
+                    stop_reason = "budget_exhausted" if state["budget_stopped"] else "converged"
+                else:
+                    stop_reason = "confirmation_failed"
                 if slo_ok(out):
                     logger.info("[%s] confirmed: c=%d meets the SLOs at full length",
                                 self.name, chosen)
-                break
-            passing_below = [lvl for lvl, o in runs.items()
-                             if lvl < chosen and slo_ok(o)]
-            if not passing_below:
                 break
             fallback = max(passing_below)
             if round_index + 1 >= _MAX_CONFIRM_ROUNDS or state["budget_stopped"] \
@@ -1053,8 +1102,9 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
                 logger.info("[%s] re-search found nothing above c=%d",
                             self.name, fallback)
 
+        trace.search_extension = {"final_confirmation_point_id": final_id, "stop_reason": stop_reason}
         progress_cb(0.9, "Auto search complete, aggregating metrics")
-        metrics: dict = {}
+        metrics = trace.metrics
         for level, out in runs.items():
             if out.level_metrics is not None:
                 # duration_seconds/measured_requests come from the guidellm
@@ -1063,17 +1113,21 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
                 level_metrics = dict(out.level_metrics)
                 level_metrics["duration_cap_seconds"] = out.duration_seconds
                 metrics[f"c{level}"] = level_metrics
+        if endpoint.run_context.get("measurement_only") is True:
+            # Search and confirmation are part of the workload. The legacy
+            # fallback to a successful probe is only for a native report.
+            metrics["search_probes"] = float(state["spent_runs"])
+            metrics["search_research_rounds"] = float(state["research_rounds"])
+            return trace
         _add_level_slo_flags(metrics, p)
         _add_peak_metrics(metrics)
         if f"c{chosen}" in metrics and not _level_is_empty(metrics[f"c{chosen}"]):
             _promote_canonical(metrics, chosen, p)
+            trace.reported_point_id = report_ids[chosen]
         elif f"c{chosen}" in metrics:
-            return ModuleResult(
-                metrics=metrics,
-                extra_display_configs=_per_level_display_configs(metrics),
-                error="auto search: " + _EMPTY_WINDOW_ERROR.format(
-                    level=f"the reported level c={chosen}"),
-            )
+            trace.extra_display_configs = _per_level_display_configs(metrics)
+            trace.error = "auto search: " + _EMPTY_WINDOW_ERROR.format(level=f"the reported level c={chosen}")
+            return trace
         else:
             logger.warning("[%s] chosen level c=%d has no usable metrics — "
                            "skipping canonical promotion", self.name, chosen)
@@ -1100,10 +1154,8 @@ class PerfGuidellmSweepModule(_GuidellmBudgetMixin, TestModule):
             self.name, metrics.get("reported_concurrency"),
             metrics.get("slo_fail_concurrency"), state["spent_runs"],
             metrics.get("search_converged"), metrics.get("output_tps") or 0.0)
-        return ModuleResult(
-            metrics=metrics,
-            extra_display_configs=_per_level_display_configs(metrics),
-        )
+        trace.extra_display_configs = _per_level_display_configs(metrics)
+        return trace
 
 
 def _nest_level_metrics(metrics: dict) -> None:
@@ -1417,6 +1469,7 @@ class _ProbeOutcome:
     http_status: Dict[int, float] = field(default_factory=dict)
     all_requests_failed: bool = False
     error: Optional[str] = None
+    timed_out: bool = False
 
     @property
     def abnormal(self) -> bool:
@@ -1651,6 +1704,7 @@ def _run_probe(
                 _kill_probe_group(proc)
                 return _ProbeOutcome(
                     level=level, duration_seconds=duration_seconds,
+                    timed_out=True,
                     error=(f"probe c={level} exceeded its {deadline:.0f}s "
                            "deadline and was killed"),
                 )

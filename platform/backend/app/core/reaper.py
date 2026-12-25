@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from app.core.config import settings
+from app.core.measurements import measurement_only
 from app.db.models import (
     ModuleRunStatus,
     Submission,
@@ -100,7 +101,8 @@ async def _reap_once(redis_client) -> int:
             stuck_runs = list(runs_res.scalars())
             for run in stuck_runs:
                 run.status = ModuleRunStatus.FAILED
-                run.passed = False
+                run.passed = None if measurement_only(sub) else False
+                run.score = None
                 run.error = "Worker process crashed unexpectedly"
                 run.finished_at = now
 
@@ -115,7 +117,7 @@ async def _reap_once(redis_client) -> int:
                     "module_name": run.module_name,
                     "status": "failed",
                     "score": None,
-                    "passed": False,
+                    "passed": run.passed,
                     "metrics": None,
                     "error": "Worker process crashed unexpectedly",
                 }

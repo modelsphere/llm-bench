@@ -982,16 +982,14 @@ async function freezeBuild(p: ReplayDatasetProfile, b: ReplayDatasetBuild) {
 }
 
 async function removeFrozen(f: FrozenDataset) {
-  // A frozen dataset a benchmark still points at can't be removed without force
-  // — deleting it would make that benchmark silently replay the default dataset.
-  const inUse = f.used_by.length > 0
-  const msg = inUse
-    ? t('replayDs.frozenInUseConfirm', { name: f.name, benchmarks: f.used_by.join(', ') })
-    : t('replayDs.frozenDeleteConfirm', { name: f.name })
-  if (!window.confirm(msg)) return
+  if (f.used_by.length) {
+    error.value = t('replayDs.frozenInUseConfirm', { name: f.name, benchmarks: f.used_by.join(', ') })
+    return
+  }
+  if (!window.confirm(t('replayDs.frozenDeleteConfirm', { name: f.name }))) return
   error.value = ''
   try {
-    await replayDatasetsApi.removeFrozen(f.name, inUse)
+    await replayDatasetsApi.removeFrozen(f.name)
     await loadFrozen()
   } catch (e: any) {
     error.value = e.response?.data?.detail || t('replayDs.deleteFailed')

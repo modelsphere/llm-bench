@@ -614,6 +614,7 @@ class FrozenDataset:
     window_start: "datetime | None" = None
     window_end: "datetime | None" = None
     frozen_by: str = ""
+    frozen_by_user_id: int | None = None
     # "upload" for a dataset imported from a file (from another installation,
     # typically); empty for one frozen out of this installation's own feed.
     origin: str = ""
@@ -632,6 +633,7 @@ class FrozenDataset:
             "window_start": _iso_or_none(self.window_start),
             "window_end": _iso_or_none(self.window_end),
             "frozen_by": self.frozen_by,
+            "frozen_by_user_id": self.frozen_by_user_id,
             "origin": self.origin,
         }
 
@@ -667,6 +669,7 @@ def _frozen_from_path(base: Path, dataset: Path) -> "FrozenDataset | None":
         window_start=_parse_dt(meta.get("window_start")),
         window_end=_parse_dt(meta.get("window_end")),
         frozen_by=str(meta.get("frozen_by") or ""),
+        frozen_by_user_id=meta.get("frozen_by_user_id"),
         origin=str(meta.get("origin") or ""),
     )
 
@@ -719,6 +722,7 @@ def freeze(
     window_start: "datetime | None" = None,
     window_end: "datetime | None" = None,
     frozen_by: str = "",
+    frozen_by_user_id: int | None = None,
     frozen_at: "datetime | None" = None,
 ) -> FrozenDataset:
     """Promote a build file to a permanent frozen dataset.
@@ -757,6 +761,7 @@ def freeze(
         window_start=window_start,
         window_end=window_end,
         frozen_by=frozen_by,
+        frozen_by_user_id=frozen_by_user_id,
     )
     tmp_meta = meta_path.parent / f"{meta_path.name}.tmp"
     with tmp_meta.open("w", encoding="utf-8") as handle:

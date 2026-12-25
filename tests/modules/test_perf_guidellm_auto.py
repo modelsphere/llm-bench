@@ -396,6 +396,13 @@ def test_auto_search_runs_subprocesses(mock_endpoint, tmp_path):
     assert m["reported_level_meets_slo"] == 1.0
     assert m["search_converged"] == 1.0
     assert m["search_probes"] == 3.0
+    measured = cls.measurement_provider(params, result)
+    assert [(p.phase, p.axes["concurrency"]) for p in measured.points] == [
+        ("probe", 1), ("probe", 2), ("confirm", 2),
+    ]
+    assert measured.extension.final_confirmation_point_id == result.reported_point_id == 3
+    for point in measured.points:
+        assert all(r.value is not None for r in point.readings)
     # duration_seconds is what the level actually ran; the cap is separate.
     assert m["c1"]["duration_cap_seconds"] == 5.0
     assert m["c2"]["duration_cap_seconds"] == 6.0

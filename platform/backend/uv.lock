@@ -1100,6 +1100,7 @@ dependencies = [
     { name = "greenlet" },
     { name = "guidellm" },
     { name = "httpx" },
+    { name = "llm-metric-schema" },
     { name = "passlib", extra = ["bcrypt"] },
     { name = "prometheus-client" },
     { name = "psycopg2-binary" },
@@ -1139,6 +1140,7 @@ requires-dist = [
     { name = "guidellm", specifier = "==0.7.4" },
     { name = "httpx" },
     { name = "httpx", marker = "extra == 'dev'" },
+    { name = "llm-metric-schema", directory = "../../packages/metric-schema" },
     { name = "passlib", extras = ["bcrypt"], specifier = ">=1.7" },
     { name = "prometheus-client", specifier = ">=0.20" },
     { name = "psycopg2-binary", specifier = ">=2.9" },
@@ -1159,6 +1161,17 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
 provides-extras = ["dev"]
+
+[[package]]
+name = "llm-metric-schema"
+version = "0.3.0"
+source = { directory = "../../packages/metric-schema" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.7,<3" }]
 
 [[package]]
 name = "loguru"

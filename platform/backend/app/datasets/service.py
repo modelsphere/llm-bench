@@ -451,6 +451,7 @@ class Collector:
         window_start: "datetime | None" = None,
         window_end: "datetime | None" = None,
         frozen_by: str = "",
+        frozen_by_user_id: int | None = None,
     ) -> dict:
         """Promote a published build to a permanent frozen dataset.
 
@@ -474,7 +475,7 @@ class Collector:
             records=records, sha256=sha256,
             source_profile=profile, source_build_id=build_id,
             window_start=window_start, window_end=window_end,
-            frozen_by=frozen_by,
+            frozen_by=frozen_by, frozen_by_user_id=frozen_by_user_id,
         )
         logger.info(
             "[collector] froze %s build %s -> %s", profile, build_id, dataset.path
@@ -491,6 +492,7 @@ class Collector:
             "window_start": _iso(dataset.window_start),
             "window_end": _iso(dataset.window_end),
             "frozen_by": dataset.frozen_by,
+            "frozen_by_user_id": dataset.frozen_by_user_id,
         }
 
     def status(self) -> dict:
@@ -651,6 +653,7 @@ class FreezeRequest(BaseModel):
     window_start: "datetime | None" = None
     window_end: "datetime | None" = None
     frozen_by: str = ""
+    frozen_by_user_id: int | None = None
 
 
 collector = Collector()
@@ -707,7 +710,7 @@ def post_freeze(body: FreezeRequest, x_builder_token: "str | None" = Header(defa
             name=body.name, profile=body.profile, build_id=body.build_id,
             records=body.records, sha256=body.sha256,
             window_start=body.window_start, window_end=body.window_end,
-            frozen_by=body.frozen_by,
+            frozen_by=body.frozen_by, frozen_by_user_id=body.frozen_by_user_id,
         )
     except FileExistsError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))

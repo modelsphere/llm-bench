@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from pydantic import BaseModel
+from llm_metric_schema import ModuleMetrics
 
 
-class ModuleDescriptor(BaseModel):
+class ModuleDescriptor(ModuleMetrics):
     name: str
     display_name: str
     description: str

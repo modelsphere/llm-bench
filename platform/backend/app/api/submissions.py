@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.auth import (
     get_current_user,
@@ -22,6 +22,7 @@ from app.api.auth import (
     require_admin,
 )
 from app.core.config import clamp_concurrency_override, settings
+from app.core.execution import SnapshotError, freeze_submission
 from app.core.security import encrypt_api_key
 from app.db.models import (
     Benchmark,
@@ -48,6 +49,7 @@ from app.schemas.benchmarks import (
     SubmissionResponse,
     SubmissionRunResponse,
 )
+from app.core.measurements import measurement_only
 from app.core.metric_configs import merge_display_defaults
 
 logger = logging.getLogger(__name__)
@@ -128,6 +130,14 @@ def _normalize_extra_params(extra: SubmissionExtraParams | None) -> dict | None:
         if any(c > settings.MAX_ALLOWED_CONCURRENCY for c in extra.bfcl_concurrency_grid):
             raise HTTPException(422, "BFCL scan exceeds the allowed concurrency limit")
         bag["bfcl_concurrency_grid"] = extra.bfcl_concurrency_grid
+    if extra.expected_measurement_only is not None:
+        bag["expected_measurement_only"] = extra.expected_measurement_only
+    if extra.expected_benchmark_id is not None:
+        bag["expected_benchmark_id"] = extra.expected_benchmark_id
+    if extra.expected_dataset_sha256:
+        bag["expected_dataset_sha256"] = extra.expected_dataset_sha256
+    if extra.expected_benchmark_digest:
+        bag["expected_benchmark_digest"] = extra.expected_benchmark_digest
     if extra.expected_benchmark_config_hash:
         bag["expected_benchmark_config_hash"] = extra.expected_benchmark_config_hash
     return bag or None
@@ -149,11 +159,20 @@ def _reject_unknown_override_modules(
         )
 
 
+def measurement_digest(submission):
+    from app.core.execution import _digest
+
+    manifest = (submission.execution_snapshot_json or {}).get("measurement_manifest")
+    return _digest(manifest) if manifest is not None else None
+
+
 def _build_run_response(
     run: SubmissionRun,
     *,
     redact_secrets: bool,
     submission_extra_params: dict | None = None,
+    instance: dict | None = None,
+    only: bool = False,
 ) -> SubmissionRunResponse:
     """Serialize one module run. ``redact_secrets`` masks credential values in
     params_json (snapshotted from the benchmark's module config at submit time,
@@ -167,28 +186,46 @@ def _build_run_response(
     from app.core.module_caps import concurrency_override_report, resolve_concurrency_override
     from app.core.param_secrets import redact_params
 
+    measurement = getattr(run, "measurement_json", None)
+    context = getattr(run, "point_context_json", None) or {}
+    reported = context.get("reported_point_id")
+    applied = run.applied_concurrency
+    requested = resolve_concurrency_override(submission_extra_params, run.module_name)
+    if measurement and requested is not None:
+        axes = measurement["points"][0]["axes"]
+        applied = next(
+            (axes[k] for k in ("concurrency", "case_concurrency", "max_workers") if k in axes),
+            None,
+        )
+        if applied is None or len(measurement["points"]) != 1:
+            requested = None
     return SubmissionRunResponse(
         id=run.id,
+        instance=instance["instance"] if instance else None,
+        measurement=measurement,
+        historical_evidence=getattr(run, "historical_evidence", None),
+        native_report={"reported_point_id": reported} if reported is not None else None,
+        point_diagnostics=context.get("point_diagnostics"),
         module_name=run.module_name,
         params_json=redact_params(run.params_json) if redact_secrets else run.params_json,
         status=run.status.value,
         score=run.score,
         passed=run.passed,
         metrics_json=run.metrics_json,
-        metric_configs_json=merge_display_defaults(run.module_name, run.metric_configs_json),
+        metric_configs_json=[] if only else merge_display_defaults(run.module_name, run.metric_configs_json),
         error=run.error,
         started_at=run.started_at,
         finished_at=run.finished_at,
         artifact_path=run.artifact_path,
-        benchmark_module_id=run.benchmark_module_id,
+        benchmark_module_id=instance["benchmark_module_id"] if instance else run.benchmark_module_id,
         # Prefer the concurrency the worker RECORDED for this run
         # (run.applied_concurrency) — it survives later cap/limit changes that
         # would otherwise make a reconstructed value wrong. `original` is read
         # from the raw (pre-redaction) params — concurrency is never a credential.
         concurrency_override=concurrency_override_report(
             run.module_name, run.params_json,
-            resolve_concurrency_override(submission_extra_params, run.module_name),
-            run.applied_concurrency,
+            requested,
+            applied,
         ),
     )
 
@@ -265,6 +302,7 @@ async def submit_benchmark(
         select(Benchmark)
         .options(selectinload(Benchmark.modules))
         .where(Benchmark.slug == slug, Benchmark.status == BenchmarkStatus.ACTIVE)
+        .with_for_update(read=True)
     )
     benchmark = result.scalar_one_or_none()
     if benchmark is None:
@@ -273,12 +311,23 @@ async def submit_benchmark(
     _reject_unknown_override_modules(
         body.extra_params, {m.module_name for m in benchmark.modules}
     )
-    if body.extra_params and body.extra_params.bfcl_concurrency_grid is not None:
-        if [m.module_name for m in benchmark.modules] != ["bfcl_v4"]:
-            raise HTTPException(422, "BFCL scan requires a standalone BFCL benchmark")
-        expected = body.extra_params.expected_benchmark_config_hash
-        if expected and expected != benchmark.config_hash:
-            raise HTTPException(409, "Benchmark changed after this BFCL scan was queued")
+    only = getattr(benchmark, "measurement_only", False) is True
+    if only and not benchmark.sealed_digest:
+        raise HTTPException(409, "Seal the measurement-only benchmark before submission")
+    expected = body.extra_params
+    if (expected and expected.expected_measurement_only is not None
+            and expected.expected_measurement_only is not only):
+        raise HTTPException(409, "Benchmark measurement mode changed while waiting to submit")
+    if (expected and expected.bfcl_concurrency_grid is not None
+            and [m.module_name for m in benchmark.modules] != ["bfcl_v4"]):
+        raise HTTPException(422, "BFCL scan requires a standalone BFCL benchmark")
+    if expected and (
+        (expected.expected_benchmark_id is not None and expected.expected_benchmark_id != benchmark.id)
+        or (expected.expected_benchmark_config_hash
+            and expected.expected_benchmark_config_hash != benchmark.config_hash)
+    ):
+        raise HTTPException(409, "Benchmark changed while waiting to submit")
+    if expected and expected.bfcl_concurrency_grid is not None:
         # Validate the effective grid before enqueueing: a valid per-point
         # budget can exceed the actor limit once multiplied by the grid size.
         from pydantic import ValidationError
@@ -316,18 +365,25 @@ async def submit_benchmark(
     await session.flush()
 
     # Pre-create all module runs so the frontend knows the total count upfront
+    runs = []
     for mod in benchmark.modules:
         run = SubmissionRun(
             submission_id=submission.id,
             benchmark_module_id=mod.id,
             module_name=mod.module_name,
-            params_json=mod.params_json,
+            params_json={},
             metric_configs_json=mod.metric_configs_json if mod.module_name == "bfcl_v4" else None,
             frozen_metric_configs_json=deepcopy(mod.metric_configs_json) if mod.module_name == "bfcl_v4" else None,
             status=ModuleRunStatus.PENDING,
         )
+        runs.append(run)
         session.add(run)
 
+    await session.flush()
+    try:
+        freeze_submission(benchmark, submission, runs)
+    except SnapshotError as exc:
+        raise HTTPException(409, str(exc)) from exc
     await session.commit()
     await session.refresh(submission)
 
@@ -347,6 +403,10 @@ async def submit_benchmark(
         user_id=submission.user_id,
         benchmark_id=submission.benchmark_id,
         benchmark_slug=slug,
+        benchmark_config_hash=submission.benchmark_config_hash,
+        benchmark_digest=submission.execution_snapshot_json["benchmark_digest"],
+        execution_digest=submission.execution_snapshot_json["execution_digest"],
+        measurement_digest=measurement_digest(submission),
         module_name=submission.module_name,
         endpoint_url=submission.endpoint_url,
         endpoint_model=submission.endpoint_model,
@@ -355,6 +415,7 @@ async def submit_benchmark(
         passed=submission.passed,
         error=submission.error,
         contributor=submission.contributor,
+        measurement_only=measurement_only(submission),
         extra_params=submission.extra_params,
         cards_per_machine=submission.cards_per_machine,
         machine_count=submission.machine_count,
@@ -411,6 +472,8 @@ async def submit_module(
     # Create a single pending run using the module's default params
     result = await session.execute(select(TestModule).where(TestModule.name == name))
     module_desc = result.scalar_one()
+    from app.core.frozen import check_frozen_paths
+    await check_frozen_paths(session, [module_desc.default_params_json])
     run = SubmissionRun(
         submission_id=submission.id,
         module_name=name,
@@ -444,6 +507,7 @@ async def submit_module(
         passed=None,
         error=None,
         contributor=submission.contributor,
+        measurement_only=measurement_only(submission),
         extra_params=submission.extra_params,
         cards_per_machine=submission.cards_per_machine,
         machine_count=submission.machine_count,
@@ -515,6 +579,7 @@ async def cancel_submission(
         passed=submission.passed,
         error=submission.error,
         contributor=submission.contributor,
+        measurement_only=measurement_only(submission),
         extra_params=submission.extra_params,
         cards_per_machine=submission.cards_per_machine,
         machine_count=submission.machine_count,
@@ -576,6 +641,7 @@ async def my_submissions(
             module_name=s.module_name, endpoint_url=s.endpoint_url,
             endpoint_model=s.endpoint_model, status=s.status.value,
             score_total=s.score_total, passed=s.passed, error=s.error,
+            measurement_only=measurement_only(s),
             benchmark_config_hash=s.benchmark_config_hash,
             contributor=s.contributor,
             cards_per_machine=s.cards_per_machine, machine_count=s.machine_count,
@@ -643,6 +709,7 @@ async def all_submissions(
             module_name=s.module_name, endpoint_url=s.endpoint_url,
             endpoint_model=s.endpoint_model, status=s.status.value,
             score_total=s.score_total, passed=s.passed, error=s.error,
+            measurement_only=measurement_only(s),
             benchmark_config_hash=s.benchmark_config_hash,
             contributor=s.contributor,
             cards_per_machine=s.cards_per_machine, machine_count=s.machine_count,
@@ -665,10 +732,11 @@ async def get_submission(
 ):
     result = await session.execute(
         select(Submission)
-        .options(selectinload(Submission.runs))
+        # Read the attempt and all its runs in the same PostgreSQL snapshot.
+        .options(joinedload(Submission.runs))
         .where(Submission.id == submission_id)
     )
-    s = result.scalar_one_or_none()
+    s = result.unique().scalar_one_or_none()
     if s is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found")
 
@@ -696,12 +764,22 @@ async def get_submission(
             benchmark_slug = bench.slug
             benchmark_name = bench.name
 
+    from app.core.measurements import public_runs
+
     return SubmissionDetailResponse(
+        measurement_manifest=(s.execution_snapshot_json or {}).get("measurement_manifest"),
+        measurement_digest=measurement_digest(s),
+        attempt=(s.run_attempts or None) if (s.execution_snapshot_json or {}).get("measurement_manifest") else None,
         id=s.id, user_id=s.user_id, benchmark_id=s.benchmark_id,
         module_name=s.module_name, endpoint_url=s.endpoint_url,
         endpoint_model=s.endpoint_model, status=s.status.value,
         score_total=s.score_total, passed=s.passed, error=s.error,
         benchmark_config_hash=s.benchmark_config_hash,
+        measurement_only=measurement_only(s),
+        benchmark_digest=(s.execution_snapshot_json or {}).get("benchmark_digest"),
+        execution_digest=(s.execution_snapshot_json or {}).get("execution_digest"),
+        run_attempts=s.run_attempts or 0,
+        extra_params=s.extra_params,
         contributor=s.contributor,
         cards_per_machine=s.cards_per_machine, machine_count=s.machine_count,
         card_type=s.card_type,
@@ -719,8 +797,10 @@ async def get_submission(
                 r,
                 redact_secrets=not (is_admin or (is_owner and s.module_name is not None)),
                 submission_extra_params=s.extra_params,
+                instance=instance,
+                only=measurement_only(s),
             )
-            for r in s.runs
+            for r, instance in public_runs(s)
         ],
         benchmark_slug=benchmark_slug,
         benchmark_name=benchmark_name,

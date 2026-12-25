@@ -346,6 +346,18 @@ class FreezeBuildRequest(BaseModel):
         return v
 
 
+class SealedReference(BaseModel):
+    id: int = Field(gt=0)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ReleaseFrozenRequest(BaseModel):
+    source_profile: str = Field(min_length=1)
+    source_build_id: str = Field(min_length=1)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    benchmarks: list[SealedReference] = Field(default_factory=list)
+
+
 class FrozenDatasetResponse(BaseModel):
     """A permanent dataset frozen out of the rolling feed. The `path` is what an
     admin pastes into a `fixed`-source benchmark's dataset_path."""
@@ -365,7 +377,7 @@ class FrozenDatasetResponse(BaseModel):
     # "": frozen out of this installation's own feed.
     origin: str = ""
     # Benchmarks whose dataset_path currently points at this frozen file — the
-    # UI warns before deleting one, and delete refuses unless forced.
+    # UI and the API both refuse removal while a benchmark is active.
     used_by: list[str] = Field(default_factory=list)
 
 

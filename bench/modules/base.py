@@ -14,10 +14,14 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from threading import Event
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Dict, List, Optional, Type
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from llm_metric_schema import MetricDefinition, ModuleMeasurement, ModuleMetrics
 
 
 @dataclass
@@ -85,6 +89,18 @@ class EndpointConfig:
 
 
 @dataclass
+class PointObservation:
+    """Worker-local input for normalization. Never serialize the raw dictionary as a reading."""
+
+    level: int
+    phase: str
+    metrics: dict = field(default_factory=dict)
+    status: str = "completed"
+    reason: str | None = None
+    details: dict = field(default_factory=dict)
+
+
+@dataclass
 class ModuleResult:
     """
     Raw output of one TestModule execution.
@@ -107,6 +123,10 @@ class ModuleResult:
     # placeholder values; overwritten by evaluator in jobs.py
     passed: bool = True
     score: float = 0.0
+    measurement: ModuleMeasurement | None = None
+    observations: list[PointObservation] = field(default_factory=list)
+    reported_point_id: int | None = None
+    search_extension: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -227,6 +247,22 @@ class TestModule(ABC):
     metrics_descriptors: ClassVar[List[MetricDescriptor]] = []
     default_metric_configs: ClassVar[List[MetricConfig]] = []
 
+    # A provider can live outside the execution file, preserving old implementation pins.
+    metric_provider: ClassVar[Callable[[BaseModel], ModuleMetrics] | None] = None
+    metric_definitions: ClassVar[tuple[MetricDefinition | dict, ...]] = ()
+    metric_namespace: ClassVar[str | None] = None
+    measurement_provider: ClassVar[Callable | None] = None
+    # Additional producer files, pinned only for structured measurements.
+    measurement_sources: ClassVar[tuple[Path, ...]] = ()
+    # Single-point modules default to the resolved parameter of each declared axis.
+    point_plan: ClassVar[Callable[[BaseModel], dict] | None] = None
+
+    @classmethod
+    def describe_metrics(cls, params: BaseModel) -> ModuleMetrics:
+        from llm_metric_schema import ModuleMetrics
+
+        return cls.metric_provider(params) if cls.metric_provider else ModuleMetrics()
+
     @classmethod
     def time_budget_seconds(cls, params) -> "float | None":
         """This module's own effective wall-clock bound, or None if it has none.
@@ -331,12 +367,21 @@ class TestModule(ABC):
     @classmethod
     def descriptor(cls) -> dict:
         """Serialisable summary consumed by GET /modules and the startup sync hook."""
+        from llm_metric_schema import ModuleMetrics
+
+        # Some editors supply placeholders for required fields (e.g. Agentic's path).
+        defaults = cls.default_params()
+        metrics = ModuleMetrics()
+        if all(name in defaults or not field.is_required()
+               for name, field in cls.ParamsSchema.model_fields.items()):
+            metrics = cls.describe_metrics(cls.ParamsSchema.model_validate(defaults))
         return {
             "name": cls.name,
             "display_name": cls.display_name,
             "description": cls.description,
+            **metrics.model_dump(mode="json"),
             "params_schema": cls.params_schema_json(),
-            "default_params": cls.default_params(),
+            "default_params": defaults,
             "metrics_descriptors": [asdict(m) for m in cls.metrics_descriptors],
             "default_metric_configs": [asdict(mc) for mc in cls.default_metric_configs],
             "deprecated": cls.deprecated,

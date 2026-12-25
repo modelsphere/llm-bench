@@ -1,0 +1,449 @@
+module	key	display_unit	roles	status	target	condition
+bfcl_v4	accuracy		score	direct	accuracy[task=overall]	ratio
+bfcl_v4	reported_concurrency	cases	display	diagnostic		retain raw
+bfcl_v4	sweep_complete		display	diagnostic		retain raw
+bfcl_v4	sweep_canceled		display	diagnostic		retain raw
+bfcl_v4	sweep_timed_out		display	diagnostic		retain raw
+bfcl_v4	sweep_points_attempted		display	diagnostic		retain raw
+bfcl_v4	sweep_points_completed		display	diagnostic		retain raw
+bfcl_v4	sweep_points_planned		display	diagnostic		retain raw
+bfcl_v4	accuracy_simple_python		display	direct	accuracy[task=simple_python]	ratio
+bfcl_v4	accuracy_multi_turn_base		display	direct	accuracy[task=multi_turn_base]	ratio
+bfcl_v4	accuracy_multi_turn_long_context		display	direct	accuracy[task=multi_turn_long_context]	ratio
+bfcl_v4	accuracy_multiple		display	direct	accuracy[task=multiple]	ratio
+bfcl_v4	accuracy_parallel		display	direct	accuracy[task=parallel]	ratio
+bfcl_v4	accuracy_irrelevance		display	direct	accuracy[task=irrelevance]	ratio
+bfcl_v4	ttft_mean_ms	ms	display	direct	answer_ttft@mean	ms, check first token source
+bfcl_v4	ttft_p50_ms	ms	display	direct	answer_ttft@p50	ms, check first token source
+bfcl_v4	ttft_p90_ms	ms	display	direct	answer_ttft@p90	ms, check first token source
+bfcl_v4	ttft_p99_ms	ms	display	direct	answer_ttft@p99	ms, check first token source
+bfcl_v4	first_token_mean_ms	ms	display	direct	ttft@mean	ms, check first token source
+bfcl_v4	first_token_p50_ms	ms	display	direct	ttft@p50	ms, check first token source
+bfcl_v4	first_token_p90_ms	ms	display	direct	ttft@p90	ms, check first token source
+bfcl_v4	first_token_p99_ms	ms	display	direct	ttft@p99	ms, check first token source
+bfcl_v4	request_e2e_p90_ms	ms	display	review		verify semantics before conversion
+bfcl_v4	generation_wall_seconds	s	display	review		verify semantics before conversion
+bfcl_v4	grading_wall_seconds	s	display	review		verify semantics before conversion
+bfcl_v4	request_throughput_rps	req/s	display	review		verify semantics before conversion
+bfcl_v4	successful_request_rps	req/s	display	review		verify semantics before conversion
+bfcl_v4	input_tokens_per_second	tok/s	display	direct	input_token_rate	check usage coverage
+bfcl_v4	output_tokens_per_second	tok/s	display	direct	output_token_rate	check usage coverage
+bfcl_v4	input_tpm	tok/min	display	convert	input_token_rate	divide by 60, generation window, verify coverage
+bfcl_v4	output_tpm	tok/min	display	convert	output_token_rate	divide by 60, generation window, verify coverage
+bfcl_v4	total_tpm	tok/min	display	convert	total_token_rate	divide by 60, generation window, verify coverage
+bfcl_v4	cache_hit_rate		display	review		verify semantics before conversion
+bfcl_v4	cached_input_tokens	tok	display	review		verify semantics before conversion
+bfcl_v4	passed_cases_per_hour	cases/h	display	review		verify semantics before conversion
+bfcl_v4	active_cases_peak		display	review		verify semantics before conversion
+bfcl_v4	active_http_peak		display	review		verify semantics before conversion
+bfcl_v4	http_attempt_count		display	diagnostic		retain raw
+bfcl_v4	request_error_count		display	diagnostic		retain raw
+bfcl_v4	retry_count		display	diagnostic		retain raw
+bfcl_v4	infra_error_count		display	diagnostic		retain raw
+bfcl_v4	loop_rate		display	review		verify semantics before conversion
+bfcl_v4	loop_case_count		display	diagnostic		retain raw
+bfcl_v4	capped_reply_count		display	diagnostic		retain raw
+bfcl_v4	loop_rate_simple_python		display	review		verify semantics before conversion
+bfcl_v4	loop_rate_multi_turn_base		display	review		verify semantics before conversion
+bfcl_v4	loop_rate_multi_turn_long_context		display	review		verify semantics before conversion
+bfcl_v4	loop_rate_multiple		display	review		verify semantics before conversion
+bfcl_v4	loop_rate_parallel		display	review		verify semantics before conversion
+bfcl_v4	loop_rate_irrelevance		display	review		verify semantics before conversion
+bfcl_v4	infra_failure_rate		display	review		verify semantics before conversion
+bfcl_v4	infra_failed_case_count		display	diagnostic		retain raw
+bfcl_v4	timed_out_rate		display	review		verify semantics before conversion
+bfcl_v4	timed_out_case_count		display	diagnostic		retain raw
+bfcl_v4	context_exceeded_rate		display	review		verify semantics before conversion
+bfcl_v4	context_exceeded_case_count		display	diagnostic		retain raw
+bfcl_v4	context_refit_count		display	diagnostic		retain raw
+bfcl_v4	case_count		display	diagnostic		retain raw
+bfcl_v4	case_count_simple_python		display	review		verify semantics before conversion
+bfcl_v4	case_count_multi_turn_base		display	review		verify semantics before conversion
+bfcl_v4	case_count_multi_turn_long_context		display	review		verify semantics before conversion
+bfcl_v4	case_count_multiple		display	review		verify semantics before conversion
+bfcl_v4	case_count_parallel		display	review		verify semantics before conversion
+bfcl_v4	case_count_irrelevance		display	review		verify semantics before conversion
+bfcl_v4	ttft_sample_count		display	diagnostic		retain raw
+bfcl_v4	first_token_sample_count		display	diagnostic		retain raw
+bfcl_v4	cache_hit_rate_first		display	review		verify semantics before conversion
+bfcl_v4	cache_hit_rate_subsequent		display	review		verify semantics before conversion
+bfcl_v4	cache_usage_coverage_first		display	review		verify semantics before conversion
+bfcl_v4	cache_usage_coverage_subsequent		display	review		verify semantics before conversion
+bfcl_v4	ttft_coverage		display	diagnostic		retain raw
+bfcl_v4	input_usage_coverage		display	diagnostic		retain raw
+bfcl_v4	output_usage_coverage		display	diagnostic		retain raw
+bfcl_v4	cache_usage_coverage		display	diagnostic		retain raw
+bfcl_v4	request_output_tps	tok/s	display	direct	request_output_token_rate@mean	successful requests
+bfcl_v4	uptime	%	display	review		generation HTTP attempts
+perf_guidellm	input_tps	tok/s	score	direct	input_token_rate	reported level
+perf_guidellm	output_tps	tok/s	score	direct	output_token_rate	reported level
+perf_guidellm	request_output_tps	tok/s	display	direct	output_token_rate_per_concurrency	aggregate / level
+perf_guidellm	ttft_p99_ms	ms	redline	direct	ttft@p99	ms, check first token source
+perf_guidellm	tpot_p99_ms	ms	redline	review		0.7.4 includes prefill
+perf_guidellm	itl_p99_ms	ms	redline	review		verify sample weighting
+perf_guidellm	ttft_p90_ms	ms	display	direct	ttft@p90	ms, check first token source
+perf_guidellm	tpot_p90_ms	ms	display	review		0.7.4 includes prefill
+perf_guidellm	itl_p90_ms	ms	display	review		verify sample weighting
+perf_guidellm	ttft_p50_ms	ms	redline	direct	ttft@p50	ms, check first token source
+perf_guidellm	tpot_p50_ms	ms	redline	review		0.7.4 includes prefill
+perf_guidellm	itl_p50_ms	ms	redline	review		verify sample weighting
+perf_guidellm	uptime	%	redline	review		one minus errored / measured
+perf_guidellm	ttft_mean_ms	ms	display	direct	ttft@mean	ms, check first token source
+perf_guidellm	tpot_mean_ms	ms	display	review		0.7.4 includes prefill
+perf_guidellm	itl_mean_ms	ms	display	review		verify sample weighting
+perf_guidellm	total_tps_mean	tok/s	display	direct	total_token_rate	reported level
+perf_guidellm	reported_concurrency		display	diagnostic		retain raw
+perf_guidellm	duration_seconds	s	display	review		verify semantics before conversion
+perf_guidellm	measured_requests	req	display	review		verify semantics before conversion
+perf_guidellm	run_seconds	s		review		verify semantics before conversion
+perf_guidellm	warmup_included			diagnostic		retain raw
+perf_guidellm	empty_window			diagnostic		retain raw
+perf_guidellm	input_tpm_card_norm	tok/min		convert	input_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+perf_guidellm	output_tpm_card_norm	tok/min		convert	output_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+perf_guidellm	total_tpm_card_norm	tok/min		convert	total_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+perf_guidellm	http_status_200	req	display	diagnostic		retain raw
+perf_guidellm	http_status_400	req	display	diagnostic		retain raw
+perf_guidellm	http_status_401	req	display	diagnostic		retain raw
+perf_guidellm	http_status_403	req	display	diagnostic		retain raw
+perf_guidellm	http_status_404	req	display	diagnostic		retain raw
+perf_guidellm	http_status_408	req	display	diagnostic		retain raw
+perf_guidellm	http_status_429	req	display	diagnostic		retain raw
+perf_guidellm	http_status_500	req	display	diagnostic		retain raw
+perf_guidellm	http_status_502	req	display	diagnostic		retain raw
+perf_guidellm	http_status_503	req	display	diagnostic		retain raw
+perf_guidellm	http_status_504	req	display	diagnostic		retain raw
+perf_guidellm_sweep	input_tps	tok/s	score	direct	input_token_rate	reported level
+perf_guidellm_sweep	output_tps	tok/s	score	direct	output_token_rate	reported level
+perf_guidellm_sweep	request_output_tps	tok/s	display	direct	output_token_rate_per_concurrency	aggregate / level
+perf_guidellm_sweep	ttft_p99_ms	ms	redline	direct	ttft@p99	ms, check first token source
+perf_guidellm_sweep	tpot_p99_ms	ms	redline	review		0.7.4 includes prefill
+perf_guidellm_sweep	itl_p99_ms	ms	redline	review		verify sample weighting
+perf_guidellm_sweep	ttft_p90_ms	ms	display	direct	ttft@p90	ms, check first token source
+perf_guidellm_sweep	tpot_p90_ms	ms	display	review		0.7.4 includes prefill
+perf_guidellm_sweep	itl_p90_ms	ms	display	review		verify sample weighting
+perf_guidellm_sweep	ttft_p50_ms	ms	redline	direct	ttft@p50	ms, check first token source
+perf_guidellm_sweep	tpot_p50_ms	ms	redline	review		0.7.4 includes prefill
+perf_guidellm_sweep	itl_p50_ms	ms	redline	review		verify sample weighting
+perf_guidellm_sweep	uptime	%	redline	review		one minus errored / measured
+perf_guidellm_sweep	ttft_mean_ms	ms	display	direct	ttft@mean	ms, check first token source
+perf_guidellm_sweep	tpot_mean_ms	ms	display	review		0.7.4 includes prefill
+perf_guidellm_sweep	itl_mean_ms	ms	display	review		verify sample weighting
+perf_guidellm_sweep	total_tps_mean	tok/s	display	direct	total_token_rate	reported level
+perf_guidellm_sweep	reported_concurrency		display	diagnostic		retain raw
+perf_guidellm_sweep	duration_seconds	s		review		verify semantics before conversion
+perf_guidellm_sweep	measured_requests	req		review		verify semantics before conversion
+perf_guidellm_sweep	run_seconds	s		review		verify semantics before conversion
+perf_guidellm_sweep	warmup_included			diagnostic		retain raw
+perf_guidellm_sweep	empty_window			diagnostic		retain raw
+perf_guidellm_sweep	input_tpm_card_norm	tok/min		convert	input_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+perf_guidellm_sweep	output_tpm_card_norm	tok/min		convert	output_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+perf_guidellm_sweep	total_tpm_card_norm	tok/min		convert	total_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+perf_guidellm_sweep	http_status_200	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_400	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_401	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_403	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_404	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_408	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_429	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_500	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_502	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_503	req	display	diagnostic		retain raw
+perf_guidellm_sweep	http_status_504	req	display	diagnostic		retain raw
+perf_guidellm_sweep	reported_level_meets_slo		display	diagnostic		retain raw
+perf_guidellm_sweep	reported_level_truncated		display	diagnostic		retain raw
+perf_guidellm_sweep	reported_level_warmup_included		display	diagnostic		retain raw
+perf_guidellm_sweep	truncated			diagnostic		retain raw
+perf_guidellm_sweep	inconclusive			diagnostic		retain raw
+perf_guidellm_sweep	duration_cap_seconds	s		review		verify semantics before conversion
+perf_guidellm_sweep	peak_concurrency		display	review		verify semantics before conversion
+perf_guidellm_sweep	peak_input_tps	tok/s	display	review		verify semantics before conversion
+perf_guidellm_sweep	peak_output_tps	tok/s	display	review		verify semantics before conversion
+perf_guidellm_sweep	peak_total_tps	tok/s	display	review		verify semantics before conversion
+perf_guidellm_sweep	search_probes		display	diagnostic		retain raw
+perf_guidellm_sweep	search_converged		display	diagnostic		retain raw
+perf_guidellm_sweep	slo_fail_concurrency		display	review		verify semantics before conversion
+perf_guidellm_sweep	search_tps_peak_concurrency			diagnostic		retain raw
+perf_guidellm_sweep	search_research_rounds		display	diagnostic		retain raw
+perf_guidellm_sweep	drain_wait_seconds	s		review		verify semantics before conversion
+perf_guidellm_sweep	pre_level_canary_ms	ms		review		verify semantics before conversion
+perf_guidellm_sweep	started_drained			review		verify semantics before conversion
+case_truncation	completion_ratio	%	score	review		one minus truncation rate, distinct from input length threshold
+case_truncation	truncation_rate	%	redline	review		includes transport errors, length below configured threshold
+case_truncation	error_rate	%	redline	review		errors also marked truncated, overlapping counts
+case_truncation	total_requests		display	review		verify semantics before conversion
+opencompass	aime2025	%	score	review	accuracy[task=aime2025]	require source scale and avg_k
+opencompass	gpqa_diamond	%	score	review	accuracy[task=gpqa_diamond]	require source scale and avg_k
+opencompass	ifeval	%	score	review	accuracy[task=ifeval]	require source scale and avg_k
+opencompass	mmlu_pro	%	score	review	accuracy[task=mmlu_pro]	require source scale and avg_k
+opencompass	hle	%	score	review	accuracy[task=hle]	require source scale and avg_k
+opencompass	livecodebench_v6	%	score	review	accuracy[task=livecodebench_v6]	require source scale and avg_k
+opencompass	simpleqa	%	score	review	accuracy[task=simpleqa]	require source scale and avg_k
+opencompass	longbench_v2	%	score	review	accuracy[task=longbench_v2]	require source scale and avg_k
+opencompass	ttft_mean_ms	ms	display	direct	ttft@mean	ms, check first token source
+opencompass	tpot_mean_ms	ms	display	review		decode, verify endpoint and token counts
+opencompass	output_tps	tok/s	display	direct	request_output_token_rate@mean	per request
+opencompass	service_tps	tok/s	display	direct	output_token_rate	inference wall time
+opencompass	gen_tokens	tok	display	review		verify semantics before conversion
+opencompass	cutoff_rate_aime2025			diagnostic		per task, never accuracy
+opencompass	cutoff_rate_gpqa_diamond			diagnostic		per task, never accuracy
+opencompass	cutoff_rate_ifeval			diagnostic		per task, never accuracy
+opencompass	cutoff_rate_mmlu_pro			diagnostic		per task, never accuracy
+opencompass	cutoff_rate_hle			diagnostic		per task, never accuracy
+opencompass	cutoff_rate_livecodebench_v6			diagnostic		per task, never accuracy
+opencompass	cutoff_rate_simpleqa			diagnostic		per task, never accuracy
+opencompass	cutoff_rate_longbench_v2			diagnostic		per task, never accuracy
+opencompass	failed_request_rate_aime2025			diagnostic		per task, never accuracy
+opencompass	failed_request_rate_gpqa_diamond			diagnostic		per task, never accuracy
+opencompass	failed_request_rate_ifeval			diagnostic		per task, never accuracy
+opencompass	failed_request_rate_mmlu_pro			diagnostic		per task, never accuracy
+opencompass	failed_request_rate_hle			diagnostic		per task, never accuracy
+opencompass	failed_request_rate_livecodebench_v6			diagnostic		per task, never accuracy
+opencompass	failed_request_rate_simpleqa			diagnostic		per task, never accuracy
+opencompass	failed_request_rate_longbench_v2			diagnostic		per task, never accuracy
+opencompass	refit_samples_aime2025			diagnostic		per task, never accuracy
+opencompass	refit_samples_gpqa_diamond			diagnostic		per task, never accuracy
+opencompass	refit_samples_ifeval			diagnostic		per task, never accuracy
+opencompass	refit_samples_mmlu_pro			diagnostic		per task, never accuracy
+opencompass	refit_samples_hle			diagnostic		per task, never accuracy
+opencompass	refit_samples_livecodebench_v6			diagnostic		per task, never accuracy
+opencompass	refit_samples_simpleqa			diagnostic		per task, never accuracy
+opencompass	refit_samples_longbench_v2			diagnostic		per task, never accuracy
+replay	uptime	%	display,redline	direct	success_rate	ratio, requires attempted_requests > 0
+replay	ttft_p99_ms	ms	display,redline	direct	ttft@p99	ms, check first token source
+replay	total_time_p99_ms	ms	display,redline	direct	e2e_latency@p99	successes, timed includes lag
+replay	ttft_p50_ms	ms	display	direct	ttft@p50	ms, check first token source
+replay	ttft_p90_ms	ms	display	direct	ttft@p90	ms, check first token source
+replay	ttft_mean_ms	ms	display	direct	ttft@mean	ms, check first token source
+replay	ttft_input_unknown_count		display	diagnostic		retain raw
+replay	wall_time_s	s	display	review		verify semantics before conversion
+replay	steady_state_applied		display	diagnostic		retain raw
+replay	steady_state_window_s	s	display	diagnostic		retain raw
+replay	steady_state_fraction		display	diagnostic		retain raw
+replay	steady_state_slot_utilization		display	diagnostic		retain raw
+replay	slot_utilization_full_run		display	review		verify semantics before conversion
+replay	input_tpm_full_run	tok/min	display	convert	input_token_rate	divide by 60, full run
+replay	output_tpm_full_run	tok/min	display	convert	output_token_rate	divide by 60, full run
+replay	cached_tpm_full_run	tok/min	display	convert	cached_input_token_rate	divide by 60, full run
+replay	uncached_input_tpm_full_run	tok/min	display	convert	uncached_input_token_rate	divide by 60, full run
+replay	dataset_id		display	diagnostic		retain raw
+replay	dataset_sha256		display	diagnostic		retain raw
+replay	input_tpm	tok/min	display	convert	input_token_rate	divide by 60, closed, verify window
+replay	output_tpm	tok/min	display,score	convert	output_token_rate	divide by 60, closed, verify window
+replay	cached_tpm	tok/min	display,score	convert	cached_input_token_rate	divide by 60, closed, verify window
+replay	uncached_input_tpm	tok/min	display,score	convert	uncached_input_token_rate	divide by 60, closed, verify window
+replay	input_tpm_card_norm	tok/min		convert	input_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+replay	output_tpm_card_norm	tok/min		convert	output_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+replay	cached_tpm_card_norm	tok/min		convert	cached_input_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+replay	total_tpm_card_norm	tok/min		convert	total_token_rate_per_gpu	divide by 480 only for verified 8-card normalization
+replay	total_requests		display	review		verify semantics before conversion
+replay	attempted_requests		display	review		verify semantics before conversion
+replay	not_started_requests		display	review		verify semantics before conversion
+replay	http_200_count		display	diagnostic		retain raw
+replay	tool_requests_total		display	review		verify semantics before conversion
+replay	tool_call_4xx_errors		display	review		verify semantics before conversion
+replay	image_requests_total		display	review		verify semantics before conversion
+replay	image_4xx_errors		display	review		verify semantics before conversion
+replay	multi_system_requests		display	review		verify semantics before conversion
+replay	multi_system_4xx_errors		display	review		verify semantics before conversion
+replay	throughput_resample_p05_change_pct	%		diagnostic		retain raw
+replay	throughput_resample_p95_change_pct	%		diagnostic		retain raw
+replay	throughput_resample_requests			diagnostic		retain raw
+replay	recorded_length_score_factor	x		review		verify semantics before conversion
+replay	recorded_length_requests			review		verify semantics before conversion
+replay	fixed_output_lengths			review		verify semantics before conversion
+replay	requests_with_recorded_length			review		verify semantics before conversion
+replay	output_length_match_rate			review		verify semantics before conversion
+replay	output_tokens_vs_recorded_ratio	x		review		verify semantics before conversion
+replay	system_normalized_count		display	diagnostic		retain raw
+replay	error_rate	%	display	review		verify semantics before conversion
+replay	unfinished_requests		display	review		verify semantics before conversion
+replay	unfinished_rate	%	redline	review		verify semantics before conversion
+replay	avg_prompt_tokens		display	review		verify semantics before conversion
+replay	avg_completion_tokens		display	review		verify semantics before conversion
+replay	output_tps_avg	tok/s	display	direct	request_output_token_rate@mean	per request
+replay	output_tps_mean	tok/s	display	direct	request_output_token_rate@mean	per request
+replay	output_tps_p10	tok/s	display	direct	request_output_token_rate@p10	per request
+replay	output_tps_p50	tok/s	display	direct	request_output_token_rate@p50	per request
+replay	output_tps_p90	tok/s	display	direct	request_output_token_rate@p90	per request
+replay	input_tps_mean	tok/s	display	direct	request_prefill_token_rate@mean	per request
+replay	input_tps_p10	tok/s	display	direct	request_prefill_token_rate@p10	per request
+replay	input_tps_p50	tok/s	display	direct	request_prefill_token_rate@p50	per request
+replay	input_tps_p90	tok/s	display	direct	request_prefill_token_rate@p90	per request
+replay	total_input_tokens		display	review		verify semantics before conversion
+replay	total_output_tokens		display	review		verify semantics before conversion
+replay	total_cached_tokens		display	review		verify semantics before conversion
+replay	total_uncached_input_tokens		display	review		verify semantics before conversion
+replay	cache_usage_coverage	%	display	diagnostic		retain raw
+replay	cache_hit_rate	%	display	direct	cache_hit_rate	ratio, positive input tokens with paired cached counts
+replay	tokens_after_finish_count		display	diagnostic		retain raw
+replay	repetitive_token_count		display	diagnostic		retain raw
+replay	retried_requests		display	review	client_retried_requests	overwritten if timed with origins
+replay	retry_attempts			review		verify semantics before conversion
+replay	generation_capped_count		display	diagnostic		retain raw
+replay	finish_reason_length_count		display	diagnostic		retain raw
+replay	finish_reason_stop_count		display	diagnostic		retain raw
+replay	judge_sampled_count		display	diagnostic		retain raw
+replay	judge_answered_count		display	diagnostic		retain raw
+replay	judge_toolcall_count		display	diagnostic		retain raw
+replay	judge_length_count		display	diagnostic		retain raw
+replay	judge_disconnect_count		display	diagnostic		retain raw
+replay	judge_error_count		display	diagnostic		retain raw
+replay	judge_kept_count		display	diagnostic		retain raw
+replay	judge_good_acc_rate	%	display	direct	judge_good_acc_rate	judge enabled and kept replies
+replay	judge_poor_rate	%	display,redline	direct	judge_poor_rate	judge enabled and kept replies
+replay	judge_halluc_clear_rate	%	display,redline	direct	judge_halluc_clear_rate	judge enabled and kept replies
+replay	judge_halluc_suspected_count		display	diagnostic		retain raw
+replay	judge_failures		display	diagnostic		retain raw
+replay	e2e_p50_ms	ms	display	direct	e2e_latency@p50	timed, successes after warmup including lag
+replay	e2e_p90_ms	ms	display	direct	e2e_latency@p90	timed, successes after warmup including lag
+replay	e2e_mean_ms	ms	display	direct	e2e_latency@mean	timed, successes after warmup including lag
+replay	tpot_p50_ms	ms	display	review		decode, verify endpoint and token counts
+replay	session_time_p50_s	s	display	review		verify semantics before conversion
+replay	session_time_mean_s	s	display	review		verify semantics before conversion
+replay	sessions_measured		display	review		verify semantics before conversion
+replay	measured_requests		display	review		verify semantics before conversion
+replay	warmup_requests		display	review		verify semantics before conversion
+replay	schedule_s	s	display	review		verify semantics before conversion
+replay	replay_s	s	display	review		verify semantics before conversion
+replay	schedule_lag_p99_s	s	display	convert	schedule_lag@p99	timed, includes warmup, multiply by 1000
+replay	fell_behind		display,redline	diagnostic		retain raw
+replay	max_in_flight_hit		display	review		verify semantics before conversion
+replay	in_flight_mean		display	review		verify semantics before conversion
+replay	in_flight_max		display	review		verify semantics before conversion
+replay	rejected_requests		display	review		verify semantics before conversion
+replay	rejected_error_rate	%	display	review		verify semantics before conversion
+replay	rejected_e2e_p50_ms	ms	display	review		verify semantics before conversion
+replay	admitted_e2e_p50_ms	ms	display	review		verify semantics before conversion
+replay	retried_requests		display	direct	production_retried_requests	timed, origins present
+replay	cache_flushed		display	review		verify semantics before conversion
+replay	equivalent_tpm	tok/min	display	convert	equivalent_token_rate	divide by 60, timed only
+replay	equivalent_tpm_logged	tok/min	display	diagnostic		production reference
+replay	equivalent_coverage		display	diagnostic		retain raw
+replay	equivalent_busy_share		display	diagnostic		retain raw
+replay	equivalent_size_matched		display	diagnostic		retain raw
+replay	equivalent_size_r2		display	diagnostic		retain raw
+replay	equivalent_little_error		display	diagnostic		retain raw
+replay	equivalent_levels		display	diagnostic		retain raw
+replay	ttft_lt_6k_p90_ms	ms	display	direct	ttft@p90[input_length_bucket=lt_6k]	ms, check first token source
+replay	ttft_lt_6k_p50_ms	ms	display	direct	ttft@p50[input_length_bucket=lt_6k]	ms, check first token source
+replay	ttft_lt_6k_avg_ms	ms	display	direct	ttft@mean[input_length_bucket=lt_6k]	ms, check first token source
+replay	ttft_lt_6k_count		display	diagnostic		retain raw
+replay	ttft_6k_16k_p90_ms	ms	display	direct	ttft@p90[input_length_bucket=6k_16k]	ms, check first token source
+replay	ttft_6k_16k_p50_ms	ms	display	direct	ttft@p50[input_length_bucket=6k_16k]	ms, check first token source
+replay	ttft_6k_16k_avg_ms	ms	display	direct	ttft@mean[input_length_bucket=6k_16k]	ms, check first token source
+replay	ttft_6k_16k_count		display	diagnostic		retain raw
+replay	ttft_16k_32k_p90_ms	ms	display	direct	ttft@p90[input_length_bucket=16k_32k]	ms, check first token source
+replay	ttft_16k_32k_p50_ms	ms	display	direct	ttft@p50[input_length_bucket=16k_32k]	ms, check first token source
+replay	ttft_16k_32k_avg_ms	ms	display	direct	ttft@mean[input_length_bucket=16k_32k]	ms, check first token source
+replay	ttft_16k_32k_count		display	diagnostic		retain raw
+replay	ttft_32k_64k_p90_ms	ms	display	direct	ttft@p90[input_length_bucket=32k_64k]	ms, check first token source
+replay	ttft_32k_64k_p50_ms	ms	display	direct	ttft@p50[input_length_bucket=32k_64k]	ms, check first token source
+replay	ttft_32k_64k_avg_ms	ms	display	direct	ttft@mean[input_length_bucket=32k_64k]	ms, check first token source
+replay	ttft_32k_64k_count		display	diagnostic		retain raw
+replay	ttft_64k_128k_p90_ms	ms	display	direct	ttft@p90[input_length_bucket=64k_128k]	ms, check first token source
+replay	ttft_64k_128k_p50_ms	ms	display	direct	ttft@p50[input_length_bucket=64k_128k]	ms, check first token source
+replay	ttft_64k_128k_avg_ms	ms	display	direct	ttft@mean[input_length_bucket=64k_128k]	ms, check first token source
+replay	ttft_64k_128k_count		display	diagnostic		retain raw
+replay	ttft_128k_256k_p90_ms	ms	display	direct	ttft@p90[input_length_bucket=128k_256k]	ms, check first token source
+replay	ttft_128k_256k_p50_ms	ms	display	direct	ttft@p50[input_length_bucket=128k_256k]	ms, check first token source
+replay	ttft_128k_256k_avg_ms	ms	display	direct	ttft@mean[input_length_bucket=128k_256k]	ms, check first token source
+replay	ttft_128k_256k_count		display	diagnostic		retain raw
+replay	ttft_ge_256k_p90_ms	ms	display	direct	ttft@p90[input_length_bucket=ge_256k]	ms, check first token source
+replay	ttft_ge_256k_p50_ms	ms	display	direct	ttft@p50[input_length_bucket=ge_256k]	ms, check first token source
+replay	ttft_ge_256k_avg_ms	ms	display	direct	ttft@mean[input_length_bucket=ge_256k]	ms, check first token source
+replay	ttft_ge_256k_count		display	diagnostic		retain raw
+agentic	output_cps_mean	chars/s	score	review		decode characters per second, not tokens
+agentic	uptime	%	redline	review		excludes incomplete
+agentic	ttft_p99_ms	ms	redline	direct	ttft@p99	ms, check first token source
+agentic	itl_p99_ms	ms	redline	review		verify sample weighting
+agentic	ttft_p50_ms	ms	redline	direct	ttft@p50	ms, check first token source
+agentic	itl_p50_ms	ms	redline	review		verify sample weighting
+agentic	ttft_mean_ms	ms	display	direct	ttft@mean	ms, check first token source
+agentic	itl_mean_ms	ms	display	review		verify sample weighting
+agentic	total_queries		display	review		verify semantics before conversion
+agentic	errored_queries		display	review		verify semantics before conversion
+agentic	incomplete_queries		display	review		verify semantics before conversion
+hallucination	non_hallucination_rate	%	score	review		requires judged_requests > 0, 1.0 sentinel when no verdicts
+hallucination	hallucination_rate	%	redline	review		requires judged_requests > 0, 0.0 sentinel when no verdicts
+hallucination	hallucination_count		display	diagnostic		retain raw
+hallucination	judged_requests		display	review		verify semantics before conversion
+hallucination	judge_error_count		display	diagnostic		retain raw
+hallucination	total_requests		display	review		verify semantics before conversion
+hallucination	completed_requests		display	review		verify semantics before conversion
+hallucination	error_requests		display	review		verify semantics before conversion
+hallucination	empty_response_count		display	diagnostic		retain raw
+hallucination	reasoning_only_count		display	diagnostic		retain raw
+hallucination	avg_completion_tokens		display	review		verify semantics before conversion
+tool_call_success	tool_call_success_rate	%	redline,score	review		valid tool requests divided by configured request count
+tool_call_success	valid_tool_call_count		display	diagnostic		retain raw
+tool_call_success	invalid_tool_call_count		display	diagnostic		retain raw
+tool_call_success	no_tool_call_count		display	diagnostic		retain raw
+tool_call_success	tool_call_count		display	diagnostic		retain raw
+tool_call_success	truncated_requests		display	review		verify semantics before conversion
+tool_call_success	total_requests		display	review		verify semantics before conversion
+tool_call_success	completed_requests		display	review		verify semantics before conversion
+tool_call_success	error_requests		display	review		verify semantics before conversion
+tool_call_success	error_rate	%	display	review		verify semantics before conversion
+tool_call_success	avg_completion_tokens		display	review		verify semantics before conversion
+functional_acceptance	pass_rate	%	display,score	review		pass divided by executed checks, skips excluded
+functional_acceptance	tests_total		display	review		verify semantics before conversion
+functional_acceptance	tests_executed		display	review		verify semantics before conversion
+functional_acceptance	tests_passed		display	review		verify semantics before conversion
+functional_acceptance	tests_failed		display,redline	review		verify semantics before conversion
+functional_acceptance	tests_skipped		display	review		verify semantics before conversion
+functional_acceptance	d01_basic_nostream		redline	direct	check_passed[check=d01_basic_nostream]	omitted on skip
+functional_acceptance	d02_stream_usage		redline	direct	check_passed[check=d02_stream_usage]	omitted on skip
+functional_acceptance	d03_tool_call		redline	direct	check_passed[check=d03_tool_call]	omitted on skip
+functional_acceptance	d04_reasoning		redline	direct	check_passed[check=d04_reasoning]	omitted on skip
+functional_acceptance	d05_multimodal		redline	direct	check_passed[check=d05_multimodal]	omitted on skip
+functional_acceptance	d06_cache_hit		redline	direct	check_passed[check=d06_cache_hit]	omitted on skip
+functional_acceptance	d07_reasoning_plus_content		redline	direct	check_passed[check=d07_reasoning_plus_content]	omitted on skip
+functional_acceptance	d08_image_url_blocked		redline	direct	check_passed[check=d08_image_url_blocked]	omitted on skip
+functional_acceptance	d09_thinking_disable_top		redline	direct	check_passed[check=d09_thinking_disable_top]	omitted on skip
+functional_acceptance	d10_thinking_disable_ctk		redline	direct	check_passed[check=d10_thinking_disable_ctk]	omitted on skip
+functional_acceptance	t1a_thinking_true		redline	direct	check_passed[check=t1a_thinking_true]	omitted on skip
+functional_acceptance	t1b_thinking_false		redline	direct	check_passed[check=t1b_thinking_false]	omitted on skip
+functional_acceptance	t1c_thinking_default		redline	direct	check_passed[check=t1c_thinking_default]	omitted on skip
+functional_acceptance	t2_temperature_0_0		redline	direct	check_passed[check=t2_temperature_0_0]	omitted on skip
+functional_acceptance	t2_temperature_1_0		redline	direct	check_passed[check=t2_temperature_1_0]	omitted on skip
+functional_acceptance	t2_temperature_1_1		redline	direct	check_passed[check=t2_temperature_1_1]	omitted on skip
+functional_acceptance	t2_temperature_2_0		redline	direct	check_passed[check=t2_temperature_2_0]	omitted on skip
+functional_acceptance	t2_top_p_0_0		redline	direct	check_passed[check=t2_top_p_0_0]	omitted on skip
+functional_acceptance	t2_top_p_0_01		redline	direct	check_passed[check=t2_top_p_0_01]	omitted on skip
+functional_acceptance	t2_top_p_0_95		redline	direct	check_passed[check=t2_top_p_0_95]	omitted on skip
+functional_acceptance	t2_top_p_1_0		redline	direct	check_passed[check=t2_top_p_1_0]	omitted on skip
+functional_acceptance	t2_top_p_1_1		redline	direct	check_passed[check=t2_top_p_1_1]	omitted on skip
+functional_acceptance	t2_frequency_penalty_neg2		redline	direct	check_passed[check=t2_frequency_penalty_neg2]	omitted on skip
+functional_acceptance	t2_frequency_penalty_0		redline	direct	check_passed[check=t2_frequency_penalty_0]	omitted on skip
+functional_acceptance	t2_frequency_penalty_2		redline	direct	check_passed[check=t2_frequency_penalty_2]	omitted on skip
+functional_acceptance	t2_presence_penalty_neg2		redline	direct	check_passed[check=t2_presence_penalty_neg2]	omitted on skip
+functional_acceptance	t2_presence_penalty_0		redline	direct	check_passed[check=t2_presence_penalty_0]	omitted on skip
+functional_acceptance	t2_presence_penalty_2		redline	direct	check_passed[check=t2_presence_penalty_2]	omitted on skip
+functional_acceptance	t2_n_1		redline	direct	check_passed[check=t2_n_1]	omitted on skip
+functional_acceptance	t2_n_2		redline	direct	check_passed[check=t2_n_2]	omitted on skip
+functional_acceptance	t3_max_tokens_none		redline	direct	check_passed[check=t3_max_tokens_none]	omitted on skip
+functional_acceptance	t3_max_tokens_1		redline	direct	check_passed[check=t3_max_tokens_1]	omitted on skip
+functional_acceptance	t3_max_tokens_64		redline	direct	check_passed[check=t3_max_tokens_64]	omitted on skip
+functional_acceptance	t3_max_tokens_mid		redline	direct	check_passed[check=t3_max_tokens_mid]	omitted on skip
+functional_acceptance	t3_max_tokens_max		redline	direct	check_passed[check=t3_max_tokens_max]	omitted on skip
+functional_acceptance	t3_max_tokens_neg1		redline	direct	check_passed[check=t3_max_tokens_neg1]	omitted on skip
+functional_acceptance	t3_max_tokens_over		redline	direct	check_passed[check=t3_max_tokens_over]	omitted on skip
+functional_acceptance	t4a_no_system		redline	direct	check_passed[check=t4a_no_system]	omitted on skip
+functional_acceptance	t4b_system_control		redline	direct	check_passed[check=t4b_system_control]	omitted on skip
+functional_acceptance	t5_function_calling		redline	direct	check_passed[check=t5_function_calling]	omitted on skip
+functional_acceptance	t6_multi_turn		redline	direct	check_passed[check=t6_multi_turn]	omitted on skip
+functional_acceptance	t7_streaming_sse		redline	direct	check_passed[check=t7_streaming_sse]	omitted on skip
+functional_acceptance	t8_json_object		redline	direct	check_passed[check=t8_json_object]	omitted on skip
+functional_acceptance	t9_json_schema		redline	direct	check_passed[check=t9_json_schema]	omitted on skip
+functional_acceptance	t10_stop_word		redline	direct	check_passed[check=t10_stop_word]	omitted on skip
+functional_acceptance	t11a_no_auth		redline	direct	check_passed[check=t11a_no_auth]	omitted on skip
+functional_acceptance	t11b_wrong_auth		redline	direct	check_passed[check=t11b_wrong_auth]	omitted on skip
+functional_acceptance	t12_chinese		redline	direct	check_passed[check=t12_chinese]	omitted on skip
+functional_acceptance	t12_japanese		redline	direct	check_passed[check=t12_japanese]	omitted on skip
+functional_acceptance	t12_emoji		redline	direct	check_passed[check=t12_emoji]	omitted on skip
+functional_acceptance	t13_multimodal_base64		redline	direct	check_passed[check=t13_multimodal_base64]	omitted on skip
+functional_acceptance	t14_empty_body		redline	direct	check_passed[check=t14_empty_body]	omitted on skip
+functional_acceptance	t15_idempotency_seed		redline	direct	check_passed[check=t15_idempotency_seed]	omitted on skip
+functional_acceptance	t16a_missing_role		redline	direct	check_passed[check=t16a_missing_role]	omitted on skip
+functional_acceptance	t16b_missing_content		redline	direct	check_passed[check=t16b_missing_content]	omitted on skip
+functional_acceptance	t16c_empty_messages		redline	direct	check_passed[check=t16c_empty_messages]	omitted on skip

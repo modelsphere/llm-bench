@@ -8,6 +8,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import (
     get_redoc_html,
@@ -21,7 +23,7 @@ from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_
 from app.core.config import settings
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
-from app.api.benchmarks import router as benchmarks_router
+from app.api.benchmarks import preview_metric_catalog, router as benchmarks_router
 from app.api.card_types import router as card_types_router
 from app.api.modules import router as modules_router
 from app.api.replay_datasets import router as replay_datasets_router
@@ -136,7 +138,14 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from app.core.ratelimit import close_redis
+        from app.db.models import _async_engine
+
         await reaper.stop()
+        try:
+            await close_redis()
+        finally:
+            await _async_engine.dispose()
 
 
 async def _sync_modules() -> None:
@@ -162,6 +171,8 @@ async def _sync_modules() -> None:
                 params_schema = descriptor["params_schema"]
                 default_params = descriptor["default_params"]
                 metrics_schema = {
+                    "capabilities": descriptor.get("capabilities"),
+                    "axes": descriptor.get("axes", {}),
                     "metrics_descriptors": descriptor.get("metrics_descriptors", []),
                     "default_metric_configs": descriptor.get("default_metric_configs", []),
                 }
@@ -292,6 +303,15 @@ async def metrics_middleware(request: Request, call_next):
     REQUEST_COUNT.labels(request.method, route, response.status_code).inc()
     REQUEST_LATENCY.labels(request.method, route).observe(duration)
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(request: Request, exc: RequestValidationError):
+    # Missing outer fields can cause FastAPI to echo a whole module, including
+    # params_json with judge credentials. The preview is a public projection.
+    if request.scope.get("endpoint") is preview_metric_catalog:
+        return JSONResponse(status_code=422, content={"detail": "Invalid metric preview request"})
+    return await request_validation_exception_handler(request, exc)
 
 
 # Global exception handler

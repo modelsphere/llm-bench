@@ -475,6 +475,9 @@
           </ul>
         </div>
 
+        <MetricCatalogPanel v-if="catalogReady" :key="route.fullPath" :modules="modulePayload"
+          :sealed="isSealed" :snapshot="sealedCatalog" />
+
         <div class="flex justify-end space-x-3">
           <router-link to="/admin/benchmarks" class="py-2 px-4 border border-gray-300 rounded-md text-sm text-gray-600 hover:bg-gray-50">
             Cancel
@@ -542,7 +545,8 @@ import {
 import { useBenchmarksStore } from '@/stores/benchmarks'
 import ModuleParamForm from '@/components/ModuleParamForm.vue'
 import JudgePreflight from '@/components/JudgePreflight.vue'
-import type { ModuleDescriptor, MetricConfig } from '@/api/client'
+import MetricCatalogPanel from '@/components/MetricCatalogPanel.vue'
+import type { ModuleDescriptor, MetricConfig, MetricCatalog } from '@/api/client'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -553,9 +557,14 @@ const isEdit = computed(() => route.name === 'benchmark-edit')
 const benchmarkSlug = computed(() => route.params.id as string | undefined)
 const benchmarkId = ref<number | null>(null)
 const benchmarkIsLocked = ref(false)
+const isSealed = ref(false)
+const sealedCatalog = ref<MetricCatalog | null>(null)
 const benchmarkConfigHash = ref<string | null>(null)
 // Slug of the benchmark this create-form was cloned from (null = blank create).
 const cloneSource = ref<string | null>(null)
+const catalogReady = computed(() => isEdit.value
+  ? benchmarkId.value !== null && form.value.slug === benchmarkSlug.value
+  : benchmarkId.value === null && cloneSource.value === (route.query.from || null))
 
 const modules = ref<ModuleDescriptor[]>([])
 
@@ -695,7 +704,10 @@ function formModulesFrom(data: any): ModuleForm[] {
 
 async function loadBenchmark(slug: string) {
   const { data } = await benchmarksApi.get(slug)
+  if (!isEdit.value || slug !== benchmarkSlug.value) return
   cloneSource.value = null
+  isSealed.value = !!data.sealed_digest
+  sealedCatalog.value = data.metric_catalog ?? null
   benchmarkId.value = data.id
   benchmarkIsLocked.value = data.is_locked
   benchmarkConfigHash.value = data.config_hash
@@ -712,8 +724,11 @@ async function loadBenchmark(slug: string) {
 
 async function loadClone(slug: string) {
   const { data } = await benchmarksApi.get(slug)
+  if (isEdit.value || slug !== route.query.from) return
   cloneSource.value = data.slug
   // Fresh benchmark — no id/lock/hash, so submit CREATEs rather than updates.
+  isSealed.value = false
+  sealedCatalog.value = null
   benchmarkId.value = null
   benchmarkIsLocked.value = false
   benchmarkConfigHash.value = null
@@ -734,6 +749,8 @@ async function loadClone(slug: string) {
 
 function resetForm() {
   cloneSource.value = null
+  isSealed.value = false
+  sealedCatalog.value = null
   benchmarkId.value = null
   benchmarkIsLocked.value = false
   benchmarkConfigHash.value = null
@@ -1068,6 +1085,18 @@ async function jumpToModule(uid: number | undefined) {
   el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
+// order_index follows the on-screen (drag) order; _uid/collapsed are UI-only
+// and deliberately not sent.
+const modulePayload = computed(() => form.value.modules.map((m, i) => ({
+  module_name: m.module_name,
+  params_json: m.params_json,
+  metric_configs: m.metric_configs,
+  weight: m.weight,
+  order_index: i,
+  // First module has no predecessor, so the flag is meaningless there.
+  skip_if_prev_failed: i === 0 ? false : m.skip_if_prev_failed,
+})))
+
 async function handleSubmit() {
   // Defensive: the submit button is disabled while errors exist, but if it's
   // reached anyway, surface the first error rather than POSTing an invalid config.
@@ -1080,17 +1109,7 @@ async function handleSubmit() {
   loading.value = true
   error.value = ''
   try {
-    // order_index follows the on-screen (drag) order; _uid/collapsed are UI-only
-    // and deliberately not sent.
-    const payload = form.value.modules.map((m, i) => ({
-      module_name: m.module_name,
-      params_json: m.params_json,
-      metric_configs: m.metric_configs,
-      weight: m.weight,
-      order_index: i,
-      // First module has no predecessor, so the flag is meaningless there.
-      skip_if_prev_failed: i === 0 ? false : m.skip_if_prev_failed,
-    }))
+    const payload = modulePayload.value
 
     if (isEdit.value && benchmarkId.value) {
       const { data } = await benchmarksApi.update(benchmarkId.value, {

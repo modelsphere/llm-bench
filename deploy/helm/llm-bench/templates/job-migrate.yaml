@@ -21,18 +21,7 @@ spec:
       restartPolicy: OnFailure
       serviceAccountName: {{ include "llm-bench.serviceAccountName" . }}
       initContainers:
-        - name: wait-for-db
-          image: "{{ .Values.initContainer.image.registry }}/{{ .Values.initContainer.image.repository }}:{{ .Values.initContainer.image.tag }}"
-          imagePullPolicy: {{ .Values.image.backend.pullPolicy }}
-          command:
-            - sh
-            - -c
-            - |
-              until nc -z {{ include "llm-bench.postgresql.fullname" . }} 5432; do
-                echo "Waiting for PostgreSQL..."
-                sleep 2
-              done
-              echo "PostgreSQL is ready"
+        {{- include "llm-bench.waitForDb" . | nindent 8 }}
       containers:
         - name: migrate
           image: {{ include "llm-bench.backendImage" . | quote }}
@@ -77,3 +66,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
   backoffLimit: 10
+  # Helm deletes a hook Job only as the next hook replaces it, and never on
+  # uninstall, so without this a finished Job and its pod stay in the
+  # namespace for good. Long enough to read the log of one that failed.
+  {{- if .Values.hooks.ttlSecondsAfterFinished }}
+  ttlSecondsAfterFinished: {{ .Values.hooks.ttlSecondsAfterFinished }}
+  {{- end }}

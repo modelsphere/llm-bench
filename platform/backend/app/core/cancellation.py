@@ -21,8 +21,11 @@ def apply_cancellation(submission, runs) -> list:
     """Invalidate the submission and its scans, preserving diagnostic metrics."""
     from app.db.models import ModuleRunStatus
 
-    submission.passed = False
-    submission.score_total = 0.0
+    from app.core.measurements import measurement_only
+
+    only = measurement_only(submission)
+    submission.passed = None if only else False
+    submission.score_total = None if only else 0.0
     scans = []
     for run in runs:
         if run.module_name != "bfcl_v4" or not (
@@ -32,8 +35,8 @@ def apply_cancellation(submission, runs) -> list:
         ):
             continue
         run.status = ModuleRunStatus.FAILED
-        run.passed = False
-        run.score = 0.0
+        run.passed = submission.passed
+        run.score = submission.score_total
         run.error = "BFCL scan canceled"
         run.metrics_json = canceled_scan_metrics(run.metrics_json)
         run.finished_at = datetime.utcnow()

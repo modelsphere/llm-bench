@@ -17,6 +17,8 @@ from decimal import Decimal
 import dramatiq
 
 from app.core.config import settings
+from app.core.execution import SnapshotError, frozen_build, submitted_modules, verify_dataset
+from app.core.measurements import attach_measurement, store_measurement
 from app.core.security import decrypt_api_key
 from app.queue.broker import broker
 
@@ -112,7 +114,7 @@ logger = logging.getLogger(__name__)
 _SKIPPED_RESULT = ModuleResult(error="skipped", passed=False, score=0.0)
 
 
-class SubmissionCancelled(Exception):
+class SubmissionCancelled(BenchmarkCancelled):
     """Raised by the progress callback when the submission is canceled mid-run."""
 
 
@@ -274,7 +276,8 @@ def run_submission(submission_id: int) -> None:
     )
     with capture_submission_logs(submission_id, attempt_marker):
         try:
-            _run_submission_body(submission_id, retry_attempt=retry_attempt)
+            claim = {}
+            _run_submission_body(submission_id, retry_attempt=retry_attempt, claim=claim)
         except BaseException as exc:
             logger.exception(
                 "Submission %d worker escaped with %s (attempt %d/%d)",
@@ -284,8 +287,8 @@ def run_submission(submission_id: int) -> None:
                 from app.db.models import Submission, SubmissionStatus, get_sync_session
                 fresh = get_sync_session()
                 try:
-                    sub = fresh.query(Submission).filter_by(id=submission_id).first()
-                    if sub is not None and sub.status not in (
+                    sub = fresh.query(Submission).filter_by(id=submission_id).with_for_update().first()
+                    if sub is not None and sub.run_attempts == claim.get("attempt") and sub.status not in (
                         SubmissionStatus.DONE, SubmissionStatus.CANCELED,
                     ):
                         retries_left = SUBMISSION_MAX_RETRIES - retry_attempt
@@ -322,7 +325,7 @@ def enqueue_submission(submission_id: int) -> None:
         )
 
 
-def _reset_submission_for_retry(session, submission) -> None:
+def _reset_submission_for_retry(session, submission, *, commit=True) -> None:
     """Wipe stale module-run state so a retried submission starts clean.
 
     Preserves SubmissionRun rows (so row IDs stay stable for any SSE subscriber
@@ -334,6 +337,23 @@ def _reset_submission_for_retry(session, submission) -> None:
     """
     from app.db.models import SubmissionRun, ModuleRunStatus
     runs = session.query(SubmissionRun).filter_by(submission_id=submission.id).all()
+    if getattr(submission, "execution_snapshot_json", None) and submission.run_attempts > 1:
+        # Preserve existing, opaque module output. No result from it enters the next attempt.
+        prior = {
+            "attempt": submission.run_attempts - 1, "status": submission.status.value,
+            "error": submission.error, "passed": submission.passed, "score": submission.score_total,
+            "runs": [{
+                "id": r.id, "status": r.status.value, "metrics": deepcopy(r.metrics_json),
+                "error": r.error, "artifact_path": r.artifact_path, "passed": r.passed,
+                "score": r.score, "metric_configs": deepcopy(r.metric_configs_json),
+                "measurement": deepcopy(r.measurement_json),
+                "point_context": deepcopy(getattr(r, "point_context_json", None)),
+                "applied_concurrency": r.applied_concurrency,
+                "started_at": r.started_at.isoformat() if r.started_at else None,
+                "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            } for r in runs],
+        }
+        submission.prior_attempts_json = [*(submission.prior_attempts_json or []), prior]
     for r in runs:
         r.status = ModuleRunStatus.PENDING
         r.started_at = None
@@ -341,6 +361,9 @@ def _reset_submission_for_retry(session, submission) -> None:
         r.score = None
         r.passed = None
         r.metrics_json = None
+        r.measurement_json = None
+        r.point_context_json = None
+        r.applied_concurrency = None
         if r.module_name == "bfcl_v4":
             frozen_configs = getattr(r, "frozen_metric_configs_json", None)
             if frozen_configs is None:
@@ -358,20 +381,22 @@ def _reset_submission_for_retry(session, submission) -> None:
     submission.passed = None
     submission.started_at = None
     submission.finished_at = None
-    session.commit()
+    if commit:
+        session.commit()
 
 
-def _run_submission_body(submission_id: int, retry_attempt: int = 0) -> None:
-    # Import here so the actor only touches the DB inside the actor process
-    from app.db.models import (
-        BenchmarkModule,
-        Submission,
-        SubmissionRun,
-        SubmissionStatus,
-        get_sync_session,
-    )
+def _run_submission_body(submission_id: int, retry_attempt: int = 0, *, claim=None) -> None:
+    from app.db.models import get_sync_session
 
     session = get_sync_session()
+    try:
+        _claim_and_execute(session, submission_id, retry_attempt, claim)
+    finally:
+        session.close()
+
+
+def _claim_and_execute(session, submission_id, retry_attempt, claim):
+    from app.db.models import Submission, SubmissionRun, SubmissionStatus
 
     try:
         submission = session.query(Submission).filter_by(id=submission_id).first()
@@ -383,6 +408,9 @@ def _run_submission_body(submission_id: int, retry_attempt: int = 0) -> None:
         logger.error("Submission %d not found", submission_id)
         return
 
+    # Claim, archive and reset as one transaction. Two deliveries cannot own the
+    # same attempt, and a rejected delivery cannot relabel existing evidence.
+    session.refresh(submission, with_for_update=True)
     # Skip if already in a non-retryable terminal state.
     #
     # FAILED is deliberately NOT in this list: if Dramatiq is redelivering us
@@ -410,13 +438,11 @@ def _run_submission_body(submission_id: int, retry_attempt: int = 0) -> None:
     #
     # Incremented and committed BEFORE the run so an attempt that dies hard still
     # counts; otherwise the very failure mode this bounds would never be counted.
-    submission.run_attempts = (submission.run_attempts or 0) + 1
-    session.commit()
-    if submission.run_attempts > SUBMISSION_MAX_ATTEMPTS:
+    if (submission.run_attempts or 0) >= SUBMISSION_MAX_ATTEMPTS:
         logger.error(
             "Submission %d has already been attempted %d time(s) (limit %d) — refusing to "
             "run it again. Re-submit explicitly if this needs another try.",
-            submission_id, submission.run_attempts - 1, SUBMISSION_MAX_ATTEMPTS,
+            submission_id, submission.run_attempts, SUBMISSION_MAX_ATTEMPTS,
         )
         _fail_submission(
             session, submission,
@@ -424,6 +450,10 @@ def _run_submission_body(submission_id: int, retry_attempt: int = 0) -> None:
             f"run was redelivered repeatedly. Re-submit to try again.",
         )
         return
+
+    submission.run_attempts = (submission.run_attempts or 0) + 1
+    if claim is not None:
+        claim["attempt"] = submission.run_attempts
 
     # If this is a Dramatiq retry, OR we're recovering from a crash that left
     # the submission in a non-fresh state (FAILED by prior handler/reaper, or
@@ -439,7 +469,7 @@ def _run_submission_body(submission_id: int, retry_attempt: int = 0) -> None:
             "stale run results will be discarded",
             submission_id, submission.status.value, retry_attempt,
         )
-        _reset_submission_for_retry(session, submission)
+        _reset_submission_for_retry(session, submission, commit=False)
 
     # Decrypt API key
     try:
@@ -458,6 +488,7 @@ def _run_submission_body(submission_id: int, retry_attempt: int = 0) -> None:
     submission.status = SubmissionStatus.RUNNING
     submission.started_at = datetime.utcnow()
     session.commit()
+    submission._claimed_attempt = submission.run_attempts
     # Claimed — drop the queue-recovery marker so the reaper won't re-enqueue us.
     # Done AFTER the RUNNING commit so there is never a (status=QUEUED, marker=absent)
     # window for a healthy job: the only way the marker is missing while still
@@ -470,15 +501,14 @@ def _run_submission_body(submission_id: int, retry_attempt: int = 0) -> None:
     )
 
     if submission.benchmark_id is not None:
-        # Full benchmark: run modules in order
-        modules = (
-            session.query(BenchmarkModule)
-            .filter_by(benchmark_id=submission.benchmark_id)
-            .order_by(BenchmarkModule.order_index)
-            .all()
-        )
-        if not modules:
-            _fail_submission(session, submission, "Benchmark has no modules")
+        runs = session.query(SubmissionRun).filter_by(submission_id=submission.id).all()
+        try:
+            modules = submitted_modules(submission, runs)
+        except SnapshotError as exc:
+            _fail_submission(session, submission, str(exc))
+            return
+        except Exception:
+            _fail_submission(session, submission, "Cannot read execution snapshot. Please re-submit.")
             return
         _run_modules(session, submission, modules, endpoint)
     elif submission.module_name is not None:
@@ -507,7 +537,9 @@ def dataset_pin_owner(submission_id, run) -> str:
     """Token identifying who holds a dataset pin. Encodes the submission id so
     the sweeper can ask "is this submission still in flight?" the same way the
     output-dir sweeper does."""
-    return f"s{submission_id}-r{getattr(run, 'id', 0)}"
+    token = f"s{submission_id}-r{getattr(run, 'id', 0)}"
+    attempt = getattr(run, "_claimed_attempt", None)
+    return f"{token}-a{attempt}" if attempt is not None else token
 
 
 def _release_dataset_pin(submission_id, run) -> None:
@@ -578,7 +610,9 @@ def _sweep_stale_dataset_pins() -> None:
         logger.info("Swept %d stale rolling-dataset pin(s)", swept)
 
 
-def _resolve_dataset_feed(session, run, module_cls, params, module_name: str):
+def _resolve_dataset_feed(
+    session, run, module_cls, params, module_name: str, dataset=None, *, submission=None,
+):
     """Pin this run to ONE concrete dataset file when the module is configured
     to replay a rolling collection profile.
 
@@ -603,13 +637,15 @@ def _resolve_dataset_feed(session, run, module_cls, params, module_name: str):
     if fields is None:
         return params
     if str(getattr(params, fields.source, "") or "") != fields.auto_value:
+        if dataset:
+            verify_dataset(getattr(params, fields.path), dataset["sha256"])
         return params
 
     from bench.replay_test import dataset_feed
 
     submission_id = getattr(run, "submission_id", 0)
     profile = str(getattr(params, fields.profile, "") or "").strip()
-    build = dataset_feed.resolve_latest(None, profile)
+    build = frozen_build(dataset) if dataset else dataset_feed.resolve_latest(None, profile)
     if build is None:
         # Fail loudly. The alternative — quietly replaying whatever fixed file
         # the params happen to name — would produce a plausible-looking score
@@ -655,8 +691,15 @@ def _resolve_dataset_feed(session, run, module_cls, params, module_name: str):
         build.records, age_hours, build.window_start, build.window_end,
     )
 
-    params = params.model_copy(update={fields.path: dataset_path})
+    if dataset:
+        if pinned is None:
+            raise SnapshotError("Cannot pin the submitted dataset build")
+        verify_dataset(dataset_path, build.sha256)
+    # Replay's CLI path resolves latest again while source == auto.
+    params = params.model_copy(update={fields.path: dataset_path, fields.source: "fixed"})
 
+    if submission is not None and not _owns_attempt(session, submission):
+        raise SnapshotError("Submission was retried while pinning the dataset")
     try:
         provenance = build.provenance()
         provenance["stale"] = stale
@@ -673,7 +716,10 @@ def _resolve_dataset_feed(session, run, module_cls, params, module_name: str):
         snapshot["dataset_resolved"] = provenance
         run.params_json = snapshot
         session.commit()
-    except Exception:  # recording is best-effort — never fail a run over it
+    except Exception:
+        if dataset:
+            session.rollback()
+            raise SnapshotError("Cannot persist the submitted dataset identity") from None
         logger.warning(
             "Submission %d: failed to record dataset provenance for run %s",
             getattr(run, "submission_id", 0), getattr(run, "id", "?"), exc_info=True,
@@ -1198,7 +1244,7 @@ def _cleanup_output_dir(submission_id: int, output_dir: str, results: list) -> N
     # error. `any()` over an empty list is False, so without the explicit check
     # the artifacts would be deleted in exactly the case they are most wanted.
     failed = (not results) or any(
-        getattr(r, "error", None) or not getattr(r, "passed", False) for r in results
+        getattr(r, "error", None) or getattr(r, "passed", False) is False for r in results
     )
     if failed and OUTPUT_DIR_KEEP != "never":
         logger.info(
@@ -1234,6 +1280,40 @@ def _run_modules(session, submission, modules, endpoint) -> None:
         _cleanup_output_dir(submission.id, output_dir, results)
 
 
+def _owns_attempt(session, submission):
+    """Hold the submission lock through this write, never during inference."""
+    from app.db.models import SubmissionStatus
+    with session.no_autoflush:
+        session.refresh(submission, with_for_update=True)
+    owner = getattr(submission, "_claimed_attempt", None)
+    if owner is None or (
+        owner == submission.run_attempts
+        and submission.status in (SubmissionStatus.RUNNING, SubmissionStatus.CANCELED)
+    ):
+        return True
+    session.rollback()
+    logger.warning("Discarding stale writer for submission %s attempt %s", submission.id, owner)
+    return False
+
+
+def _native_configs(mod, module_cls, bfcl_configs, result):
+    from dataclasses import asdict
+
+    configs = bfcl_configs if bfcl_configs is not None else getattr(mod, "metric_configs_json", None)
+    if not configs and getattr(mod, "run_id", None) is None:
+        configs = [asdict(mc) for mc in module_cls.default_metric_configs]
+    configs = _merge_extra_display_configs(configs or [], result)
+    if bfcl_configs is not None:
+        from bench.modules.evaluator import resolve_metric
+
+        for config in configs:
+            if (not result.error and config.get("role") in {"score", "redline"}
+                    and resolve_metric(result.metrics, config["key"]) is None):
+                result.error = f"BFCL required benchmark metric unavailable: {config['key']}"
+                break
+    return configs
+
+
 def _run_module_loop(
     session, submission, modules, endpoint,
     results, output_dir, cancel_event,
@@ -1244,9 +1324,13 @@ def _run_module_loop(
 
     from app.queue.log_capture import checkpoint_worker_log
 
+    from app.core.measurements import measurement_only
+
+    only = measurement_only(submission)
     scan_requested = (submission.extra_params or {}).get("bfcl_concurrency_grid") or any(
         (getattr(mod, "params_json", None) or {}).get("concurrency_grid") for mod in modules)
-    if scan_requested and submission.benchmark_id is not None:
+    if (scan_requested and submission.benchmark_id is not None
+            and not getattr(submission, "execution_snapshot_json", None)):
         # Submission.benchmark uses lazy='raise' and is not loaded by the worker.
         # Query explicitly, and only for scans that need the frozen config check.
         benchmark = session.get(Benchmark, submission.benchmark_id)
@@ -1264,12 +1348,13 @@ def _run_module_loop(
         params_json = mod.params_json
         benchmark_module_id = getattr(mod, "id", None)
         order_index = getattr(mod, "order_index", 0)
-        skip_flag = bool(getattr(mod, "skip_if_prev_failed", False))
+        skip_flag = not only and bool(getattr(mod, "skip_if_prev_failed", False))
         # Disambiguate output dir when the same module appears multiple times
         dir_suffix = f"{module_name}_{benchmark_module_id}" if benchmark_module_id else module_name
 
-        # Check for cancellation before starting each module
-        session.refresh(submission)
+        # Lock the start / skip decision against redelivery.
+        if not _owns_attempt(session, submission):
+            return
         if submission.status == SubmissionStatus.CANCELED:
             logger.info("Submission %d canceled before module %s — stopping", submission.id, module_name)
             break
@@ -1277,7 +1362,15 @@ def _run_module_loop(
         # Resolve (or create) this module's run row up front so it can be marked
         # SKIPPED / RUNNING / FAILED consistently below.
         # Key runs by benchmark_module_id when available (supports duplicate modules)
-        if benchmark_module_id is not None:
+        frozen_run_id = getattr(mod, "run_id", None)
+        if frozen_run_id is not None:
+            run = session.query(SubmissionRun).filter_by(
+                submission_id=submission.id, id=frozen_run_id,
+            ).first()
+            if run is None or run.module_name != module_name:
+                _fail_submission(session, submission, "Missing or mismatched submission run")
+                return
+        elif benchmark_module_id is not None:
             run = session.query(SubmissionRun).filter_by(
                 submission_id=submission.id, benchmark_module_id=benchmark_module_id
             ).first()
@@ -1296,7 +1389,9 @@ def _run_module_loop(
             session.flush()
 
         bfcl_configs = None
-        if module_name == "bfcl_v4":
+        if module_name == "bfcl_v4" and frozen_run_id is not None:
+            bfcl_configs = deepcopy(mod.metric_configs_json)
+        elif module_name == "bfcl_v4":
             params_json = dict(run.params_json or params_json)
             bfcl_configs = getattr(run, "frozen_metric_configs_json", None)
             if bfcl_configs is None:
@@ -1323,13 +1418,16 @@ def _run_module_loop(
 
         logger.info("Submission %d starting module %s (bm_id=%s order=%d)",
                     submission.id, module_name, benchmark_module_id, order_index)
+        run._claimed_attempt = getattr(submission, "_claimed_attempt", None)
         run.status = ModuleRunStatus.RUNNING
         run.started_at = datetime.utcnow()
         session.commit()
 
         result: ModuleResult | None = None
         if module_name is None:
-            _fail_run(session, run, "Module name is None")
+            if not _owns_attempt(session, submission):
+                return
+            _fail_run(session, run, "Module name is None", measurement_only=only)
             results.append(ModuleResult(error="Module name is None", passed=False, score=0.0))
             prev_blocked = True
             checkpoint_worker_log(submission.id)
@@ -1338,35 +1436,52 @@ def _run_module_loop(
         try:
             module_cls = get_module(module_name)
         except KeyError:
-            _fail_run(session, run, f"Unknown module {module_name!r}")
+            if not _owns_attempt(session, submission):
+                return
+            _fail_run(session, run, f"Unknown module {module_name!r}", measurement_only=only)
             results.append(ModuleResult(error=f"Unknown module {module_name!r}", passed=False, score=0.0))
             prev_blocked = True
             checkpoint_worker_log(submission.id)
             continue
 
+        binding = getattr(mod, "measurement_binding", None)
         timed_out = None
         stop_deadline = None
         try:
             params = module_cls.ParamsSchema(**params_json)
             # Pin a rolling dataset build BEFORE anything else touches params, so
             # the run's dataset can't change under it mid-flight.
-            params = _resolve_dataset_feed(session, run, module_cls, params, module_name)
+            params = _resolve_dataset_feed(
+                session, run, module_cls, params, module_name, getattr(mod, "dataset", None),
+                submission=submission,
+            )
+            if not _owns_attempt(session, submission):
+                return
             grid = (submission.extra_params or {}).get("bfcl_concurrency_grid")
             if grid and module_name == "bfcl_v4":
                 if any(c > settings.MAX_ALLOWED_CONCURRENCY for c in grid):
                     raise ValueError("BFCL scan exceeds the allowed concurrency limit")
-                params = module_cls.ParamsSchema(**{**params.model_dump(), "concurrency_grid": grid})
+                if frozen_run_id is None:
+                    params = module_cls.ParamsSchema(**{**params.model_dump(), "concurrency_grid": grid})
             if getattr(params, "concurrency_grid", None):
                 from app.core.module_caps import resolve_concurrency_override
                 if resolve_concurrency_override(submission.extra_params, module_name) is not None:
                     raise ValueError("BFCL scan cannot use a scalar concurrency override")
-            params = _apply_concurrency_override(module_cls, params, submission, module_name)
-            if module_name == "bfcl_v4":
-                run.params_json = params.model_dump(exclude_none=True)
-            _record_applied_concurrency(session, run, module_cls, params, submission)
+            if frozen_run_id is None:
+                params = _apply_concurrency_override(module_cls, params, submission, module_name)
+                if module_name == "bfcl_v4":
+                    run.params_json = params.model_dump(exclude_none=True)
+            else:
+                from app.core.module_caps import resolve_concurrency_override
+                override = resolve_concurrency_override(submission.extra_params, module_name)
+                if override and override > settings.MAX_ALLOWED_CONCURRENCY:
+                    raise SnapshotError("Submitted concurrency exceeds the current limit")
+            if binding is None:
+                _record_applied_concurrency(session, run, module_cls, params, submission)
             # Fold the user-cancel signal and the module time cap into one event
             # (see _start_module_deadline) and hand THAT to the module.
-            time_cap = _module_time_cap(module_cls, params, module_name)
+            time_cap = (mod.time_cap if frozen_run_id is not None
+                        else _module_time_cap(module_cls, params, module_name))
             abort_event, timed_out, stop_deadline = _start_module_deadline(
                 submission.id, module_name, cancel_event, time_cap
             )
@@ -1383,10 +1498,14 @@ def _run_module_loop(
             # pinning autovacuum. expire_on_commit=False keeps the already-loaded
             # attributes usable afterwards, so this costs nothing.
             session.commit()
-            run_endpoint = replace(endpoint, run_context={
-                "submission_id": submission.id, "module_run_id": run.id,
-                "metric_configs": bfcl_configs or [],
-            }) if module_name == "bfcl_v4" else endpoint
+            run_endpoint = endpoint
+            if module_name == "bfcl_v4" or only:
+                context = {"submission_id": submission.id, "module_run_id": run.id}
+                if only:
+                    context["measurement_only"] = True
+                else:
+                    context["metric_configs"] = bfcl_configs or []
+                run_endpoint = replace(endpoint, run_context=context)
             try:
                 result = module_cls().run(
                     endpoint=run_endpoint,
@@ -1396,6 +1515,10 @@ def _run_module_loop(
                     cancel_event=abort_event,
                 )
             except TypeError:
+                # All bound providers accept cancellation. A TypeError inside one
+                # must never replay the entire scan without its cancellation signal.
+                if binding is not None:
+                    raise
                 result = module_cls().run(
                     endpoint=run_endpoint,
                     params=params,
@@ -1411,48 +1534,51 @@ def _run_module_loop(
                     exc = BenchmarkCancelled(result.error)
                     exc.artifacts, exc.partial_result = result.artifacts, result
                     raise exc
+            # A startup error with no observations supplies no measurement point.
+            if binding is not None and (result.metrics or result.observations or not result.error):
+                try:
+                    attach_measurement(module_cls, params, result, binding)
+                except ValueError as exc:
+                    raise ValueError("Invalid structured measurement from module") from exc
             _add_card_normalized_tpm(result, submission, module_cls, module_name)
             _add_dataset_identity(result, run, module_cls, module_name)
 
-            # Resolve metric_configs: use benchmark-level config, fall back to module defaults
-            from dataclasses import asdict
-            metric_configs: list = (bfcl_configs if module_name == "bfcl_v4" else
-                                    getattr(mod, "metric_configs_json", None)) or []
-            if not metric_configs:
-                metric_configs = [asdict(mc) for mc in module_cls.default_metric_configs]
-            metric_configs = _merge_extra_display_configs(metric_configs, result)
-
+            metric_configs = []
+            if not only:
+                metric_configs = _native_configs(mod, module_cls, bfcl_configs, result)
             if module_name == "bfcl_v4":
-                from bench.modules.evaluator import resolve_metric
-                for config in metric_configs:
-                    if (not result.error and config.get("role") in {"score", "redline"}
-                            and resolve_metric(result.metrics, config["key"]) is None):
-                        result.error = f"BFCL required benchmark metric unavailable: {config['key']}"
-                        break
                 _persist_bfcl_artifacts(result, submission.id, run.id)
             if result.error:
                 logger.error("Submission %d module %s run_id=%d returned error: %s",
                              submission.id, module_name, run.id, result.error)
-                result.score = 0.0
-                result.passed = False
-            else:
-                result.score, result.passed = evaluate(result.metrics, metric_configs)
+            if not only:
+                if result.error:
+                    result.score, result.passed = 0.0, False
+                else:
+                    result.score, result.passed = evaluate(result.metrics, metric_configs)
 
             # Serialize the verdict write with the cancel endpoint. Artifact
             # persistence and evaluation happen before acquiring this short lock.
-            session.refresh(submission, with_for_update=True)
+            if not _owns_attempt(session, submission):
+                return
             if (submission.status == SubmissionStatus.CANCELED and module_name == "bfcl_v4"
                     and getattr(params, "concurrency_grid", None)):
                 from app.core.cancellation import canceled_scan_metrics
                 result.metrics = canceled_scan_metrics(result.metrics)
                 result.error = "BFCL scan canceled"
                 result.score, result.passed = 0.0, False
-            _complete_run(session, run, result, metric_configs)
+            if only:
+                result.score = result.passed = result.reported_point_id = None
+            _complete_run(session, run, result, metric_configs, structured=binding is not None,
+                          measurement_only=only)
             logger.info(
-                "Submission %d module %s done — passed=%s score=%.4f",
+                "Submission %d module %s done — passed=%s score=%s",
                 submission.id, module_name, result.passed, result.score,
             )
         except (SubmissionCancelled, BenchmarkCancelled) as exc:
+            if not _owns_attempt(session, submission):
+                return
+            _store_partial(run, exc, binding, module_cls, params, timed_out)
             artifacts = getattr(exc, "artifacts", [])
             if module_name == "bfcl_v4" and artifacts:
                 diagnostic = getattr(exc, "partial_result", None) or ModuleResult(artifacts=artifacts)
@@ -1467,7 +1593,7 @@ def _run_module_loop(
                     f"aborted"
                 )
                 logger.error("Submission %d module %s: %s", submission.id, module_name, msg)
-                _fail_run(session, run, msg)
+                _fail_run(session, run, msg, measurement_only=only)
                 result = ModuleResult(error=msg, passed=False, score=0.0)
                 # Fall through: record it and let the skip-cascade handle the rest,
                 # exactly as any other module failure would.
@@ -1475,11 +1601,15 @@ def _run_module_loop(
                 logger.info(
                     "Submission %d module %s aborted mid-run (canceled)", submission.id, module_name
                 )
-                _fail_run(session, run, "Canceled")
+                _fail_run(session, run, "Canceled", measurement_only=only)
                 break
         except Exception as exc:
             logger.exception("Submission %d module %s failed: %s", submission.id, module_name, exc)
-            _fail_run(session, run, str(exc))
+            if not _owns_attempt(session, submission):
+                return
+            if getattr(exc, "partial_result", None) is not None:
+                _store_partial(run, exc, binding, module_cls, params, timed_out)
+            _fail_run(session, run, str(exc), measurement_only=only)
             result = ModuleResult(error=str(exc), passed=False, score=0.0)
         finally:
             if stop_deadline is not None:
@@ -1502,10 +1632,18 @@ def _run_module_loop(
 
     # This lock and the cancel endpoint's row lock make DONE vs CANCELED a
     # serialized decision, including cancellation after the last run commit.
-    session.refresh(submission, with_for_update=True)
+    if not _owns_attempt(session, submission):
+        return
 
     # Aggregate scores (do this AFTER refresh so the values survive the commit)
-    if results:
+    if only:
+        submission.passed = submission.score_total = None
+        if submission.status != SubmissionStatus.CANCELED and (
+            len(results) != len(modules) or any(r.error for r in results)
+        ):
+            _fail_submission(session, submission, "One or more measurement modules failed")
+            return
+    elif results:
         weighted = 0.0
         total_weight = Decimal("0")
         passed = True
@@ -1554,16 +1692,34 @@ def _run_module_loop(
             _publish_run_event(submission.id, {
                 "event": "run_complete", "run_id": canceled_run.id,
                 "module_name": canceled_run.module_name, "status": "failed",
-                "score": 0.0, "passed": False, "metrics": canceled_run.metrics_json,
+                "score": canceled_run.score, "passed": canceled_run.passed, "metrics": canceled_run.metrics_json,
                 "metric_configs": canceled_run.metric_configs_json,
                 "error": canceled_run.error,
             })
 
 
-def _fail_run(session, run, error: str) -> None:
+def _store_partial(run, exc, binding, module_cls, params, timed_out):
+    """A canceled attempt can have observations. Invalid diagnostics never mask the error."""
+    result = getattr(exc, "partial_result", None)
+    if not binding or result is None or not (result.observations or result.metrics):
+        return
+    if result.search_extension and timed_out is not None and timed_out.is_set():
+        result.search_extension = {"final_confirmation_point_id": None, "stop_reason": "timed_out"}
+        if result.observations[-1].status == "canceled":
+            result.observations[-1].status = "timed_out"
+            result.observations[-1].reason = "timeout"
+    try:
+        attach_measurement(module_cls, params, result, binding)
+        store_measurement(run, result)
+    except (TypeError, ValueError, KeyError):
+        logger.warning("Invalid partial measurement for run %s", run.id)
+
+
+def _fail_run(session, run, error: str, *, measurement_only=False) -> None:
     from app.db.models import ModuleRunStatus
     run.status = ModuleRunStatus.FAILED
-    run.passed = False
+    run.passed = None if measurement_only else False
+    run.score = None
     run.error = error
     run.finished_at = datetime.utcnow()
     session.commit()
@@ -1573,7 +1729,7 @@ def _fail_run(session, run, error: str) -> None:
         "module_name": run.module_name,
         "status": "failed",
         "score": None,
-        "passed": False,
+        "passed": run.passed,
         "metrics": None,
         "error": error,
     })
@@ -1612,6 +1768,9 @@ def _module_blocks_chain(run) -> bool:
 
 def _fail_submission(session, submission, error: str) -> None:
     from app.db.models import SubmissionStatus
+    if getattr(submission, "_claimed_attempt", None) is not None:
+        if not _owns_attempt(session, submission) or submission.status == SubmissionStatus.CANCELED:
+            return
     submission.status = SubmissionStatus.FAILED
     submission.error = error
     submission.finished_at = datetime.utcnow()
@@ -1632,9 +1791,17 @@ def _persist_bfcl_artifacts(result, submission_id, run_id):
         result.artifacts[0] = str(archive)
 
 
-def _complete_run(session, run, result: ModuleResult, metric_configs: list | None = None) -> None:
+def _complete_run(
+    session, run, result: ModuleResult, metric_configs: list | None = None, *, structured=False,
+    measurement_only=False,
+) -> None:
     from app.db.models import ModuleRunStatus
-    failed = run.module_name == "bfcl_v4" and bool(result.error)
+    measured = result.measurement if structured else None
+    failed = bool(result.error) and (run.module_name == "bfcl_v4" or structured)
+    if measured is not None:
+        store_measurement(run, result)
+    else:
+        run.measurement_json = run.point_context_json = None
     run.status = ModuleRunStatus.FAILED if failed else ModuleRunStatus.DONE
     run.score = result.score
     run.passed = result.passed
@@ -1653,6 +1820,6 @@ def _complete_run(session, run, result: ModuleResult, metric_configs: list | Non
         "score": result.score,
         "passed": result.passed,
         "metrics": result.metrics,
-        "metric_configs": merge_display_defaults(run.module_name, metric_configs),
+        "metric_configs": [] if measurement_only else merge_display_defaults(run.module_name, metric_configs),
         "error": result.error,
     })

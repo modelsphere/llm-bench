@@ -52,6 +52,8 @@ def _to_descriptor(m: TestModule) -> ModuleDescriptor:
         params_schema=params_schema,
         default_params=default_params,
         metrics_schema=metrics_schema,
+        capabilities=d.get("capabilities") if cls is not None else None,
+        axes=d.get("axes", {}) if cls is not None else {},
         deprecated=deprecated,
         deprecation_note=note,
         supports_concurrency_override=supports_concurrency_override(m.name),
