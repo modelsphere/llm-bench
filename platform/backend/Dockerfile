@@ -9,7 +9,10 @@
 # Build stage: install dependencies
 FROM python:3.12-slim AS builder
 
-WORKDIR /app
+# Keep the project at the same depth as in the checkout. uv resolves the
+# local ../../packages/metric-schema source relative to this directory.
+WORKDIR /src/platform/backend
+ENV UV_PROJECT_ENVIRONMENT=/app/.venv
 
 # Install uv for fast package installs
 COPY --from=ghcr.io/astral-sh/uv:0.9.22 /uv /usr/local/bin/uv
@@ -22,8 +25,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.9.22 /uv /usr/local/bin/uv
 ARG UV_HTTP_TIMEOUT=120
 ARG UV_HTTP_RETRIES=3
 ENV UV_HTTP_TIMEOUT=${UV_HTTP_TIMEOUT} UV_HTTP_RETRIES=${UV_HTTP_RETRIES}
-COPY packages/metric-schema/ /packages/metric-schema/
-COPY platform/backend/pyproject.toml platform/backend/uv.lock /app/
+COPY packages/metric-schema/ /src/packages/metric-schema/
+COPY platform/backend/pyproject.toml platform/backend/uv.lock ./
 # Persist uv's download cache across image builds via a BuildKit cache mount,
 # so a busted layer re-resolves without re-downloading torch and friends.
 # UV_LINK_MODE=copy silences hardlink warnings when materialising the venv from
@@ -105,6 +108,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.9.22 /uv /usr/local/bin/uv
 # Copy installed packages from builder
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=bfcl-builder /opt/bfcl /opt/bfcl
+RUN --network=none /app/.venv/bin/python -c "import llm_metric_schema"
 ENV BFCL_PYTHON="/opt/bfcl/bin/python"
 ENV PATH="/app/.venv/bin:$PATH"
 
