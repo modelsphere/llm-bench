@@ -111,6 +111,24 @@ def convert_history(module, raw, params):
     }
 
 
+def historical_params(row):
+    """Use recorded worker facts. Present-day caps cannot reconstruct an old run."""
+    params = dict(row["params_json"] or {})
+    name = row["module_name"]
+    extra = row["extra_params"] or {}
+    by_module = extra.get("module_concurrency_overrides")
+    if name == "replay" and params.get("schedule") == "timed":
+        params.pop("concurrency", None)
+    elif row["applied_concurrency"] is not None:
+        params["concurrency"] = row["applied_concurrency"]
+    elif extra.get("concurrency_override") is not None or (
+        isinstance(by_module, dict) and name in by_module
+    ):
+        # A request is not evidence that the worker ran at the requested level.
+        params.pop("concurrency", None)
+    return params
+
+
 def backfill_history_v1(op, table_name):
     db = op.get_bind()
     if "historical_evidence" not in {
@@ -124,11 +142,19 @@ def backfill_history_v1(op, table_name):
         )
     table = sa.Table(table_name, sa.MetaData(), autoload_with=db)
     c = table.c
-    q = sa.select(c.id, c.module_name, c.params_json, c.metrics_json).where(
-        c.measurement_json.is_(None),
-        c.status == "done",
-        c.metrics_json.is_not(None),
-        c.historical_evidence.is_(None),
+    submissions = sa.Table("submissions", table.metadata, autoload_with=db)
+    q = (
+        sa.select(
+            c.id, c.module_name, c.params_json, c.metrics_json,
+            c.applied_concurrency, submissions.c.extra_params,
+        )
+        .join_from(table, submissions, c.submission_id == submissions.c.id)
+        .where(
+            c.measurement_json.is_(None),
+            c.status == "done",
+            c.metrics_json.is_not(None),
+            c.historical_evidence.is_(None),
+        )
     )
     last = 0
     while (
@@ -141,7 +167,7 @@ def backfill_history_v1(op, table_name):
             if not isinstance(row["metrics_json"], dict) or not row["metrics_json"]:
                 continue
             data = convert_history(
-                row["module_name"], row["metrics_json"], row["params_json"] or {}
+                row["module_name"], row["metrics_json"], historical_params(row)
             )
             db.execute(
                 table.update().where(c.id == last).values(historical_evidence=data)
