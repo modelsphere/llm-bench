@@ -1,6 +1,6 @@
 [project]
 name = "llm-metric-schema"
-version = "0.1.0"
+version = "0.3.0"
 description = "Shared LLMBench and AutoTune metric capability contract"
 requires-python = ">=3.12"
 dependencies = ["pydantic>=2.7,<3"]

@@ -4,7 +4,7 @@ version = "0.3.0"
 description = "LLMBench: the API, the worker, and the benchmark modules they run"
 requires-python = ">=3.12"
 dependencies = [
-    "llm-metric-schema==0.1.0",
+    "llm-metric-schema==0.3.0",
     # web framework
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",

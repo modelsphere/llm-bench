@@ -1235,6 +1235,7 @@ class FunctionalAcceptanceTest:
             "tests_passed": passed,
             "tests_failed": failed,
             "tests_skipped": skipped,
+            "skipped_checks": [r["key"] for r in self.results if r["status"] == SKIP],
         }
         # Per-test numeric flags (PASS=1.0, FAIL=0.0). SKIP is omitted so the UI
         # renders "—" instead of a misleading 0.

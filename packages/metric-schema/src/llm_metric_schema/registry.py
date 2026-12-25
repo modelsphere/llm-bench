@@ -38,6 +38,29 @@ SPEEDS = ["mean", "p10", "p50", "p90"]
 
 PUBLIC = (
     MetricDefinition(
+        id="accuracy",
+        category="quality",
+        name="Accuracy",
+        type="float",
+        unit="ratio",
+        description="Correct cases divided by all evaluated cases in the declared population.",
+        min=0,
+        max=1,
+        direction="higher",
+        dimensions={"task": "string"},
+    ),
+    _rate(
+        "total_token_rate",
+        "Total throughput",
+        "Prompt and output tokens per second of the deployment measurement window.",
+        dimensions={"window": "string"},
+    ),
+    _rate(
+        "output_token_rate_per_slot",
+        "Output throughput per concurrency slot",
+        "Aggregate output throughput divided by the configured concurrency of this point.",
+    ),
+    MetricDefinition(
         id="ttft",
         category="latency",
         name="Time to first token",

@@ -14,13 +14,14 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Dict, List, Optional, Type
 
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
-    from llm_metric_schema import MetricDefinition, ModuleMetrics
+    from llm_metric_schema import MetricDefinition, ModuleMeasurement, ModuleMetrics
 
 
 @dataclass
@@ -88,6 +89,18 @@ class EndpointConfig:
 
 
 @dataclass
+class PointObservation:
+    """Worker-local input for normalization. Never serialize the raw dictionary as a reading."""
+
+    level: int
+    phase: str
+    metrics: dict = field(default_factory=dict)
+    status: str = "completed"
+    reason: str | None = None
+    details: dict = field(default_factory=dict)
+
+
+@dataclass
 class ModuleResult:
     """
     Raw output of one TestModule execution.
@@ -110,6 +123,10 @@ class ModuleResult:
     # placeholder values; overwritten by evaluator in jobs.py
     passed: bool = True
     score: float = 0.0
+    measurement: ModuleMeasurement | None = None
+    observations: list[PointObservation] = field(default_factory=list)
+    reported_point_id: int | None = None
+    search_extension: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -232,7 +249,13 @@ class TestModule(ABC):
 
     # A provider can live outside the execution file, preserving old implementation pins.
     metric_provider: ClassVar[Callable[[BaseModel], ModuleMetrics] | None] = None
-    metric_definitions: ClassVar[tuple[MetricDefinition, ...]] = ()
+    metric_definitions: ClassVar[tuple[MetricDefinition | dict, ...]] = ()
+    metric_namespace: ClassVar[str | None] = None
+    measurement_provider: ClassVar[Callable | None] = None
+    # Additional producer files, pinned only for structured measurements.
+    measurement_sources: ClassVar[tuple[Path, ...]] = ()
+    # Single-point modules default to the resolved parameter of each declared axis.
+    point_plan: ClassVar[Callable[[BaseModel], dict] | None] = None
 
     @classmethod
     def describe_metrics(cls, params: BaseModel) -> ModuleMetrics:
@@ -349,7 +372,8 @@ class TestModule(ABC):
         # Some editors supply placeholders for required fields (e.g. Agentic's path).
         defaults = cls.default_params()
         metrics = ModuleMetrics()
-        if not any(field.is_required() for field in cls.ParamsSchema.model_fields.values()):
+        if all(name in defaults or not field.is_required()
+               for name, field in cls.ParamsSchema.model_fields.items()):
             metrics = cls.describe_metrics(cls.ParamsSchema.model_validate(defaults))
         return {
             "name": cls.name,

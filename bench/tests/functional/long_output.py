@@ -3,12 +3,10 @@ Correctness under stress: Long Output / Truncation Detection
 
 Purpose : Verify the service can generate up to 64k tokens without truncation.
 Method  : Send `concurrency` streaming requests concurrently (input=50 tokens,
-          max_tokens=OUTPUT_TOKENS).  Each response is checked for:
-            1. finish_reason — must be "stop" (not "length")
-            2. output token count — must be >= OUTPUT_TOKENS * COMPLETION_RATIO
-            3. EOS token presence — checked via the finish_reason and usage fields
-          A request is flagged as "truncated" if finish_reason != "stop" OR
-          output tokens fall below the threshold.
+          max_tokens=OUTPUT_TOKENS). The native report counts request errors
+          and outputs shorter than the token threshold as truncated. Both
+          "length" and "stop" can meet the target. Only confirmed final usage
+          contributes to the separate length evidence.
 
 Pass condition: truncation_rate <= TRUNCATION_RATE_THRESHOLD (default 0.0, i.e. none)
 """
@@ -81,6 +79,10 @@ class LongOutputTest(BaseTest):
     # Public entry point
     # ------------------------------------------------------------------
 
+    @property
+    def _token_threshold(self) -> int:
+        return int(self.output_tokens * self.completion_ratio)
+
     def run(self) -> TestResult:
         # One distinct dict per slot. `[{}] * n` would alias a single dict across
         # all slots; if a worker thread died before its `results[idx] = ...`
@@ -114,7 +116,8 @@ class LongOutputTest(BaseTest):
                 break
         elapsed = time.monotonic() - t0
 
-        # Aggregate
+        # A late thread can still replace its slot after cancellation.
+        results = list(results)
         total = len(results)
         errors = sum(1 for r in results if r.get("error"))
         truncated = sum(1 for r in results if r.get("truncated"))
@@ -128,7 +131,19 @@ class LongOutputTest(BaseTest):
 
         finish_reasons = [r.get("finish_reason") for r in results if r.get("finish_reason")]
 
+        # Preserve the native report, which also counts transport errors as
+        # truncated and falls back to chunk counts. Exact length evidence is
+        # independent of both choices.
+        reported = [r["reported_tokens"] for r in results if r.get("reported_tokens") is not None]
+        threshold = self._token_threshold
         metrics = {
+            "length_evidence": {
+                "reported_requests": len(reported),
+                "short_requests": sum(count < threshold for count in reported),
+                "reported_tokens": sum(reported),
+                "interrupted": bool(self.cancel_event is not None and self.cancel_event.is_set()),
+                "finished_requests": sum(bool(r) for r in results),
+            },
             "total_requests": total,
             "truncated_requests": truncated,
             "error_requests": errors,
@@ -186,6 +201,7 @@ class LongOutputTest(BaseTest):
         try:
             finish_reason: Optional[str] = None
             output_tokens_usage: int = 0   # from usage chunk (authoritative if present)
+            reported_tokens: Optional[int] = None
             content_chunks: int = 0        # count of non-empty content chunks (fallback)
 
             with requests.Session() as session:
@@ -210,7 +226,8 @@ class LongOutputTest(BaseTest):
                         except json.JSONDecodeError:
                             continue
 
-                        # Usage chunk (last chunk on many servers — authoritative token count)
+                        # Continuous usage can include intermediate snapshots. Only
+                        # accept usage in the finish frame or a subsequent usage frame.
                         usage = chunk.get("usage")
                         if usage and usage.get("completion_tokens"):
                             output_tokens_usage = usage["completion_tokens"]
@@ -223,6 +240,11 @@ class LongOutputTest(BaseTest):
                             delta = choice.get("delta") or {}
                             if delta.get("content"):
                                 content_chunks += 1
+                            if delta or fr:
+                                reported_tokens = None
+                        if finish_reason and isinstance(usage, dict) and "completion_tokens" in usage:
+                            count = usage["completion_tokens"]
+                            reported_tokens = count if type(count) is int and count >= 0 else None
 
             # Use usage count if available, otherwise fall back to chunk count.
             # Chunk count underestimates real tokens (multi-token chunks on some
@@ -235,7 +257,7 @@ class LongOutputTest(BaseTest):
             # support these params. finish_reason is NOT used here: "length" is the
             # expected normal outcome (hit max_tokens cap = success), and "stop"
             # with full token count is also fine.
-            threshold = int(self.output_tokens * self.completion_ratio)
+            threshold = self._token_threshold
             truncated = output_tokens < threshold
             if truncated:
                 logger.debug(
@@ -247,6 +269,7 @@ class LongOutputTest(BaseTest):
                 "idx": idx,
                 "finish_reason": finish_reason,
                 "output_tokens": output_tokens,
+                "reported_tokens": reported_tokens if finish_reason else None,
                 "truncated": truncated,
                 "passed": not truncated,
             }

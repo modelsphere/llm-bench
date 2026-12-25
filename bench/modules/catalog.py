@@ -1,6 +1,12 @@
 """Resolve the same capabilities for previews and publication, without running a module."""
 
-from llm_metric_schema import MetricCatalog, MetricInstance, instance_names, registry
+from llm_metric_schema import (
+    MetricCatalog,
+    MetricDefinition,
+    MetricInstance,
+    instance_names,
+    registry,
+)
 
 from bench.modules import get_module
 
@@ -28,9 +34,17 @@ def describe_modules(modules) -> tuple[MetricCatalog, list[dict]]:
                 **metrics.model_dump(),
             )
         )
-        # Repeated instances of one module share the same extension definitions.
-        extensions[cls.name] = cls.metric_definitions
-    definitions = registry(tuple(d for group in extensions.values() for d in group))
+        namespace = cls.metric_namespace or cls.name
+        for raw in cls.metric_definitions:
+            definition = MetricDefinition.model_validate(raw)
+            if not definition.id.startswith(namespace + "."):
+                raise ValueError(f"invalid extension namespace for {cls.name}")
+            # Repeated instances and related modules may share an identical definition.
+            if extensions.setdefault(definition.id, definition) != definition:
+                raise ValueError(
+                    f"conflicting extension definition for {definition.id}"
+                )
+    definitions = registry(tuple(extensions.values()))
     used = {cap.id for instance in instances for cap in instance.capabilities or []}
     catalog = MetricCatalog(
         definitions=[definitions[k] for k in sorted(used)], instances=instances

@@ -182,6 +182,24 @@ def test_schedule_is_validated():
 # End to end against mock_server
 # ---------------------------------------------------------------------------
 
+def _readings(params, result, expected_axes):
+    from types import SimpleNamespace
+
+    from bench.modules.catalog import build_catalog
+
+    instance = SimpleNamespace(id=1, order_index=0, module_name="replay",
+                               params_json=params.model_dump())
+    catalog = build_catalog([instance])
+    measured = get_module("replay").measurement_provider(params, result)
+    measured.validate_single(catalog, "replay", expected_axes, completed=True)
+    readings = measured.points[0].readings
+    assert next(r.value for r in readings if r.id == "success_rate") == 1
+    assert next(r.value for r in readings if r.id == "ttft" and r.stat == "p99") == (
+        result.metrics["ttft_p99_ms"]
+    )
+    return readings
+
+
 def test_timed_replay_end_to_end(mock_endpoint, tmp_path):
     ds = _write_timed(tmp_path, [
         _t(0.0, session="s1"), _t(0.2), _t(1.0, after=0, think=0.3, session="s1"), _t(0.6),
@@ -196,19 +214,31 @@ def test_timed_replay_end_to_end(mock_endpoint, tmp_path):
     assert m["successful_requests"] == 4 and m["fell_behind"] == 0
     assert m["e2e_p50_ms"] > 0 and m["ttft_p50_ms"] > 0
     assert m["sessions_measured"] == 1
+    readings = _readings(params, result, {})
+    assert next(r.value for r in readings if r.id == "replay.fell_behind") is False
+    assert next(r.value for r in readings if r.id == "schedule_lag") == pytest.approx(
+        m["schedule_lag_p99_s"] * 1000
+    )
 
 
-def test_closed_loop_reports_no_timed_keys(mock_endpoint, tmp_path):
+@pytest.mark.parametrize("steady", [False, True])
+def test_closed_loop_reports_no_timed_keys(mock_endpoint, tmp_path, steady):
     ds = _write_timed(tmp_path, [_t(0.0), _t(0.1)])
     cls = get_module("replay")
-    params = cls.ParamsSchema(dataset_path=str(ds), concurrency=2, request_timeout=30.0)
-    m = cls().run(mock_endpoint, params, str(tmp_path)).metrics
+    params = cls.ParamsSchema(dataset_path=str(ds), concurrency=2, request_timeout=30.0,
+                              steady_state_only=steady)
+    result = cls().run(mock_endpoint, params, str(tmp_path))
+    m = result.metrics
     timed_keys = {"e2e_p50_ms", "fell_behind", "schedule_lag_p99_s", "session_time_p50_s",
                   "cache_flushed", "measured_requests", "in_flight_mean",
                   "equivalent_tpm", "equivalent_coverage", "equivalent_busy_share",
                   "equivalent_little_error", "equivalent_tpm_logged"}
     assert not timed_keys & set(m)
     assert m["output_tpm"] is not None
+    readings = _readings(params, result, {"concurrency": 2})
+    full_run = next(r.value for r in readings if r.id == "output_token_rate"
+                    and r.dimensions["window"] == "full_run")
+    assert full_run * 60 == pytest.approx(m["output_tpm_full_run" if steady else "output_tpm"])
 
 
 def test_a_timed_replay_knows_each_recorded_length(tmp_path, monkeypatch):

@@ -24,3 +24,10 @@ def test_case_truncation_passes_on_mock(mock_endpoint, tmp_path):
     assert 0.0 <= result.score <= 1.0
     assert "truncation_rate" in result.metrics
     assert "total_requests" in result.metrics
+    (point,) = cls.measurement_provider(params, result).points
+    values = {r.id: r.value for r in point.readings}
+    assert values["case_truncation.total_requests"] == 2
+    assert values["case_truncation.target_met_rate"] == 1
+    assert values["case_truncation.short_output_rate"] == 0
+    assert values["case_truncation.error_rate"] == 0
+    assert values["case_truncation.output_tokens"] > 0
