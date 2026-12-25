@@ -28,6 +28,9 @@ def test_legacy_descriptor_inventory():
         if module in {r["module"] for r in rows}:
             # Keep duplicate keys: the two replay retry counters have different meanings.
             expected = [(key, unit) for m, key, unit in legacy if m == module]
+            if module == "replay":
+                # Added after the 4ea254d4 inventory. Keep the historical fixture intact.
+                expected.insert(expected.index(("total_time_p99_ms", "ms")), ("total_time_p90_ms", "ms"))
             assert expected == [(d.name, d.unit) for d in cls.metrics_descriptors]
 
 

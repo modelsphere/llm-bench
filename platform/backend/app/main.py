@@ -138,7 +138,14 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from app.core.ratelimit import close_redis
+        from app.db.models import _async_engine
+
         await reaper.stop()
+        try:
+            await close_redis()
+        finally:
+            await _async_engine.dispose()
 
 
 async def _sync_modules() -> None:

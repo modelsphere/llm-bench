@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_serializer, model_validator
 from llm_metric_schema import MetricCatalog
 
 # Length caps for the submitter-authored description fields, counted in
@@ -112,16 +112,32 @@ class BenchmarkModuleCreate(BaseModel):
     skip_if_prev_failed: bool = False
 
 
-class MetricPreviewRequest(BaseModel):
+class _BenchmarkInput(BaseModel):
+    measurement_only: StrictBool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unweighted_modules(cls, data):
+        # Native definitions still require explicit weights.
+        if (isinstance(data, dict) and data.get("measurement_only") is True
+                and isinstance(data.get("modules"), list)):
+            return {**data, "modules": [
+                {"weight": 0, **mod} if isinstance(mod, dict) else mod for mod in data["modules"]
+            ]}
+        return data
+
+
+class MetricPreviewRequest(_BenchmarkInput):
     modules: list[BenchmarkModuleCreate] = Field(min_length=1)
 
 
 class MetricPreview(BaseModel):
+    measurement_only: StrictBool = False
     metric_catalog: MetricCatalog
     preview_digest: str
 
 
-class BenchmarkCreate(BaseModel):
+class BenchmarkCreate(_BenchmarkInput):
     slug: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9-]+$")
     name: str
     description: str = ""
@@ -137,7 +153,8 @@ class BenchmarkCreate(BaseModel):
         return normalize_group_tags(v)
 
 
-class BenchmarkUpdate(BaseModel):
+class BenchmarkUpdate(_BenchmarkInput):
+    measurement_only: StrictBool | None = None
     name: str | None = None
     description: str | None = None
     version: str | None = None
@@ -155,6 +172,7 @@ class BenchmarkUpdate(BaseModel):
 
 
 class BenchmarkResponse(BaseModel):
+    measurement_only: StrictBool = False
     id: int
     slug: str
     name: str
@@ -235,6 +253,7 @@ class SubmissionExtraParams(BaseModel):
     # with `concurrency_override` — a submission picks one mechanism or neither.
     module_concurrency_overrides: dict[str, int] | None = None
     bfcl_concurrency_grid: list[int] | None = Field(default=None, min_length=2, max_length=16)
+    expected_measurement_only: StrictBool | None = None
     expected_benchmark_id: int | None = Field(default=None, gt=0)
     expected_dataset_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     expected_benchmark_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
@@ -376,6 +395,7 @@ class QuotaStatus(BaseModel):
 
 
 class SubmissionResponse(BaseModel):
+    measurement_only: StrictBool = False
     id: int
     user_id: int
     # Populated only by admin listings (the owner's username) — None elsewhere.
@@ -393,6 +413,7 @@ class SubmissionResponse(BaseModel):
     benchmark_digest: str | None = None
     execution_digest: str | None = None
     run_attempts: int = 0
+    measurement_digest: str | None = None
     contributor: str | None = None
     extra_params: dict | None = None
     cards_per_machine: int | None = None
@@ -424,7 +445,16 @@ class ConcurrencyOverrideInfo(BaseModel):
     effective: int        # value after this module's own range clamp — what ran
 
 
+class NativeReport(BaseModel):
+    reported_point_id: int
+
+
 class SubmissionRunResponse(BaseModel):
+    native_report: NativeReport | None = None
+    point_diagnostics: dict | None = None
+    instance: str | None = None
+    measurement: dict | None = None
+    historical_evidence: dict | None = None
     id: int
     module_name: str
     params_json: dict
@@ -447,6 +477,16 @@ class SubmissionRunResponse(BaseModel):
 
 
 class SubmissionDetailResponse(SubmissionResponse):
+    @model_serializer(mode="wrap")
+    def serialize_detail(self, handler):
+        data = handler(self)
+        if self.measurement_only:
+            for run in data.get("runs", []):
+                run.pop("native_report", None)
+        return data
+
+    attempt: int | None = None
+    measurement_manifest: dict | None = None
     runs: list[SubmissionRunResponse]
     benchmark_slug: str | None = None
     benchmark_name: str | None = None

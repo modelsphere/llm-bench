@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.core.config import settings
+from app.core.measurements import bind_measurements, load_bindings
 from app.core.metric_catalog import stored_catalog
 from app.core.module_caps import resolve_concurrency_override
 from app.core.param_secrets import redact_params
@@ -34,8 +35,41 @@ def _implementation(cls):
     return f"{cls.__module__}.{cls.__qualname__}:{hashlib.sha256(source.read_bytes()).hexdigest()}"
 
 
+def _measurement_implementation(cls):
+    provider = _implementation(cls.measurement_provider)
+    if not cls.measurement_sources:
+        return provider  # Preserve the identity of already sealed providers.
+    try:
+        sources = [hashlib.sha256(p.read_bytes()).hexdigest() for p in cls.measurement_sources]
+        return _digest([provider, *sources])
+    except OSError as exc:
+        raise SnapshotError("Measurement implementation unavailable") from exc
+
+
+def check_measurement_modules(modules):
+    if not modules:
+        raise SnapshotError("Measurement-only benchmarks require at least one module")
+    for mod in modules:
+        configs = getattr(mod, "metric_configs_json", None) or getattr(mod, "metric_configs", None)
+        if configs or float(mod.weight) != 0 or mod.skip_if_prev_failed:
+            raise SnapshotError(
+                f"Measurement-only module {mod.module_name!r} cannot have metric_configs, "
+                "nonzero weight or skip_if_prev_failed"
+            )
+
+
+def _execution_identity(cls, measurement_only):
+    # Older workers compare the bare source identity. They must refuse new work
+    # instead of running with a native evaluator they cannot disable.
+    identity = _implementation(cls)
+    return f"measurement_only:v1:{identity}" if measurement_only else identity
+
+
 def definition(benchmark):
     """Expand defaults before sealing. The short hash remains a legacy board key."""
+    only = getattr(benchmark, "measurement_only", False) is True
+    if only:
+        check_measurement_modules(benchmark.modules)
     modules = []
     for mod in sorted(benchmark.modules, key=lambda m: (m.order_index, m.id)):
         try:
@@ -47,9 +81,9 @@ def definition(benchmark):
             "id": mod.id, "module_name": mod.module_name,
             "order_index": mod.order_index, "weight": str(mod.weight),
             "skip_if_prev_failed": bool(mod.skip_if_prev_failed),
-            "implementation": _implementation(cls),
+            "implementation": _execution_identity(cls, only),
             "params_json": params.model_dump(mode="json"),
-            "metric_configs_json": deepcopy(mod.metric_configs_json) or [
+            "metric_configs_json": [] if only else deepcopy(mod.metric_configs_json) or [
                 asdict(rule) for rule in cls.default_metric_configs
             ],
         })
@@ -63,6 +97,22 @@ def definition(benchmark):
     # Absent for pre-catalog seals. Their original digest must remain verifiable.
     if catalog is not None:
         document["metric_catalog_digest"] = catalog["digest"]
+        versions = catalog.get("measurement_versions")
+        if versions is not None:
+            if not isinstance(versions, list) or len(versions) != len(modules):
+                raise SnapshotError("Inconsistent measurement versions")
+            for mod, version in zip(modules, versions, strict=True):
+                if version is None:
+                    continue
+                cls = get_module(mod["module_name"])
+                if type(version) is not int or version != 1 or cls.measurement_provider is None:
+                    raise SnapshotError("Unsupported measurement producer")
+                mod["measurement_version"] = version
+                mod["measurement_implementation"] = _measurement_implementation(cls)
+    if only:
+        if not all(m.get("measurement_version") == 1 for m in modules):
+            raise SnapshotError("Measurement-only requires a sealed producer for every module")
+        document["measurement_only"] = True
     return document
 
 
@@ -119,12 +169,15 @@ def freeze_submission(benchmark, submission, runs):
     """Run inside the transaction that holds the benchmark lock and allocated run IDs."""
     from app.queue.jobs import _apply_concurrency_override, _module_time_cap
 
+    if getattr(benchmark, "measurement_only", False) is True and not benchmark.sealed_digest:
+        raise SnapshotError("Seal the measurement-only benchmark before submission")
     document = definition(benchmark)
     digest = definition_digest(document)
     extra = submission.extra_params or {}
     if (benchmark.sealed_digest and benchmark.sealed_digest != digest
             or extra.get("expected_benchmark_digest", digest) != digest):
         raise SnapshotError("Benchmark definition changed before submission")
+    effective = []
     for mod, run in zip(document["modules"], runs, strict=True):
         name = mod["module_name"]
         if run.benchmark_module_id != mod["id"] or run.module_name != name:
@@ -146,6 +199,7 @@ def freeze_submission(benchmark, submission, runs):
             params = _apply_concurrency_override(cls, params, submission, name)
         except ValueError as exc:
             raise SnapshotError(f"Invalid execution parameters for {name}") from exc
+        effective.append(params)
         mod["dataset"] = _dataset(cls, params)
         mod["run_id"] = run.id
         mod["time_cap"] = _module_time_cap(cls, params, name)
@@ -156,6 +210,9 @@ def freeze_submission(benchmark, submission, runs):
         hashes = [m["dataset"]["sha256"] for m in document["modules"] if m["dataset"]]
         if hashes != [extra["expected_dataset_sha256"]]:
             raise SnapshotError("Cannot confirm the exact dataset requested by this workspace")
+    stored = getattr(benchmark, "metric_catalog_json", None)
+    if stored is not None:
+        bind_measurements(document, deepcopy(stored["catalog"]), effective)
     document["benchmark_digest"] = digest
     document["config_hash"] = benchmark.config_hash
     document["extra_params"] = deepcopy(extra)
@@ -172,6 +229,10 @@ def submitted_modules(submission, runs):
             or doc["config_hash"] != submission.benchmark_config_hash
             or doc["extra_params"] != (submission.extra_params or {})):
         raise SnapshotError("Inconsistent execution snapshot. Please re-submit.")
+    bindings = load_bindings(doc)
+    only = (doc.get("measurement_manifest") or {}).get("measurement_only", False)
+    if type(only) is not bool or (only and len(bindings) != len(doc["modules"])):
+        raise SnapshotError("Invalid measurement-only bindings")
     remaining = {run.id: run for run in runs}
     result = []
     for mod in doc["modules"]:
@@ -179,15 +240,23 @@ def submitted_modules(submission, runs):
         if not run or run.module_name != mod["module_name"] or run.submission_id != submission.id:
             raise SnapshotError("Missing or mismatched submission run")
         cls = get_module(mod["module_name"])
-        if mod["implementation"] != _implementation(cls):
+        if mod["implementation"] != _execution_identity(cls, only):
             raise SnapshotError("Worker module implementation changed. Please re-submit.")
+        if mod.get("measurement_version") is not None and (
+            cls.measurement_provider is None
+            or mod["measurement_implementation"] != _measurement_implementation(cls)
+        ):
+            raise SnapshotError("Worker measurement implementation changed. Please re-submit.")
         doc_params = decrypt_api_key(mod.pop("params_enc"))
         params = cls.ParamsSchema.model_validate_json(doc_params)
         mod["params_json"] = params.model_dump(mode="json")
         # Reject a validation or deployment change that would silently alter the inputs.
         if mod["params_json"] != json.loads(doc_params):
             raise SnapshotError("Frozen module parameters no longer validate identically")
+        mod["measurement_binding"] = bindings.get(run.id)
         result.append(SimpleNamespace(**mod))
+    if only:
+        check_measurement_modules(result)
     if remaining or not result:
         raise SnapshotError("Inconsistent submission run count")
     return result

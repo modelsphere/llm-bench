@@ -451,7 +451,7 @@
     "frozenPath": "Path",
     "frozenUsedBy": "In use by: {benchmarks}",
     "frozenDeleteConfirm": "Delete the frozen dataset \"{name}\"? This removes the file from the datasets volume.",
-    "frozenInUseConfirm": "The frozen dataset \"{name}\" is still referenced by: {benchmarks}. Deleting it will make those benchmarks fall back to the worker's default dataset. Delete anyway?",
+    "frozenInUseConfirm": "Frozen dataset {name} is in use by {benchmarks}. Remove the references or archive these benchmarks first.",
     "freshOk": "fresh ({hours}h)",
     "freshStale": "stale ({hours}h)",
     "freshNone": "no build",

@@ -635,9 +635,8 @@ export const replayDatasetsApi = {
       frozen: FrozenDataset[]; importing?: FrozenImport[]; collector_configured: boolean
     }>('/replay-datasets/frozen')
   },
-  removeFrozen(name: string, force = false) {
-    return api.delete(`/replay-datasets/frozen/${encodeURIComponent(name)}`,
-      { params: { force } })
+  removeFrozen(name: string) {
+    return api.delete(`/replay-datasets/frozen/${encodeURIComponent(name)}`)
   },
   // A direct link, for the same reason as buildDownloadUrl.
   frozenDownloadUrl(name: string) {

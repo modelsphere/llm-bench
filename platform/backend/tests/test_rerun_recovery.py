@@ -427,6 +427,7 @@ def test_resurrection_is_bounded_by_run_attempts(session):
     session.expire_all()
     sub = session.get(Submission, sub_id)
     assert FakeRecoverModule.run_count == 0, "the exhausted submission must not run again"
+    assert sub.run_attempts == SUBMISSION_MAX_ATTEMPTS
     assert sub.status == SubmissionStatus.FAILED
     assert "attempts" in (sub.error or "").lower(), (
         "the give-up reason must say why, not look like a generic crash"

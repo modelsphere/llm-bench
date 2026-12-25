@@ -258,6 +258,9 @@ class Benchmark(Base):
         default=BenchmarkStatus.DRAFT,
     )
     config_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    measurement_only: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     sealed_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     metric_catalog_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     is_locked: Mapped[bool] = mapped_column(
@@ -421,6 +424,7 @@ class SubmissionRun(Base):
     different parameters.
     """
     __tablename__ = "submission_runs"
+    historical_evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     submission_id: Mapped[int] = mapped_column(ForeignKey("submissions.id"), index=True)
@@ -436,6 +440,9 @@ class SubmissionRun(Base):
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     metrics_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    measurement_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    # Optional native report pointer and per-point execution diagnostics. No verdicts or readings.
+    point_context_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     metric_configs_json: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     # Submission-time BFCL rules, kept separate from metric_configs_json, which
     # also contains display rows appended by the completed attempt.

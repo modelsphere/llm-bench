@@ -181,7 +181,10 @@ def test_descriptor_defaults_unknown_empty_and_effective_params(monkeypatch):
             SimpleNamespace(name=name, display_name=name, description="")
         )
 
-    assert describe("agentic").capabilities is None
+    assert describe("agentic").capabilities
+    with monkeypatch.context() as patch:
+        patch.setattr(MODULE_REGISTRY["agentic"], "metric_provider", None)
+        assert describe("agentic").capabilities is None
     replay = describe("replay")
     assert replay.metrics_schema["metrics_descriptors"] and replay.capabilities
     assert "equivalent_token_rate" not in [c.id for c in replay.capabilities]

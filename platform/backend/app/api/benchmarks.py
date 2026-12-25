@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import Response
 from sqlalchemy import select
@@ -19,7 +20,8 @@ from app.api.auth import (
     require_admin,
     require_service_or_admin,
 )
-from app.core.execution import SnapshotError, definition, definition_digest
+from app.core.execution import SnapshotError, check_measurement_modules, definition, definition_digest
+from app.core.frozen import check_frozen_paths
 from app.core.metric_catalog import snapshot as catalog_snapshot
 from app.core.metric_catalog import stored_catalog
 from app.db.models import (
@@ -72,16 +74,24 @@ def _compute_config_hash(benchmark: Benchmark) -> str:
             for m in sorted(benchmark.modules, key=lambda x: x.order_index)
         ],
     }
+    if getattr(benchmark, "measurement_only", False) is True:
+        payload["measurement_only"] = True
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()[:8]
 
 
-def _validate_module_weights(modules: list) -> None:
+def _validate_module_weights(modules: list, *, measurement_only=False) -> None:
     """A module that has no scoring metrics must carry weight 0 — otherwise
     its slot in the benchmark's weighted average is reserved for a contribution
     that will always be 0, silently dragging the overall score down. Reject
     these payloads loudly rather than fixing them up server-side, so the UI
     can't desync from what the API persisted."""
+    if measurement_only:
+        try:
+            check_measurement_modules(modules)
+        except SnapshotError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return
     for bm in modules:
         configs = bm.metric_configs or []
         has_score = any(c.get("role") == "score" for c in configs)
@@ -108,6 +118,7 @@ async def _validate_dataset_profiles(session, modules) -> None:
     from app.db.models import ReplayDatasetProfile
     from bench.modules import get_module
 
+    await check_frozen_paths(session, (m.params_json for m in modules))
     wanted: dict[str, int] = {}
     for bm in modules:
         try:
@@ -183,9 +194,9 @@ def _validate_module_params(module_name: str, params_json: dict, order_index: in
 # ---------------------------------------------------------------------------
 
 
-def _catalog_snapshot(modules: list) -> dict:
+def _catalog_snapshot(modules: list, *, measurement_only=False) -> dict:
     try:
-        return catalog_snapshot(modules)
+        return catalog_snapshot(modules, measurement_only=measurement_only)
     except (KeyError, TypeError, ValueError) as exc:
         # Validation input can contain judge credentials.
         raise HTTPException(422, "Invalid module parameters or metric declarations") from exc
@@ -198,10 +209,13 @@ async def preview_metric_catalog(
     session: AsyncSession = Depends(get_async_session),
 ):
     """Preview the effective capabilities. No benchmark, submission or inference."""
-    _validate_module_weights(body.modules)
-    saved = _catalog_snapshot(body.modules)
+    _validate_module_weights(body.modules, measurement_only=body.measurement_only)
+    saved = _catalog_snapshot(body.modules, measurement_only=body.measurement_only)
     await _validate_dataset_profiles(session, body.modules)
-    return MetricPreview(metric_catalog=saved["catalog"], preview_digest=saved["preview_digest"])
+    return MetricPreview(
+        measurement_only=body.measurement_only, metric_catalog=saved["catalog"],
+        preview_digest=saved["preview_digest"],
+    )
 
 
 @router.post("/admin/benchmarks", response_model=BenchmarkResponse, status_code=status.HTTP_201_CREATED)
@@ -223,13 +237,16 @@ async def create_benchmark(
     if missing:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown modules: {missing}")
 
-    _validate_module_weights(body.modules)
+    _validate_module_weights(body.modules, measurement_only=body.measurement_only)
+    if body.measurement_only:
+        _catalog_snapshot(body.modules, measurement_only=True)
     for bm in body.modules:
         _validate_module_params(bm.module_name, bm.params_json, bm.order_index)
     await _validate_dataset_profiles(session, body.modules)
 
     benchmark = Benchmark(
         slug=body.slug,
+        measurement_only=body.measurement_only,
         name=body.name,
         description=body.description,
         version=body.version,
@@ -349,6 +366,9 @@ async def update_benchmark(
 
     # Lock check: structural changes (modules, version) are blocked when locked
     config_changed = body.modules is not None or (body.version is not None and body.version != benchmark.version)
+    only = getattr(benchmark, "measurement_only", False) is True
+    if body.measurement_only is not None and body.measurement_only != only:
+        raise HTTPException(409, "Create a new benchmark to change measurement mode")
     if benchmark.sealed_digest and config_changed:
         raise HTTPException(409, "Sealed benchmark. Create a new definition to change it.")
     if benchmark.is_locked and config_changed:
@@ -358,6 +378,10 @@ async def update_benchmark(
         )
 
     if body.status:
+        if (benchmark.status == BenchmarkStatus.ARCHIVED
+                and BenchmarkStatus(body.status) != BenchmarkStatus.ARCHIVED
+                and body.modules is None):
+            await check_frozen_paths(session, (m.params_json for m in benchmark.modules))
         benchmark.status = BenchmarkStatus(body.status)
     if body.name is not None:
         benchmark.name = body.name
@@ -371,7 +395,9 @@ async def update_benchmark(
         benchmark.group_tags = body.group_tags
 
     if body.modules is not None:
-        _validate_module_weights(body.modules)
+        _validate_module_weights(body.modules, measurement_only=only)
+        if only:
+            _catalog_snapshot(body.modules, measurement_only=True)
         for bm in body.modules:
             _validate_module_params(bm.module_name, bm.params_json, bm.order_index)
         await _validate_dataset_profiles(session, body.modules)
@@ -481,8 +507,9 @@ async def seal_benchmark(
     ensure_can_manage(admin, benchmark)
     if not expected_config_hash or benchmark.config_hash != expected_config_hash:
         raise HTTPException(409, "Benchmark changed before sealing")
+    only = getattr(benchmark, "measurement_only", False) is True
     saved = (getattr(benchmark, "metric_catalog_json", None) if benchmark.sealed_digest
-             else _catalog_snapshot(benchmark.modules))
+             else _catalog_snapshot(benchmark.modules, measurement_only=only))
     if expected_preview_digest is not None and (
         not saved or saved.get("preview_digest") != expected_preview_digest
     ):
@@ -550,6 +577,7 @@ async def export_benchmark(
     ensure_can_manage(admin, benchmark)
 
     data = {
+        **({"measurement_only": True} if getattr(benchmark, "measurement_only", False) is True else {}),
         "name": benchmark.name,
         "slug": benchmark.slug,
         "description": benchmark.description,
@@ -590,9 +618,30 @@ async def import_benchmark(
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid YAML: {exc}")
 
+    if not isinstance(data, dict) or type(data.get("measurement_only", False)) is not bool:
+        raise HTTPException(422, "Expected a benchmark with a boolean measurement_only flag")
     for field in ("name", "slug", "modules"):
         if field not in data:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Missing required field: '{field}'")
+
+    if data.get("measurement_only"):
+        if not isinstance(data["modules"], list) or any(
+            not isinstance(mod, dict) or "params_json" in mod or "metric_configs_json" in mod
+            for mod in data["modules"]
+        ):
+            raise HTTPException(422, "Benchmark YAML uses params and metric_configs")
+        # Managed YAML goes through exactly the same validation as JSON creation.
+        try:
+            modules = [
+                {**mod, "params_json": mod.get("params", {}), "order_index": mod.get("order_index", i)}
+                for i, mod in enumerate(data["modules"])
+            ]
+            body = BenchmarkCreate.model_validate({
+                **data, "version": str(data.get("version", "1")), "modules": modules,
+            })
+        except (ValidationError, TypeError, AttributeError) as exc:
+            raise HTTPException(422, "Invalid measurement-only benchmark YAML") from exc
+        return await create_benchmark(body, admin, session)
 
     existing = await session.execute(select(Benchmark).where(Benchmark.slug == data["slug"]))
     if existing.scalar_one_or_none():
@@ -609,6 +658,8 @@ async def import_benchmark(
         _validate_module_params(
             mod["module_name"], mod.get("params", {}), mod.get("order_index", i)
         )
+
+    await check_frozen_paths(session, (m.get("params") for m in data["modules"]))
 
     # Optional: YAML written before grouping existed imports untagged.
     try:
@@ -713,9 +764,11 @@ def _build_benchmark_response(benchmark: Benchmark, *, redact_secrets: bool) -> 
     from app.core.module_caps import supports_concurrency_override
     from app.core.param_secrets import redact_params
 
+    only = getattr(benchmark, "measurement_only", False) is True
     saved = stored_catalog(benchmark) if getattr(benchmark, "sealed_digest", None) else None
     return {
         "id": benchmark.id,
+        "measurement_only": only,
         "slug": benchmark.slug,
         "name": benchmark.name,
         "description": benchmark.description,
@@ -739,7 +792,7 @@ def _build_benchmark_response(benchmark: Benchmark, *, redact_secrets: bool) -> 
                 # every metric the module emits without requiring the YAML or
                 # admin to enumerate them. Score/redline rules from the DB
                 # are preserved verbatim — only display rows are auto-added.
-                "metric_configs": merge_display_defaults(
+                "metric_configs": [] if only else merge_display_defaults(
                     bm.module_name, bm.metric_configs_json or []
                 ),
                 "weight": float(bm.weight),

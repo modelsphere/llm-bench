@@ -451,7 +451,7 @@
     "frozenPath": "路径",
     "frozenUsedBy": "正在被使用：{benchmarks}",
     "frozenDeleteConfirm": "删除冻结数据集“{name}”？这会从数据集卷中移除该文件。",
-    "frozenInUseConfirm": "冻结数据集“{name}”仍被以下基准引用：{benchmarks}。删除后这些基准将回退到 worker 的默认数据集。仍要删除吗？",
+    "frozenInUseConfirm": "冻结数据集“{name}”仍被 {benchmarks} 引用。请先解除引用或归档这些基准。",
     "freshOk": "新鲜（{hours} 小时）",
     "freshStale": "已过期（{hours} 小时）",
     "freshNone": "无构建",
