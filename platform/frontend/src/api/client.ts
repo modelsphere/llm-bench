@@ -237,6 +237,7 @@ export interface SubmissionRun {
   instance: string | null
   benchmark_module_id: number | null
   native_report?: { reported_point_id: number } | null
+  point_diagnostics?: Record<number, Record<string, unknown>> | null
   measurement: Measurement | null
   historical_evidence: HistoricalEvidence | null
   id: number
@@ -878,6 +879,9 @@ export const submissionsApi = {
   },
   cancel(id: number) {
     return api.post<Submission>(`/submissions/${id}/cancel`)
+  },
+  downloadBfclArchive(id: number, runId: number) {
+    return api.get<Blob>(`/submissions/${id}/runs/${runId}/artifacts`, { responseType: 'blob' })
   },
   downloadLogs(id: number) {
     return api.get(`/submissions/${id}/logs/download`, { responseType: 'blob' })

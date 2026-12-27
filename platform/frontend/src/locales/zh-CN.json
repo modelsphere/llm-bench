@@ -53,6 +53,26 @@
     "retryQueued": "第 {count} 次执行中断，正在等待按原配置重试，进度已重置。",
     "currentAttempt": "当前只展示第 {count} 次执行的结果，日志可能包含早先的执行记录。",
     "points": "测量点",
+    "runId": "执行 ID #{id}",
+    "archive": "下载 BFCL 归档",
+    "archiveMissing": "此归档已不可用。请查看已记录的测量点和日志。",
+    "archiveFailed": "归档下载失败。请检查访问权限后重试。",
+    "truncated": "达到时间上限，样本已截断",
+    "durationOnly": "仅按时间限制，不限请求数",
+    "conditions": {
+      "measured_requests": "实测 {value} 个请求",
+      "random_seed": "随机种子 {value}",
+      "duration_cap_seconds": "时间上限 {value} 秒",
+      "requests_per_concurrency": "每个并发槽请求上限 {value}",
+      "warmup_fraction": "预热占比 {value}",
+      "cooldown_fraction": "冷却占比 {value}"
+    },
+    "bfclSelection": "原生报告优先选择通过原生规则的档位，再比较 total_tpm，数值相同时选择较低并发。若无合格档位，报告档位仅供诊断。",
+    "bfclLevel": {
+      "missing": "原生计分缺少必需指标",
+      "eligible": "通过原生规则",
+      "ineligible": "未通过原生规则"
+    },
     "confirmed": "最终确认点为 #{id}（{axes}）",
     "unconfirmed": "没有最终确认点，探测数据不足以确认结果。",
     "final": "最终确认",

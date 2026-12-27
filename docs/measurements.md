@@ -74,6 +74,24 @@ outcome uncertain. Check **My Submissions** before submitting again.
 | BFCL | Compare `case_concurrency` with the requested grid. A timed-out point, a canceled point and a level with no recorded point are distinct. A missing observation is not a zero. Use `ttft` for first generated token and `bfcl.answer_ttft` for first answer token. |
 | Historical evidence | Mapped values show original keys. Unknown confirmation, unrecorded concurrency and unmapped fields stay explicit. The original metrics and verdict remain available. |
 
+To compare repeated GuideLLM Auto confirmations, expand each point. Check
+the recorded random seed, request and duration limits, warmup and cooldown
+fractions, and measured request count when available. A truncated sample
+can have noisier percentiles. A final confirmation identifies which point
+to inspect. It does not guarantee a full sample.
+
+For a native BFCL grid, **Completed** describes execution. A completed level
+can lack required scoring inputs or fail the native rules. The report prefers
+qualifying levels, then higher `total_tpm`, then lower concurrency. If none
+qualify, any reported point is diagnostic only. The page shows recorded
+native values directly without converting per-second readings. Measurement-only
+submissions leave eligibility and selection to the external evaluator.
+
+When a worker saves a shared BFCL archive, the owner or an administrator can
+choose **Download BFCL archive** on that run. Match its submission and run IDs
+to the result. Keep archives private because they can include model responses.
+If the file has been removed, the recorded points remain available.
+
 While queued or running, the detail page refreshes automatically. Owners and
 admins can cancel and download the log so far after its first flush. If a run
 is canceled before it starts, there may be no log. Worker redelivery can

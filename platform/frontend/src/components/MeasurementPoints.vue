@@ -28,18 +28,27 @@
           · {{ t('evidence.unrecorded', { levels: summary.unrecorded.join(', ') }) }}
         </span>
       </p>
+      <p v-if="entries.some(row => row.native)" class="text-gray-700 text-xs">{{ t('evidence.bfclSelection') }}</p>
       <p class="text-gray-500 text-xs">{{ t('evidence.expand') }}</p>
-      <details v-for="point in summary.points" :key="point.id" class="rounded border border-gray-200">
+      <details v-for="{ point, guide, native } in entries" :key="point.id" class="rounded border border-gray-200">
         <summary class="px-3 py-2 cursor-pointer hover:bg-gray-50">
           <span class="font-medium text-gray-800">#{{ point.id }} · {{ t('evidence.phase.' + point.phase) }}</span>
-          <span class="ml-2 font-mono text-xs break-all">{{ coordinates(point.axes) }}</span>
-          <span class="ml-2 text-xs font-medium" :class="point.status === 'completed' ? 'text-slate-600' : 'text-red-700'">
-            {{ t('evidence.status.' + point.status) }}
+          <span v-if="coordinates(point.axes)" class="font-mono text-xs break-all"> · {{ coordinates(point.axes) }}</span>
+          <span class="text-xs font-medium" :class="point.status === 'completed' ? 'text-slate-600' : 'text-red-700'">
+            · {{ t('evidence.status.' + point.status) }}
             <template v-if="point.reason && point.reason !== point.status"> · {{ reason(point.reason) }}</template>
           </span>
-          <span v-if="point.id === summary.final?.id" class="ml-2 text-xs font-medium text-slate-700">{{ t('evidence.final') }}</span>
-          <span v-if="point.id === summary.reported?.id" class="ml-2 text-xs font-medium text-indigo-700">{{ t('evidence.reported') }}</span>
-          <span v-if="missing(point)" class="ml-2 text-xs text-amber-800">{{ t('evidence.missing', { count: missing(point) }) }}</span>
+          <span v-if="point.id === summary.final?.id" class="text-xs font-medium text-slate-700"> · {{ t('evidence.final') }}</span>
+          <span v-if="point.id === summary.reported?.id" class="text-xs font-medium text-indigo-700"> · {{ t('evidence.reported') }}</span>
+          <span v-if="guide?.truncated" class="text-xs font-medium text-amber-800">
+            · {{ t('evidence.truncated') }}
+          </span>
+          <span v-if="native" class="text-xs"
+                :class="native.state === 'eligible' ? 'text-slate-700' : 'text-amber-800'">
+            · {{ t('evidence.bfclLevel.' + native.state) }}
+            <code v-if="native.totalTpm != null"> · total_tpm = {{ native.totalTpm }}</code>
+          </span>
+          <span v-if="missing(point)" class="text-xs text-amber-800"> · {{ t('evidence.missing', { count: missing(point) }) }}</span>
           <span v-if="point.readings.length" class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
             <span v-for="(r, i) in highlights(point.readings)" :key="i" class="break-all">
               {{ refLabel(r) }}
@@ -47,6 +56,12 @@
             </span>
           </span>
         </summary>
+        <p v-if="guide && (guide.values.length || guide.durationOnly)" class="flex flex-wrap gap-x-4 gap-y-1 px-3 pb-2 text-xs text-gray-700">
+          <span v-if="guide.durationOnly">{{ t('evidence.durationOnly') }}</span>
+          <span v-for="item in guide.values" :key="item.key">
+            {{ t('evidence.conditions.' + item.key, { value: item.value }) }}
+          </span>
+        </p>
         <ReadingTable v-if="point.readings.length" :rows="point.readings" :definitions="definitions" :ref-label="refLabel" :value="value" />
         <p v-else class="px-3 pb-2 text-gray-500 text-xs">{{ t('evidence.noReadings') }}</p>
       </details>
@@ -79,12 +94,24 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SubmissionDetail, SubmissionRun } from '@/api/client'
-import { coordinates, highlights, measurementSummary, readingValue, searchTargets, type Reading, type MeasurementPoint } from '@/utils/measurements'
+import {
+  coordinates, guideDiagnostics, highlights, measurementSummary, nativeBfclLevel, readingValue,
+  searchTargets, type Reading, type MeasurementPoint,
+} from '@/utils/measurements'
 import ReadingTable from './ReadingTable.vue'
 
-const props = defineProps<{ run: SubmissionRun; manifest: SubmissionDetail['measurement_manifest'] }>()
+const props = defineProps<{
+  run: SubmissionRun
+  manifest: SubmissionDetail['measurement_manifest']
+  measurementOnly: boolean
+}>()
 const { t, te } = useI18n()
 const summary = computed(() => measurementSummary(props.run, props.manifest?.bindings))
+const entries = computed(() => summary.value.points.map(point => ({
+  point,
+  guide: summary.value.auto ? guideDiagnostics(props.run, point) : undefined,
+  native: summary.value.grid ? nativeBfclLevel(props.run, point, props.measurementOnly) : undefined,
+})))
 const targets = computed(() => searchTargets(props.run, summary.value.final))
 const definitions = computed(() => new Map(props.manifest?.catalog?.definitions.map(d => [d.id, d])))
 function reason(code: string) {

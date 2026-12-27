@@ -137,10 +137,15 @@ Use the catalog and the plan validators in the metric schema package.
   A null ID leaves the search unconfirmed. An intermediate confirmation or a
   native report can refer to a different point. A confirmed point still needs
   evaluation against the applicable SLO. Changing the search SLO changes the
-  measurement process and requires another execution.
+  measurement process and requires another execution. When present,
+  `runs[].point_diagnostics` is keyed by the point ID as a string. Check the
+  recorded seed, request count and truncation flag for that observation.
 - For BFCL, compare `case_concurrency` with the binding's grid. The recorded
   prefix can include failures or timeouts. A missing tail has no observation.
   `ttft` can include reasoning, while `bfcl.answer_ttft` tracks answer start.
+  Owners and administrators can fetch a saved archive with
+  `GET /submissions/{id}/runs/{run_id}/artifacts` using their bearer token.
+  A missing archive returns 404. Use the run ID from the submission response.
 - `guidellm.tpot` follows GuideLLM's own convention. Distinct metric IDs can
   represent different populations or time windows. Convert units only for
   compatible definitions. Avoid deriving token rates by guessing from a

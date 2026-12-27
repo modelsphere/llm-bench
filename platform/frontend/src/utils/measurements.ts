@@ -80,6 +80,42 @@ export function measurementSummary(run: SubmissionRun, bindings: MeasurementBind
   }
 }
 
+// GuideLLM can repeat an axis with a different request cap or seed. Keep
+// diagnostics scoped to the observation, including failed confirmations.
+export function guideDiagnostics(run: SubmissionRun, point: MeasurementPoint) {
+  if (run.module_name !== 'perf_guidellm_sweep') return
+  const details = run.point_diagnostics?.[point.id]
+  if (!details) return
+  const fields = [
+    'measured_requests', 'random_seed', 'duration_cap_seconds', 'requests_per_concurrency',
+    'warmup_fraction', 'cooldown_fraction',
+  ]
+  return {
+    truncated: details.truncated === true,
+    durationOnly: details.requests_per_concurrency === null,
+    values: fields.flatMap(key => {
+      const value = details[key]
+      return typeof value === 'number' && Number.isFinite(value) ? [{ key, value }] : []
+    }),
+  }
+}
+
+// Native BFCL records execution and scoring separately. An observed level
+// can lack required scoring inputs, or have inputs but miss a native rule.
+// Never reconstruct a verdict from readings or select a point here.
+export function nativeBfclLevel(run: SubmissionRun, point: MeasurementPoint, only: boolean) {
+  if (only || run.module_name !== 'bfcl_v4' || point.status !== 'completed') return
+  const concurrency = point.axes.case_concurrency
+  if (typeof concurrency !== 'number') return
+  const level = run.metrics_json?.['c' + concurrency]
+  if (level?.valid === 0) return { state: 'missing' }
+  if (level?.valid !== 1 || (level.eligible !== 0 && level.eligible !== 1)) return
+  return {
+    state: level.eligible ? 'eligible' : 'ineligible',
+    totalTpm: Number.isFinite(level.total_tpm) ? level.total_tpm : null,
+  }
+}
+
 // A short comparison row is only a view of recorded readings. Never backfill
 // undeclared metrics, add up rates or select a winning point on the client.
 export function highlights(readings: Reading[]) {

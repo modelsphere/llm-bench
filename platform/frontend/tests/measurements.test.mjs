@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  coordinates, highlights, measurementSummary, progressFraction, readingValue, searchTargets, verifiedWeights,
+  coordinates, guideDiagnostics, highlights, measurementSummary, nativeBfclLevel, progressFraction,
+  readingValue, searchTargets, verifiedWeights,
 } from '../src/utils/measurements.ts'
 
 const probe = { id: 1, axes: { concurrency: 8 }, phase: 'probe', status: 'completed', readings: [] }
@@ -135,4 +136,38 @@ test('a requeued attempt cannot retain progress from an interrupted stream', () 
   assert.equal(progressFraction(submission('running', 'running', 'pending'), progress), 0)
   assert.equal(progressFraction(submission('running', 'failed', 'skipped'), {}), 1)
   assert.equal(progressFraction({ status: 'running', runs: [] }, progress), 0)
+})
+
+test('GuideLLM sample details stay with their point across failed confirmation and retry', () => {
+  const run = {
+    module_name: 'perf_guidellm_sweep',
+    point_diagnostics: {
+      2: { random_seed: 44, requests_per_concurrency: null, duration_cap_seconds: 5 },
+      3: { random_seed: 45, measured_requests: 0, truncated: true, extra: 'do not display' },
+    },
+  }
+  assert.equal(guideDiagnostics(run, probe), undefined)
+  assert.deepEqual(guideDiagnostics(run, failed), { truncated: false, durationOnly: true, values: [
+    { key: 'random_seed', value: 44 }, { key: 'duration_cap_seconds', value: 5 },
+  ] })
+  assert.deepEqual(guideDiagnostics(run, confirmed), { truncated: true, durationOnly: false, values: [
+    { key: 'measured_requests', value: 0 }, { key: 'random_seed', value: 45 },
+  ] })
+})
+
+test('BFCL execution may complete even if the native score lacks inputs or misses a rule', () => {
+  const run = { module_name: 'bfcl_v4', metrics_json: {
+    c1: { valid: 1, eligible: 1, total_tpm: 0 },
+    c3: { valid: 0, eligible: 0 },
+    c8: { valid: 1, eligible: 0, total_tpm: 4500 },
+    c16: { valid: 1 },
+  } }
+  const point = n => ({ id: 1, status: 'completed', axes: { case_concurrency: n } })
+  assert.deepEqual(nativeBfclLevel(run, point(1), false), { state: 'eligible', totalTpm: 0 })
+  assert.deepEqual(nativeBfclLevel(run, point(3), false), { state: 'missing' })
+  assert.deepEqual(nativeBfclLevel(run, point(8), false), { state: 'ineligible', totalTpm: 4500 })
+  assert.equal(nativeBfclLevel(run, point(16), false), undefined)
+  assert.equal(nativeBfclLevel(run, point(8), true), undefined)
+  assert.equal(nativeBfclLevel(run, { ...point(3), status: 'timed_out' }, false), undefined)
+  assert.equal(nativeBfclLevel({ ...run, module_name: 'other' }, point(8), false), undefined)
 })

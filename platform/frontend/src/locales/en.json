@@ -53,6 +53,26 @@
     "retryQueued": "Attempt {count} was interrupted. Waiting to retry with the same inputs. Progress has been reset.",
     "currentAttempt": "Showing only attempt {count}. The log can include earlier attempts.",
     "points": "Measurement points",
+    "runId": "Run #{id}",
+    "archive": "Download BFCL archive",
+    "archiveMissing": "This archive is no longer available. Check the recorded points and logs.",
+    "archiveFailed": "Archive download failed. Check your access and try again.",
+    "truncated": "Sample truncated at the time limit",
+    "durationOnly": "Duration only, no request cap",
+    "conditions": {
+      "measured_requests": "{value} measured requests",
+      "random_seed": "Seed {value}",
+      "duration_cap_seconds": "Time limit {value} s",
+      "requests_per_concurrency": "Request cap per slot {value}",
+      "warmup_fraction": "Warmup fraction {value}",
+      "cooldown_fraction": "Cooldown fraction {value}"
+    },
+    "bfclSelection": "The native report prefers levels that meet its rules, then higher total_tpm, then lower concurrency. If none qualify, the reported level is diagnostic only.",
+    "bfclLevel": {
+      "missing": "Missing required metrics for native scoring",
+      "eligible": "Met native rules",
+      "ineligible": "Did not meet native rules"
+    },
     "confirmed": "Final confirmation at point #{id} ({axes})",
     "unconfirmed": "No final confirmation. Probe readings alone cannot confirm a result.",
     "final": "Final confirmation",

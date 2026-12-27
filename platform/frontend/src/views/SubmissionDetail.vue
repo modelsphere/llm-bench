@@ -192,11 +192,21 @@
           <div class="flex flex-wrap gap-3 items-center justify-between px-4 py-3 border-b border-gray-100">
             <div class="flex flex-wrap items-center gap-3 break-all">
               <h3 class="text-sm font-semibold text-gray-900" :class="{ 'opacity-60': run.weight === 0 }">{{ run.label ?? run.module_name }}</h3>
+              <span class="text-xs text-gray-500">{{ t('evidence.runId', { id: run.id }) }}</span>
               <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium" :class="statusClass(run.status)">
                 {{ run.status === 'pending' && !active ? t('moduleView.notStarted') : $t(`common.status.${run.status}`) }}
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-4">
+              <template v-if="(isOwner || isAdmin) && run.module_name === 'bfcl_v4' && run.artifact_path?.endsWith('.tar.gz')">
+                <button class="text-sm text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
+                        :disabled="archiveBusy !== null" @click="downloadArchive(run.id)">
+                  {{ archiveBusy === run.id ? t('subDetail.preparing') : t('evidence.archive') }}
+                </button>
+                <span v-if="archiveError?.id === run.id" role="alert" class="text-xs text-red-700">
+                  {{ t(archiveError.key) }}
+                </span>
+              </template>
               <div v-if="active && run.status === 'running'" class="flex-1 w-48">
                 <div class="w-full bg-gray-100 rounded-full h-1.5">
                   <div v-if="moduleProgress[run.id]"
@@ -247,7 +257,7 @@
           </details>
           <MeasurementPoints
             v-if="run.measurement || run.historical_evidence || (submission.measurement_only && ['failed','done'].includes(run.status))"
-            :run="run" :manifest="submission.measurement_manifest"
+            :run="run" :manifest="submission.measurement_manifest" :measurement-only="submission.measurement_only"
           />
 
           <!-- Score breakdown (when metric_configs available) -->
@@ -410,6 +420,8 @@ const store = useSubmissionsStore()
 const auth = useAuthStore()
 const canceling = ref(false)
 const cancelError = ref('')
+const archiveBusy = ref<number | null>(null)
+const archiveError = ref<{ id: number; key: string } | null>(null)
 const downloadingLogs = ref(false)
 const logsError = ref('')
 // Keyed by SubmissionRun.id, NOT module_name: a benchmark may contain the same
@@ -562,6 +574,8 @@ watch(() => {
   if (key) connectSSE()
 }, { immediate: true })
 
+watch(() => submission.value?.run_attempts, () => { archiveError.value = null })
+
 watch(() => submission.value?.id, async () => {
   const s = submission.value
   if (!s?.benchmark_slug || !s.benchmark_config_hash || s.measurement_only) return
@@ -592,20 +606,42 @@ async function handleCancel() {
   }
 }
 
+function saveDownload(data: Blob, filename: string) {
+  const url = URL.createObjectURL(data)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+async function downloadArchive(runId: number) {
+  const requestedId = id.value
+  const attempt = submission.value?.run_attempts
+  const current = () => submission.value?.id === requestedId && submission.value?.run_attempts === attempt
+  archiveBusy.value = runId
+  archiveError.value = null
+  try {
+    const { data } = await submissionsApi.downloadBfclArchive(requestedId, runId)
+    if (current()) saveDownload(data, `bfcl-${requestedId}-${runId}.tar.gz`)
+  } catch (e: any) {
+    if (current()) archiveError.value = {
+      id: runId, key: e.response?.status === 404 ? 'evidence.archiveMissing' : 'evidence.archiveFailed',
+    }
+  } finally {
+    archiveBusy.value = null
+  }
+}
+
 async function handleDownloadLogs() {
   const requestedId = id.value
   downloadingLogs.value = true
   logsError.value = ''
   try {
     const res = await submissionsApi.downloadLogs(requestedId)
-    const url = URL.createObjectURL(res.data as Blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `submission-${requestedId}.log`
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    saveDownload(res.data, `submission-${requestedId}.log`)
   } catch (e: any) {
     // With responseType:'blob', an error body arrives as a Blob — read it for the detail.
     let detail = e?.response?.data?.detail
