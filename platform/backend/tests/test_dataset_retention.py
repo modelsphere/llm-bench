@@ -4,7 +4,7 @@ import json
 import os
 from itertools import count
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -15,6 +15,7 @@ from app.datasets import builder, service
 from app.db.models import (
     Base,
     DatasetBuildStatus,
+    ModuleRunStatus,
     ReplayDatasetBuild,
     ReplayDatasetProfile,
     Submission,
@@ -81,7 +82,7 @@ def test_queued_and_retried_replay_keeps_its_snapshot(rolling, monkeypatch):
     monkeypatch.setattr(submissions, "_reject_if_cordoned", AsyncMock())
     monkeypatch.setattr(submissions, "_enforce_submission_quota", AsyncMock())
     monkeypatch.setattr(jobs, "enqueue_submission", lambda _: None)
-    monkeypatch.setattr(jobs, "clear_queue_marker", lambda _: None)
+    monkeypatch.setattr(jobs, "_get_redis", Mock())
     with TestClient(app) as client:
         client.headers.update(_auth_header(_mk_user()))
         params = {"dataset_source": "auto", "dataset_profile": name}
@@ -112,6 +113,8 @@ def test_queued_and_retried_replay_keeps_its_snapshot(rolling, monkeypatch):
         publish()  # Running, but still waiting for this module.
         (mod,) = modules
         run = session.get(SubmissionRun, mod.run_id)
+        run.status = ModuleRunStatus.RUNNING
+        session.commit()
         cls = get_module(mod.module_name)
         params = jobs._resolve_dataset_feed(
             session,
@@ -125,13 +128,28 @@ def test_queued_and_retried_replay_keeps_its_snapshot(rolling, monkeypatch):
         assert Path(params.dataset_path).samefile(original)
         jobs._release_dataset_pin(sid, run)
         attempts.append(submission.run_attempts)
-        if len(attempts) == 2:
-            submission.status = SubmissionStatus.DONE
-            session.commit()
+        if submission.run_attempts == 1:
+            # A duplicate delivery cannot take over a live owner.
+            jobs.run_submission(sid)
+            assert attempts == [1]
+            raise RuntimeError("interrupted after opening replay")
+        run.status = ModuleRunStatus.DONE
+        submission.status = SubmissionStatus.DONE
+        session.commit()
 
     monkeypatch.setattr(jobs, "_run_modules", execute)
-    jobs._run_submission_body(sid)
-    jobs._run_submission_body(sid, retry_attempt=1)
+    with pytest.raises(RuntimeError, match="interrupted after opening replay"):
+        jobs.run_submission(sid)
+    with get_sync_session() as session:
+        sub = session.get(Submission, sid)
+        assert sub.status == SubmissionStatus.QUEUED and sub.run_attempts == 1
+        assert session.query(SubmissionRun).filter_by(submission_id=sid).one().status == (
+            ModuleRunStatus.PENDING
+        )
+        assert sub.prior_attempts_json[0]["attempt"] == 1
+    publish()  # Retry waits in the queue while the first build is long expired.
+    assert original.exists()
+    jobs.run_submission(sid)
     assert attempts == [1, 2]
     publish()
     assert not original.exists()
