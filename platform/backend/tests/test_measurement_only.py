@@ -219,6 +219,8 @@ def test_heartbeat_loss_is_an_execution_error(monkeypatch, only):
 
     sub = SimpleNamespace(
         id=1,
+        run_attempts=1,
+        status="running",
         started_at=datetime.utcnow() - timedelta(hours=1),
         execution_snapshot_json={"measurement_manifest": {"measurement_only": True}}
         if only
@@ -227,6 +229,7 @@ def test_heartbeat_loss_is_an_execution_error(monkeypatch, only):
     run = SimpleNamespace(id=2, module_name="agentic")
     factory = MagicMock()
     session = factory.return_value.__aenter__.return_value
+    session.refresh = AsyncMock()
     session.execute.side_effect = [
         SimpleNamespace(scalars=lambda: [sub]),
         SimpleNamespace(scalars=lambda: [run]),

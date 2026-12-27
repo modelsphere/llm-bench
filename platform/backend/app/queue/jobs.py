@@ -118,7 +118,9 @@ class SubmissionCancelled(BenchmarkCancelled):
     """Raised by the progress callback when the submission is canceled mid-run."""
 
 
-def _start_cancel_watcher(submission_id: int) -> tuple[threading.Event, threading.Event, threading.Thread]:
+def _start_cancel_watcher(
+    submission_id: int, attempt: int | None = None,
+) -> tuple[threading.Event, threading.Event, threading.Thread]:
     """Spawn a daemon thread that polls submission status from its OWN session.
 
     SQLAlchemy `Session` is not thread-safe, so the watcher must never touch the
@@ -139,8 +141,13 @@ def _start_cancel_watcher(submission_id: int) -> tuple[threading.Event, threadin
             local_session = None
             try:
                 local_session = get_sync_session()
-                row = local_session.query(Submission.status).filter_by(id=submission_id).first()
-                if row is not None and row[0] == SubmissionStatus.CANCELED:
+                row = local_session.query(Submission.status, Submission.run_attempts).filter_by(
+                    id=submission_id
+                ).first()
+                # After Redis loses a heartbeat a replacement may take over.
+                # Stop generating traffic as soon as this attempt is obsolete.
+                if (row is None or row[0] != SubmissionStatus.RUNNING
+                        or (attempt is not None and row[1] != attempt)):
                     cancel_event.set()
                     return
                 consecutive_errors = 0
@@ -402,7 +409,10 @@ def _claim_and_execute(session, submission_id, retry_attempt, claim):
         submission = session.query(Submission).filter_by(id=submission_id).first()
     except Exception:
         logger.exception("Failed to load submission %d", submission_id)
-        return
+        # Returning would acknowledge the only message while the durable
+        # QUEUED marker kept the reaper from ever dispatching it again.
+        clear_queue_marker(submission_id)
+        raise
 
     if submission is None:
         logger.error("Submission %d not found", submission_id)
@@ -1265,7 +1275,9 @@ def _run_modules(session, submission, modules, endpoint) -> None:
 
     results: list[ModuleResult] = []
     output_dir = tempfile.mkdtemp(prefix=f"{OUTPUT_DIR_PREFIX}{submission.id}_")
-    cancel_event, stop_event, watcher = _start_cancel_watcher(submission.id)
+    cancel_event, stop_event, watcher = _start_cancel_watcher(
+        submission.id, getattr(submission, "_claimed_attempt", None),
+    )
 
     try:
         _run_module_loop(

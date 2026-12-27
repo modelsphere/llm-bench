@@ -83,7 +83,16 @@ async def _reap_once(redis_client) -> int:
             if exists:
                 continue  # worker is alive and heart-beating
 
-            # No heartbeat & past grace → worker died.
+            # The Redis round trip is outside our lock. A worker (or a second
+            # reaper) may already have finished, canceled or restarted this job.
+            # Lock only this attempt, and keep the lock through its run updates.
+            attempt = sub.run_attempts
+            await session.refresh(sub, with_for_update=True)
+            if (sub.status != SubmissionStatus.RUNNING or sub.run_attempts != attempt
+                    or _to_naive_utc(sub.started_at or sub.created_at) != started):
+                await session.commit()
+                continue
+
             logger.warning(
                 "Detected crashed worker for submission %d (started_at=%s) — marking FAILED",
                 sub.id, started,
@@ -192,18 +201,27 @@ async def _recover_orphaned_queued(redis_client) -> int:
         # sends. (Re-setting the marker is required either way — it is what
         # stops the next cycle re-dispatching this same job.)
         try:
-            claimed = await redis_client.set(key, b"1", nx=True)
+            # A replica can die before send. Only make the marker permanent
+            # after the broker accepted the message.
+            claimed = await redis_client.set(key, b"1", nx=True, ex=GRACE_SECONDS)
         except Exception:
             logger.warning("reaper: redis SET NX failed during queue recovery; skipping cycle")
             return recovered
         if not claimed:
             continue  # another replica's reaper is re-enqueuing this one
 
-        logger.warning(
-            "Submission %d stuck QUEUED with no Dramatiq message (Redis lost it) — re-enqueuing",
-            sub_id,
-        )
         try:
+            # A healthy worker clears this same marker AFTER committing RUNNING.
+            # If it claimed between our initial scan and EXISTS, do not resend.
+            async with _async_session_factory() as session:
+                status = await session.scalar(select(Submission.status).where(Submission.id == sub_id))
+            if status != SubmissionStatus.QUEUED:
+                await redis_client.delete(key)
+                continue
+            logger.warning(
+                "Submission %d stuck QUEUED with no Dramatiq message (Redis lost it) — re-enqueuing",
+                sub_id,
+            )
             run_submission.send(sub_id)
             recovered += 1
         except Exception:
@@ -214,6 +232,12 @@ async def _recover_orphaned_queued(redis_client) -> int:
                 await redis_client.delete(key)
             except Exception:
                 logger.warning("reaper: failed to release claim for submission %d", sub_id)
+        else:
+            try:
+                # PERSIST is a no-op if the worker already removed the marker.
+                await redis_client.persist(key)
+            except Exception:
+                logger.warning("reaper: failed to persist queue marker for submission %d", sub_id)
 
     return recovered
 

@@ -1,18 +1,8 @@
-"""Integration tests for the two Redis-contract invariants a rolling deploy leans on.
+"""Integration tests for concurrent worker deliveries and queue recovery.
 
-Both bugs these guard only ever fire during a deploy, which is exactly why they
-survived so long: the unit under test looks correct in isolation and the failure
-needs a second actor (a Redis restart, or a second backend replica) to appear.
-
-  1. The per-submission heartbeat must survive a Redis restart. Redis here is a
-     single replica with no volume, so a reschedule wipes every key. A refresh
-     loop that only EXPIREs can never bring the key back, and the reaper then
-     FAILs every in-flight submission while its worker happily runs to
-     completion — the worst outcome available, because the run still burns the
-     full drain budget and the user just sees FAILED.
-
-  2. The reaper's orphaned-QUEUED recovery must dispatch a submission exactly
-     once even though the loop runs in every backend replica.
+Exercise real PostgreSQL transactions and Redis heartbeat ownership. These
+tests cover data loss on restart, overlapping backend scans, active or stale
+worker deliveries, and cancellation of obsolete attempts.
 
 Skips automatically if no test Postgres/Redis is reachable — see conftest.py.
 """
@@ -23,6 +13,7 @@ import json
 import time
 import uuid
 from datetime import datetime, timedelta
+from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
@@ -292,6 +283,7 @@ async def test_orphaned_queued_is_dispatched_once_by_concurrent_reapers(monkeypa
             "reapers — the SET NX claim is gone and runs will double-execute "
             "against the user's endpoint"
         )
+        assert await redis_client.ttl(marker) == -1, "an accepted job can stay queued for hours"
         assert await redis_client.exists(marker), (
             "winner did not leave the marker set — the next cycle would "
             "re-dispatch this submission again"
@@ -355,3 +347,165 @@ def _cleanup_submission(sub_id: int) -> None:
                 session.commit()
     finally:
         session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", [SubmissionStatus.DONE, SubmissionStatus.CANCELED, SubmissionStatus.RUNNING])
+async def test_missing_heartbeat_is_not_applied_to_a_later_state(async_pool, after):
+    """A completion, cancellation or redelivery commits during the Redis round trip."""
+    from app.core.reaper import _reap_once
+
+    with get_sync_session() as session:
+        sub_id = _make_orphaned_queued(session)
+        sub = session.get(Submission, sub_id)
+        sub.status = SubmissionStatus.RUNNING
+        sub.run_attempts = 1
+        session.commit()
+
+    class RacingRedis:
+        async def exists(self, key):
+            if key != heartbeat_key(sub_id):
+                return True
+            with get_sync_session() as worker:
+                row = worker.get(Submission, sub_id)
+                row.status = after
+                if after == SubmissionStatus.RUNNING:
+                    row.run_attempts = 2
+                    row.started_at = datetime.utcnow()
+                worker.commit()
+            return False
+
+        async def publish(self, *args):
+            events.append(args)
+
+    events = []
+    try:
+        count = await _reap_once(RacingRedis())
+        with get_sync_session() as session:
+            assert session.get(Submission, sub_id).status == after
+        assert not events and count == 0
+    finally:
+        _cleanup_submission(sub_id)
+
+
+@pytest.mark.asyncio
+async def test_queue_recovery_skips_a_worker_that_just_claimed(monkeypatch, async_pool):
+    import redis.asyncio as redis_lib
+
+    from app.core.reaper import _recover_orphaned_queued
+    from app.queue import jobs
+
+    with get_sync_session() as session:
+        sub_id = _make_orphaned_queued(session)
+    marker = jobs._queue_marker_key(sub_id)
+    redis_client = redis_lib.from_url(settings.REDIS_URL)
+    exists = redis_client.exists
+
+    async def worker_claimed(key):
+        if key == marker:
+            with get_sync_session() as worker:
+                row = worker.get(Submission, sub_id)
+                row.status = SubmissionStatus.RUNNING
+                row.started_at = datetime.utcnow()
+                worker.commit()
+            await redis_client.delete(key)
+        return await exists(key)
+
+    sent = []
+    monkeypatch.setattr(redis_client, "exists", worker_claimed)
+    monkeypatch.setattr(jobs.run_submission, "send", sent.append)
+    try:
+        await _recover_orphaned_queued(redis_client)
+        assert sub_id not in sent
+        assert not await exists(marker)
+    finally:
+        await redis_client.delete(marker)
+        await redis_client.aclose()
+        _cleanup_submission(sub_id)
+
+
+def test_previous_delivery_cannot_delete_replacement_heartbeat(redis_sync):
+    """A previous worker finishes after Redis was wiped and a new owner arrived."""
+    sub_id = uuid.uuid4().int % 10_000 + 900_000
+    key = heartbeat_key(sub_id)
+    middleware = HeartbeatMiddleware()
+    message = Message(queue_name="default", actor_name="run_submission", args=(sub_id,),
+                      kwargs={}, options={})
+    middleware.before_process_message(None, message)
+    try:
+        redis_sync.set(key, b"replacement", ex=60)
+        stop = Mock()
+        stop.wait.side_effect = [False, True]
+        middleware._refresh_loop(sub_id, stop, b"previous")
+        assert redis_sync.get(key) == b"replacement"
+        middleware.after_process_message(None, message)
+        assert redis_sync.get(key) == b"replacement"
+    finally:
+        middleware.after_process_message(None, message)
+        redis_sync.delete(key)
+
+
+def test_live_delivery_defers_a_duplicate_but_allows_crash_recovery(redis_sync):
+    from dramatiq.middleware import MiddlewareError, SkipMessage
+
+    sub_id = uuid.uuid4().int % 10_000 + 900_000
+    key = heartbeat_key(sub_id)
+    first, other = HeartbeatMiddleware(), HeartbeatMiddleware()
+    message = Message(queue_name="default", actor_name="run_submission", args=(sub_id,),
+                      kwargs={}, options={})
+    redelivery = message.copy()
+    broker = Mock()
+    first.before_process_message(broker, message)
+    try:
+        owner = redis_sync.get(key)
+        with pytest.raises(SkipMessage):
+            other.before_process_message(broker, redelivery)
+        assert redis_sync.get(key) == owner
+        broker.enqueue.assert_called_once_with(
+            redelivery, delay=(heartbeat_mod.HEARTBEAT_TTL_SECONDS + 1) * 1000
+        )
+        broker.enqueue.side_effect = RuntimeError("broker unavailable")
+        with pytest.raises(MiddlewareError, match="Could not defer"):
+            other.before_process_message(broker, redelivery)
+        redis_sync.delete(key)  # the old heartbeat expired before redelivery
+        other.before_process_message(broker, redelivery)
+        assert redis_sync.get(key) not in (None, owner)
+    finally:
+        first.after_process_message(broker, message)
+        other.after_process_message(broker, redelivery)
+    assert not redis_sync.exists(key)
+
+
+def test_transient_db_failure_does_not_acknowledge_a_queued_submission(redis_sync):
+    from app.queue import jobs
+
+    sub_id = uuid.uuid4().int % 10_000 + 900_000
+    marker = jobs._queue_marker_key(sub_id)
+    redis_sync.set(marker, b"1")
+    session = Mock()
+    session.query.side_effect = RuntimeError("database restarting")
+    try:
+        with pytest.raises(RuntimeError, match="database restarting"):
+            jobs._claim_and_execute(session, sub_id, 0, {})
+        assert not redis_sync.exists(marker)
+    finally:
+        redis_sync.delete(marker)
+
+
+def test_old_attempt_stops_generating_traffic_after_takeover():
+    from app.queue.jobs import _start_cancel_watcher
+
+    with get_sync_session() as session:
+        sub_id = _make_orphaned_queued(session)
+        sub = session.get(Submission, sub_id)
+        sub.status = SubmissionStatus.RUNNING
+        sub.run_attempts = 2
+        session.commit()
+
+    cancel, stop, watcher = _start_cancel_watcher(sub_id, attempt=1)
+    try:
+        assert cancel.wait(timeout=6)
+    finally:
+        stop.set()
+        watcher.join(timeout=3)
+        _cleanup_submission(sub_id)

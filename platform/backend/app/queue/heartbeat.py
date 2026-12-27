@@ -20,7 +20,7 @@ import time
 from typing import Optional
 
 import dramatiq
-from dramatiq.middleware import Middleware
+from dramatiq.middleware import Middleware, MiddlewareError, SkipMessage
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,21 @@ HEARTBEAT_INTERVAL_SECONDS = 20
 HEARTBEAT_KEY_PREFIX = "worker:submission:"
 
 _TARGET_ACTOR = "run_submission"
+
+# A redelivery can reuse the same Dramatiq message_id. Compare the entire
+# pickup payload (including process and time), atomically with each write.
+_REFRESH = """
+local owner = redis.call('GET', KEYS[1])
+if owner and owner ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return 1
+"""
+_RELEASE = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
 
 def heartbeat_key(submission_id: int) -> str:
@@ -40,8 +55,8 @@ class HeartbeatMiddleware(Middleware):
 
     def __init__(self) -> None:
         self._redis = None
-        # message_id -> (submission_id, stop_event, thread)
-        self._tasks: dict[str, tuple[int, threading.Event, threading.Thread]] = {}
+        # Each delivery has its own MessageProxy, even when the same message is retried.
+        self._tasks: dict[int, tuple[int, threading.Event, threading.Thread, bytes]] = {}
         self._lock = threading.Lock()
         self._hostname = socket.gethostname()
 
@@ -83,9 +98,23 @@ class HeartbeatMiddleware(Middleware):
         }).encode()
 
         try:
-            self._get_redis().set(heartbeat_key(submission_id), payload, ex=HEARTBEAT_TTL_SECONDS)
+            acquired = self._get_redis().set(
+                heartbeat_key(submission_id), payload, ex=HEARTBEAT_TTL_SECONDS, nx=True,
+            )
         except Exception:
             logger.warning("heartbeat: failed to set initial key for submission %d", submission_id)
+        else:
+            if not acquired:
+                # The incumbent may still be healthy, or it may have crashed
+                # with a live TTL. Don't steal its run or drop the sole recovery
+                # message. Defer without consuming a DB attempt or retry budget.
+                try:
+                    broker.enqueue(message, delay=(HEARTBEAT_TTL_SECONDS + 1) * 1000)
+                except Exception as exc:
+                    # Dramatiq logs and ignores ordinary before-hook exceptions,
+                    # which would otherwise let this duplicate start anyway.
+                    raise MiddlewareError("Could not defer duplicate submission") from exc
+                raise SkipMessage()
 
         stop_event = threading.Event()
         thread = threading.Thread(
@@ -96,20 +125,20 @@ class HeartbeatMiddleware(Middleware):
         )
         thread.start()
         with self._lock:
-            self._tasks[message.message_id] = (submission_id, stop_event, thread)
+            self._tasks[id(message)] = (submission_id, stop_event, thread, payload)
 
     def after_process_message(self, broker, message, *, result=None, exception=None):
         if message.actor_name != _TARGET_ACTOR:
             return
         with self._lock:
-            entry = self._tasks.pop(message.message_id, None)
+            entry = self._tasks.pop(id(message), None)
         if entry is None:
             return
-        submission_id, stop_event, thread = entry
+        submission_id, stop_event, thread, payload = entry
         stop_event.set()
         thread.join(timeout=3)
         try:
-            self._get_redis().delete(heartbeat_key(submission_id))
+            self._get_redis().eval(_RELEASE, 1, heartbeat_key(submission_id), payload)
         except Exception:
             logger.warning("heartbeat: failed to delete key for submission %d", submission_id)
 
@@ -117,17 +146,13 @@ class HeartbeatMiddleware(Middleware):
     def _refresh_loop(
         self, submission_id: int, stop_event: threading.Event, payload: bytes
     ) -> None:
-        # SET, not EXPIRE: EXPIRE is a no-op on a key that no longer exists, and
-        # Redis here is a single replica with no persistence, so any Redis
-        # restart drops every heartbeat permanently. An EXPIRE-only refresh
-        # could never recreate them, so the reaper would mark every in-flight
-        # submission FAILED within GRACE_SECONDS while the workers kept running
-        # to completion — and the cancel-watcher only reacts to CANCELED, so
-        # nothing would stop them. Re-SETting restores the key on the next tick.
+        # Restore a key lost on Redis restart. A newer delivery can already
+        # own the key, so change it only if absent or still ours.
         key = heartbeat_key(submission_id)
         while not stop_event.wait(timeout=HEARTBEAT_INTERVAL_SECONDS):
             try:
-                self._get_redis().set(key, payload, ex=HEARTBEAT_TTL_SECONDS)
+                if not self._get_redis().eval(_REFRESH, 1, key, payload, HEARTBEAT_TTL_SECONDS):
+                    return  # Redis was reset and a newer worker owns the key.
             except Exception:
                 logger.warning("heartbeat: refresh failed for submission %d", submission_id)
 
