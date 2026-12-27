@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.api import submissions
 from app.core.config import settings
@@ -174,3 +175,49 @@ def test_disconnect_after_commit_does_not_dispatch_another_job(setup, monkeypatc
     assert len(sent) == 1
     retry = client.put(url, headers=headers, json=BODY)
     assert retry.status_code == 202 and sent == [retry.json()["id"]]
+
+
+def test_unmigrated_api_never_advertises_or_accepts_submissions(setup, monkeypatch):
+    from app.db import readiness
+
+    client, url, auth, sent = setup
+    for mod in (readiness, submissions):
+        monkeypatch.setattr(mod, "submission_schema_ready", AsyncMock(return_value=False))
+    health = client.get("/health")
+    assert health.status_code == 503 and health.json()["detail"] == "submission_schema"
+    check = client.get("/submissions/idempotency", headers=auth)
+    assert check.status_code == 503 and check.headers["cache-control"] == "no-store"
+    assert client.get("/submissions/idempotency").status_code == 401
+    headers = {**auth, "Idempotency-Key": uuid4().hex}
+    assert client.put(url, headers=headers, json=BODY).status_code == 503
+    assert client.post(url, headers=auth, json=BODY).status_code == 503
+    assert client.post("/submissions/modules/bfcl_v4/submit", headers=auth, json=BODY).status_code == 503
+    assert not sent
+
+
+def test_capability_checks_the_actual_database_schema(setup):
+    from app.db.models import _async_session_factory
+    from app.db.readiness import submission_schema_ready
+
+    async def verify():
+        async with _async_session_factory() as db:
+            assert await submission_schema_ready(db)
+            # Shadow production names for this transaction only.
+            await db.execute(text("CREATE TEMP TABLE submissions (id integer, user_id integer)"))
+            assert not await submission_schema_ready(db)
+            await db.execute(text("""
+                ALTER TABLE submissions ADD COLUMN idempotency_key_digest varchar(64),
+                    ADD COLUMN idempotency_request_mac varchar(64)
+            """))
+            assert not await submission_schema_ready(db)
+            await db.execute(text("""
+                CREATE UNIQUE INDEX uq_submissions_user_key
+                ON submissions (user_id, idempotency_key_digest)
+                WHERE idempotency_key_digest IS NOT NULL
+            """))
+            assert await submission_schema_ready(db)
+            await db.execute(text("ALTER TABLE submissions DROP COLUMN idempotency_request_mac"))
+            assert not await submission_schema_ready(db)
+            await db.rollback()
+
+    setup[0].portal.call(verify)

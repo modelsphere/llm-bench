@@ -91,6 +91,8 @@ stable across retries and client restarts. Authenticate as the same account.
 
 `POST` on the same path accepts the same optional key. An unkeyed POST creates
 a separate submission each time. Older servers may ignore the header on POST.
+HTTP 503 from the capability endpoint can indicate a pending database
+migration. Pause submission and check `/health` and `alembic current`.
 During a rolling upgrade, a keyed PUT that reaches an old replica can return
 `404` or `405`. Keep the original key and retry PUT once all replicas support
 it. Never fall back to POST after an ambiguous PUT.

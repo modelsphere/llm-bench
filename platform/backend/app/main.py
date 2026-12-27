@@ -390,13 +390,17 @@ async def livez():
 
 @app.get("/health")
 async def health():
-    from sqlalchemy import text
     from app.db.models import _async_session_factory
+    from app.db.readiness import submission_schema_ready
     import redis.asyncio as redis_lib
 
     try:
         async with _async_session_factory() as session:
-            await session.execute(text("SELECT 1"))
+            if not await submission_schema_ready(session):
+                return JSONResponse(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    content={"status": "unhealthy", "detail": "submission_schema"},
+                )
     except Exception:
         log.exception("Health check failed: DB unreachable")
         return JSONResponse(

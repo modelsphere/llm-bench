@@ -41,6 +41,17 @@ Use a disposable [measurement-only test](measurements.md#verify-a-deployment)
 to verify the new release. If a sealed implementation or its defaults have
 changed, review a new definition and seal it. Preserve the original version.
 
+### Verify submission readiness
+
+Run the migration hook before replacing the API and worker images.
+Check `alembic current` and the matching release's head. From each API
+replica, check `GET /health` and authenticated `GET /submissions/idempotency`.
+A missing submission key column or unique index makes readiness fail with
+HTTP 503 and `submission_schema`. New submissions also return 503. Restore
+the missing migration before resuming work. A successful capability check
+does not exercise the worker. Verify one keyed test submission, replay
+the same request and check the original ID and a single completed run.
+
 ### Rollback
 
 Reverting application images leaves the database at its migrated revision.

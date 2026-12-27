@@ -42,6 +42,7 @@ from app.db.models import (
     is_admin_or_above,
     is_service_or_above,
 )
+from app.db.readiness import submission_schema_ready
 from app.schemas.benchmarks import (
     JudgePreflightRequest,
     PaginatedSubmissions,
@@ -294,8 +295,21 @@ async def judge_preflight_endpoint(
     return result
 
 
+async def _submission_user(
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> User:
+    # An image-only upgrade can leave a reachable database without retry keys.
+    if not await submission_schema_ready(session):
+        raise HTTPException(
+            503, "LLMBench submission schema is not ready. Apply migration 011_submission_keys.",
+            headers={"Cache-Control": "no-store"},
+        )
+    return user
+
+
 @router.get("/idempotency")
-async def submission_idempotency(response: Response, user: User = Depends(get_current_user)):
+async def submission_idempotency(response: Response, user: User = Depends(_submission_user)):
     """Check for keyed benchmark submissions without creating or looking up a job."""
     response.headers["Cache-Control"] = "no-store"
     return {"supported": True}
@@ -377,7 +391,7 @@ def _benchmark_receipt(submission: Submission, slug: str) -> SubmissionResponse:
 async def submit_benchmark(
     slug: str,
     body: SubmissionCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_submission_user),
     session: AsyncSession = Depends(get_async_session),
     idempotency_key: Annotated[str | None, Depends(_submission_key)] = None,
 ):
@@ -513,7 +527,7 @@ async def submit_benchmark(
 async def submit_module(
     name: str,
     body: SubmissionCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_submission_user),
     session: AsyncSession = Depends(get_async_session),
 ):
     """Submit a single module for ad-hoc evaluation."""
