@@ -129,6 +129,8 @@ The platform exposes a REST API for queries and submissions. All endpoints retur
 ### Authentication
 
 - `POST /auth/register` — Register a new user (`username` ≥ 3 chars, `password` ≥ 8 chars). Returns `201`.
+  A conflict on either field returns `409`. If you already have an account,
+  sign in with its email or request a password reset.
   ```json
   { "email": "user@example.com", "username": "user", "password": "secret123" }
   ```

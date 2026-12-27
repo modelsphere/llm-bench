@@ -264,10 +264,11 @@ async def register(
         settings.REGISTER_IP_MAX_ATTEMPTS,
         settings.REGISTER_IP_WINDOW_SECONDS,
     )
+    # The email and username can belong to two different accounts.
     existing = await session.execute(
-        select(User).where((User.email == body.email) | (User.username == body.username))
+        select(User.id).where((User.email == body.email) | (User.username == body.username)).limit(1)
     )
-    if existing.scalar_one_or_none():
+    if existing.scalar_one_or_none() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email or username taken")
 
     user = User(

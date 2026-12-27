@@ -345,6 +345,20 @@ def test_change_password_invalidates_and_reissues(client):
     ).status_code == 401
 
 
+def test_register_conflict_can_match_two_different_accounts(client):
+    email_owner = _mk_user(UserRole.USER)
+    name_owner = _mk_user(UserRole.USER)
+
+    response = client.post("/auth/register", json={
+        "email": email_owner.email,
+        "username": name_owner.username,
+        "password": _PASSWORD,
+    })
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Email or username taken"}
+
+
 # --- rate limiting (needs Redis) -------------------------------------------
 
 @redis_required
