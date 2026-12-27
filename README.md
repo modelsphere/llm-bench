@@ -7,7 +7,8 @@ LLMBench's scores and redlines. Each benchmark submission captures the
 definition and execution inputs before it enters the queue.
 
 [Create, submit and inspect a benchmark](docs/measurements.md) ·
-[中文使用指南](docs/measurements.zh-CN.md)
+[中文使用指南](docs/measurements.zh-CN.md) ·
+[Command-line client](platform/README.md#command-line-client)
 
 ## What it measures
 

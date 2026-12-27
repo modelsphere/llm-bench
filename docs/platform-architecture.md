@@ -551,24 +551,19 @@ See [platform/README.md](../platform/README.md): Postgres and Redis in Docker,
 
 ## CLI (`platform/cli.py`)
 
-```bash
-# Login
-python platform/cli.py login --email "$ADMIN_EMAIL" --password "$ADMIN_PASSWORD"
+For the local development setup, run these commands from the repository root.
+The platform listens on port 8090 and the mock model listens on port 8001.
 
-# List benchmarks and modules
+```bash
+export LLMBENCH_API=http://localhost:8090
+python platform/cli.py login --email "$ADMIN_EMAIL"
 python platform/cli.py benchmarks
 python platform/cli.py modules
-
-# Submit an endpoint (full benchmark or single module)
-python platform/cli.py submit --benchmark perf-suite-v1 \
-    --url http://localhost:8001/v1 --model mock
-
-# Tail live output
-python platform/cli.py tail <submission-id>
-
-# Who am I / logout
+python platform/cli.py submit --benchmark perf-suite-v1 --url http://localhost:8001/v1 --model mock
+python platform/cli.py tail 1  # use the ID returned by submit
 python platform/cli.py whoami
 python platform/cli.py logout
 ```
 
-Token is stored in `~/.llmbench_token` (mode 0600).
+See the [CLI guide](../platform/README.md#command-line-client) for the Compose
+default, token file, benchmark pins and concurrency options.

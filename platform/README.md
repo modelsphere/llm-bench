@@ -47,6 +47,46 @@ uv run --project platform/backend python mock_server.py --port 8001 --model mock
 # submit http://localhost:8001/v1, model "mock", to perf-suite-v1 from the UI
 ```
 
+## Command-line client
+
+Run `python platform/cli.py` from the repository root with Python 3.12. The
+client uses the standard library. Choose your platform with `LLMBENCH_API`.
+Pass the model server address reachable by the worker separately with `--url`.
+
+| Platform | `LLMBENCH_API` |
+|---|---|
+| Compose or Helm frontend forwarded to port 8080 (default) | `http://localhost:8080/api` |
+| Vite development frontend | `http://localhost:5173/api` |
+| Development backend started by `dev.py` | `http://localhost:8090` |
+| Direct Uvicorn backend on port 8000 | `http://localhost:8000` |
+
+If your platform previously used the CLI's old default port 8001, explicitly
+set `LLMBENCH_API=http://localhost:8001` for that installation. The development
+recipe above uses port 8001 for the **mock model**. Use the actual frontend
+port if you changed `LLMBENCH_PORT`. Login prompts for the platform password
+and saves the session in `~/.llmbench_token`. Set `LLMBENCH_TOKEN` to a
+different **file path** for each installation.
+
+For the Compose mock quickstart, run the following commands with your account.
+
+```bash
+python platform/cli.py login --email me@example.com  # substitute your account email
+python platform/cli.py benchmarks
+python platform/cli.py submit --benchmark perf-suite-v1 --url http://mock-llm:8000/v1 --model mock
+python platform/cli.py tail 1  # replace 1 with the returned submission ID
+```
+
+Choose `--benchmark SLUG` or `--module NAME`. Use `modules` to list module
+names. The optional `--api-key` is for the model server. Use `--concurrency 4`
+on supported modules or `--bfcl-grid 1,3,8` on a standalone BFCL benchmark.
+The grid is subject to the service's concurrency and time limits.
+
+The benchmark list includes the version and configuration hash. A measurement-only
+benchmark also needs a seal. Before queueing, the CLI reads the current definition
+and sends its ID, mode and available hashes with the submission. If the definition
+changes between these requests, check `benchmarks` again before resubmitting.
+After a connection failure, check **My Submissions** first to avoid duplicates.
+
 ## Tests
 
 ```bash
