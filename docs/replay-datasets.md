@@ -176,9 +176,11 @@ Cheaper to find here than as an empty build later. `error` is set instead when
 the source cannot be read (directory not mounted, store rejected the query).
 The file source scans every line in the window, so probe a short one.
 
-Before a profile exists, the same check takes the source and filters in the
-body, and a second call lists the values the store has seen, so an editor can
-offer them:
+In the admin page, **Test filters (last hour)** uses the source and filters
+currently in the editor, including unsaved changes. Changing them clears the
+result. This calls the draft endpoint below. The profile-specific endpoint
+above always tests the saved profile. A separate call lists the values the
+store has seen.
 
 ```bash
 curl -s -X POST "$API/replay-datasets/probe" -H "$AUTH" -H 'Content-Type: application/json' \
@@ -738,7 +740,10 @@ curl -sS -L -OJ \
 A replay dataset can be benchmarked anywhere once it is there: download a build
 (section 9) or a frozen dataset from one installation, and import the file into
 another as a frozen dataset. Benchmarks there then replay exactly the same
-requests. An import is always frozen: nothing collects into it.
+requests. An import is always frozen. The admin page reads the source profile
+and build ID from a downloaded build's filename. When you replace the file,
+check the new source fields before importing. A custom destination name stays
+in place.
 
 ```bash
 # On the source installation: a frozen dataset's file.

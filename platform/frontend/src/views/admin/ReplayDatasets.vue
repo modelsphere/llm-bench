@@ -489,7 +489,7 @@
               <input v-model="editing.exclude_truncated" type="checkbox" class="rounded border-gray-300" />
               <span class="text-gray-700">{{ $t('replayDs.fExcludeTruncated') }}</span>
             </label>
-            <div v-if="editing.id" class="pt-1">
+            <div class="pt-1">
               <button
                 class="text-xs font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
                 :disabled="probing" @click="runProbe"
@@ -682,7 +682,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   replayDatasetsApi,
@@ -690,6 +690,7 @@ import {
   type FrozenImport,
   type ReplayDatasetBuild,
   type ReplayDatasetProfile,
+  type ReplayDatasetSource,
 } from '@/api/client'
 import { copyToClipboard } from '@/utils/clipboard'
 import LoadReading from '@/components/LoadReading.vue'
@@ -724,21 +725,29 @@ function openImport() {
 
 /** A downloaded build is named `<profile>-<build id>.jsonl[.gz]`: fill the name
  *  and the provenance in from it, editable. */
-function pickImportFile(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0] ?? null
-  if (!importing.value) return
-  importing.value.file = file
-  if (!file) return
-  const stem = file.name.replace(/\.jsonl(\.gz)?$/i, '').replace(/\.gz$/i, '')
+function importDefaults(file: File | null) {
+  const stem = (file?.name || '').replace(/\.jsonl(\.gz)?$/i, '').replace(/\.gz$/i, '')
   const build = /^(.+)-(\d{8}T\d{6}Z)$/.exec(stem)
-  if (build) {
-    importing.value.source_profile = build[1]
-    importing.value.source_build_id = build[2]
+  return {
+    name: stem.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[^a-z0-9]+/, '').slice(0, 64),
+    source_profile: build?.[1] || '',
+    source_build_id: build?.[2] || '',
   }
-  if (!importing.value.name) {
-    importing.value.name = stem.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^[^a-z0-9]+/, '').slice(0, 64)
+}
+
+function pickImportFile(event: Event) {
+  const form = importing.value
+  if (!form) return
+  const file = (event.target as HTMLInputElement).files?.[0] ?? null
+  const defaults = importDefaults(file)
+  // Keep an explicit destination name. Provenance belongs to the selected file.
+  if (!form.name || form.name === importDefaults(form.file).name) form.name = defaults.name
+  if (form.file || defaults.source_profile) {
+    form.source_profile = defaults.source_profile
+    form.source_build_id = defaults.source_build_id
   }
+  form.file = file
+  importError.value = ''
 }
 
 async function submitImport() {
@@ -786,7 +795,25 @@ const editing = ref<any | null>(null)
 const saving = ref(false)
 const formError = ref('')
 const probing = ref(false)
-const probeResult = ref<any | null>(null)
+const probeResult = ref<{ error?: string | null; matched?: number; query?: string } | null>(null)
+
+// Use the same source for probing and saving. A hidden LogsQL filter must not
+// leak into a file source when the admin changes the source type.
+const draftSource = computed<ReplayDatasetSource | null>(() => {
+  const e = editing.value
+  if (!e) return null
+  return {
+    source_type: e.source_type, source_url: e.source_url,
+    models: e.models, statuses: e.statuses, forwarded_to: e.forwarded_to, uris: e.uris,
+    exclude_truncated: e.exclude_truncated,
+    extra_logsql: e.source_type === 'victorialogs' ? e.extra_logsql : '',
+  }
+})
+
+watch(draftSource, () => {
+  probeResult.value = null
+  probing.value = false
+})
 
 // Comma-separated text bindings for the list fields — one input is far easier
 // to use than a tag widget, and the API trims/drops blanks anyway.
@@ -859,13 +886,11 @@ async function load() {
 }
 
 function startCreate() {
-  probeResult.value = null
   formError.value = ''
   editing.value = blankProfile()
 }
 
 function startEdit(p: ReplayDatasetProfile) {
-  probeResult.value = null
   formError.value = ''
   editing.value = { ...p }
 }
@@ -874,7 +899,7 @@ async function save() {
   if (!editing.value) return
   saving.value = true
   formError.value = ''
-  const payload: any = { ...editing.value }
+  const payload: any = { ...editing.value, ...draftSource.value }
   delete payload.id; delete payload.created_at; delete payload.updated_at
   delete payload.current; delete payload.last_build
   try {
@@ -887,10 +912,7 @@ async function save() {
     editing.value = null
     await load()
   } catch (e: any) {
-    const detail = e.response?.data?.detail
-    formError.value = Array.isArray(detail)
-      ? detail.map((d: any) => `${d.loc?.slice(-1)}: ${d.msg}`).join('; ')
-      : (detail || t('replayDs.saveFailed'))
+    formError.value = profileError(e, t('replayDs.saveFailed'))
   } finally {
     saving.value = false
   }
@@ -996,17 +1018,27 @@ async function removeFrozen(f: FrozenDataset) {
   }
 }
 
+function profileError(e: any, fallback: string) {
+  const detail = e.response?.data?.detail
+  return Array.isArray(detail)
+    ? detail.map((d: any) => `${d.loc?.slice(-1)}: ${d.msg}`).join('; ')
+    : (detail || fallback)
+}
+
 async function runProbe() {
-  if (!editing.value?.id) return
+  const source = draftSource.value
+  if (!source || probing.value) return
   probing.value = true
   probeResult.value = null
   try {
-    const { data } = await replayDatasetsApi.probe(editing.value.id, 1)
-    probeResult.value = data
+    const { data } = await replayDatasetsApi.probeDraft(source)
+    if (draftSource.value === source) probeResult.value = data
   } catch (e: any) {
-    probeResult.value = { error: e.response?.data?.detail || t('replayDs.probeFailed') }
+    if (draftSource.value === source) {
+      probeResult.value = { error: profileError(e, t('replayDs.probeFailed')) }
+    }
   } finally {
-    probing.value = false
+    if (draftSource.value === source) probing.value = false
   }
 }
 

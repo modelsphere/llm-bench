@@ -545,6 +545,7 @@ export interface ReplayDatasetProfile {
   display_name: string
   description?: string | null
   enabled: boolean
+  source_type: 'bodylog_files' | 'victorialogs'
   source_url: string
   models: string[]
   statuses: string[]
@@ -580,6 +581,10 @@ export interface ReplayDatasetProfile {
   current?: ReplayDatasetCurrent | null
   last_build?: ReplayDatasetBuild | null
 }
+
+export type ReplayDatasetSource = Pick<ReplayDatasetProfile,
+  'source_type' | 'source_url' | 'models' | 'statuses' | 'forwarded_to' | 'uris' |
+  'exclude_truncated' | 'extra_logsql'>
 
 export type ReplayDatasetProfileInput = Partial<Omit<ReplayDatasetProfile,
   'id' | 'created_at' | 'updated_at' | 'current' | 'last_build'>>
@@ -640,11 +645,11 @@ export const replayDatasetsApi = {
   },
   // Dry-run the filters over a short window so a typo shows up as matched: 0
   // in the editor rather than as an empty dataset hours later.
-  probe(id: number, hours = 1) {
+  probeDraft(source: ReplayDatasetSource, hours = 1) {
     return api.post<{
       matched: number; query: string; sample_fields: string[]
       sample_prompt_tokens?: number | null; error?: string | null
-    }>(`/replay-datasets/profiles/${id}/probe`, { hours })
+    }>('/replay-datasets/probe', { ...source, hours })
   },
   names() {
     return api.get<{ profiles: { name: string; display_name: string }[] }>(
