@@ -28,7 +28,9 @@
           · {{ t('evidence.unrecorded', { levels: summary.unrecorded.join(', ') }) }}
         </span>
       </p>
-      <p v-if="run.module_name === 'bfcl_v4'" class="text-gray-700 text-xs">{{ t('evidence.bfclTiming') }}</p>
+      <p v-if="run.module_name === 'bfcl_v4'" class="text-gray-700 text-xs">
+        {{ t('evidence.bfclConcurrency') }} {{ t('evidence.bfclTiming') }}
+      </p>
       <p v-if="entries.some(row => row.native)" class="text-gray-700 text-xs">{{ t('evidence.bfclSelection') }}</p>
       <p class="text-gray-500 text-xs">{{ t('evidence.expand') }}</p>
       <details v-for="{ point, guide, native, reported } in entries" :key="point.id" class="rounded border border-gray-200">
@@ -37,7 +39,7 @@
           <span v-if="coordinates(point.axes)" class="font-mono text-xs break-all"> · {{ coordinates(point.axes) }}</span>
           <span class="text-xs font-medium" :class="point.status === 'completed' ? 'text-slate-600' : 'text-red-700'">
             · {{ t('evidence.status.' + point.status) }}
-            <template v-if="point.reason && point.reason !== point.status"> · {{ reason(point.reason) }}</template>
+            <template v-if="pointReason(point)"> · {{ pointReason(point) }}</template>
           </span>
           <span v-if="point.id === summary.final?.id" class="text-xs font-medium text-slate-700"> · {{ t('evidence.final') }}</span>
           <span v-if="reported" class="text-xs font-medium text-indigo-700"> · {{ t('evidence.reported') }}</span>
@@ -47,9 +49,14 @@
           <span v-if="native" class="text-xs"
                 :class="native.state === 'eligible' ? 'text-slate-700' : 'text-amber-800'">
             · {{ t('evidence.bfclLevel.' + native.state) }}
+            <template v-if="native.issue"> · {{ t('evidence.collection.' + native.issue.kind, { metric: native.issue.metric }) }}</template>
             <code v-if="native.totalTpm != null"> · total_tpm = {{ native.totalTpm }}</code>
           </span>
           <span v-if="missing(point)" class="text-xs text-amber-800"> · {{ t('evidence.missing', { count: missing(point) }) }}</span>
+          <span v-for="(issue, index) in summary.collectionIssues.get(point.id)" :key="index"
+                class="block mt-1 text-xs text-amber-800 break-words">
+            {{ t('evidence.collection.' + issue.kind, { metric: issue.metric }) }}
+          </span>
           <span v-if="point.readings.length" class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
             <span v-for="(r, i) in highlights(point.readings)" :key="i" class="break-all">
               {{ refLabel(r) }}
@@ -115,6 +122,10 @@ const definitions = computed(() => new Map(props.manifest?.catalog?.definitions.
 function reason(code: string) {
   const key = 'evidence.reasons.' + code
   return te(key) ? t(key) : code
+}
+function pointReason(point: MeasurementPoint) {
+  const code = point.reason === 'timeout' ? 'timed_out' : point.reason
+  return code && code !== point.status ? reason(code) : ''
 }
 function missing(point: MeasurementPoint) {
   return point.readings.filter(r => r.value == null).length

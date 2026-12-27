@@ -43,6 +43,21 @@ export interface MeasurementBinding {
   auto_max_concurrency?: number | null
 }
 
+export function concurrencyUnit(run: SubmissionRun) {
+  if (run.module_name === 'bfcl_v4') return 'ccCases'
+  if (run.concurrency_override?.param === 'max_workers') return 'ccWorkers'
+  return 'ccConcurrent'
+}
+
+// A BFCL point may finish grading but miss a required collection signal.
+// Keep that diagnostic separate from both nullable readings and native scoring.
+function collectionIssue(message: unknown) {
+  const match = typeof message === 'string' &&
+    /^BFCL (required metric unavailable|telemetry coverage below threshold): ([a-z][a-z0-9_]{0,127})$/.exec(message)
+  if (!match) return { kind: 'other', metric: '' }
+  return { kind: match[1] === 'required metric unavailable' ? 'required' : 'coverage', metric: match[2] }
+}
+
 // The worker stores an interrupted run as failed. Earlier failures and
 // completed modules keep their original status when a submission is canceled.
 export function canceledRun(status: SubmissionDetail['status'], run: SubmissionRun) {
@@ -73,6 +88,13 @@ export function measurementSummary(run: SubmissionRun, bindings: MeasurementBind
   const completedLevels = grid?.levels.filter(level =>
     points.some(p => p.status === 'completed' && p.axes[grid.axis] === level)
   ).length ?? 0
+  const collectionIssues = new Map<number, ReturnType<typeof collectionIssue>[]>()
+  if (run.module_name === 'bfcl_v4') {
+    for (const point of points) {
+      const issues = run.point_diagnostics?.[point.id]?.collection_issues
+      if (Array.isArray(issues) && issues.length) collectionIssues.set(point.id, issues.map(collectionIssue))
+    }
+  }
   return {
     points,
     extension,
@@ -81,6 +103,7 @@ export function measurementSummary(run: SubmissionRun, bindings: MeasurementBind
     reported,
     nativeSlo,
     completedLevels,
+    collectionIssues,
     grid,
     unrecorded: grid?.levels.filter(level =>
       !points.some(p => p.axes[grid.axis] === level)
@@ -117,7 +140,11 @@ export function nativeBfclLevel(run: SubmissionRun, point: MeasurementPoint, onl
   const concurrency = point.axes.case_concurrency
   if (typeof concurrency !== 'number') return
   const level = run.metrics_json?.['c' + concurrency]
-  if (level?.valid === 0) return { state: 'missing' }
+  if (level?.valid === 0) {
+    if (level.error === 'Missing required point metrics') return { state: 'missing' }
+    const issue = collectionIssue(level.error)
+    return issue.kind === 'other' ? { state: 'invalid' } : { state: 'invalid', issue }
+  }
   if (level?.valid !== 1 || (level.eligible !== 0 && level.eligible !== 1)) return
   return {
     state: level.eligible ? 'eligible' : 'ineligible',

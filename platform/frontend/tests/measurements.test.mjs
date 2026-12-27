@@ -1,13 +1,52 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  canceledRun, coordinates, guideDiagnostics, highlights, measurementEntries, measurementSummary,
+  canceledRun, concurrencyUnit, coordinates, guideDiagnostics, highlights, measurementEntries, measurementSummary,
   nativeBfclLevel, progressFraction, readingValue, searchTargets, verifiedWeights,
 } from '../src/utils/measurements.ts'
 
 const probe = { id: 1, axes: { concurrency: 8 }, phase: 'probe', status: 'completed', readings: [] }
 const confirmed = { ...probe, id: 3, phase: 'confirm' }
 const failed = { ...confirmed, id: 2, status: 'failed', reason: 'worker_error' }
+
+test('completed BFCL points can carry required collection issues, distinct from null readings', () => {
+  const points = [2, 4].map((n, i) => ({
+    id: i + 1, axes: { case_concurrency: n }, phase: 'measure', status: 'completed',
+    readings: [{ id: 'accuracy', value: 0.95 }, { id: 'cache_hit_rate', value: null,
+      reason: 'insufficient_coverage' }],
+  }))
+  const run = {
+    id: 7, module_name: 'bfcl_v4', measurement: { version: 1, points },
+    // See test_graded_cases_survive_missing_signals in the worker tests.
+    point_diagnostics: {
+      1: { collection_issues: [
+        'BFCL required metric unavailable: not_collected',
+        'BFCL telemetry coverage below threshold: ttft_coverage',
+      ] },
+      3: { collection_issues: ['other point'] },
+    },
+  }
+  const row = measurementSummary(run, [{ run_id: 7, grid: { axis: 'case_concurrency', levels: [2, 4] } }])
+  assert.equal(row.completedLevels, 2)
+  assert.deepEqual([...row.collectionIssues], [[1, [
+    { kind: 'required', metric: 'not_collected' },
+    { kind: 'coverage', metric: 'ttft_coverage' },
+  ]]])
+  assert.equal(row.reported, undefined)
+  assert.equal(measurementSummary({ ...run, module_name: 'other' }).collectionIssues.size, 0)
+  const unknown = measurementSummary({ ...run, point_diagnostics: {
+    1: { collection_issues: ['BFCL required metric unavailable: unsafe text'] },
+  } })
+  assert.deepEqual(unknown.collectionIssues.get(1), [{ kind: 'other', metric: '' }])
+})
+
+test('fixed overrides distinguish BFCL cases and worker counts from requests', () => {
+  assert.equal(concurrencyUnit({ module_name: 'bfcl_v4' }), 'ccCases')
+  assert.equal(concurrencyUnit({ module_name: 'opencompass', concurrency_override: {
+    param: 'max_workers',
+  } }), 'ccWorkers')
+  assert.equal(concurrencyUnit({ module_name: 'perf_guidellm' }), 'ccConcurrent')
+})
 
 test('cancellation invalidates BFCL scans and interrupted runs, preserving earlier results', () => {
   const point = { id: 1, axes: { case_concurrency: 1 }, status: 'completed', readings: [] }
@@ -199,13 +238,22 @@ test('GuideLLM sample details stay with their point across failed confirmation a
 test('BFCL execution may complete even if the native score lacks inputs or misses a rule', () => {
   const run = { module_name: 'bfcl_v4', metrics_json: {
     c1: { valid: 1, eligible: 1, total_tpm: 0 },
-    c3: { valid: 0, eligible: 0 },
+    c2: { valid: 0, eligible: 0 },
+    c3: { valid: 0, eligible: 0, error: 'Missing required point metrics' },
+    c4: { valid: 0, eligible: 0, error: 'BFCL telemetry coverage below threshold: ttft_coverage' },
+    c5: { valid: 0, eligible: 0, error: 'unexpected private diagnostic' },
     c8: { valid: 1, eligible: 0, total_tpm: 4500 },
     c16: { valid: 1 },
   } }
   const point = n => ({ id: 1, status: 'completed', axes: { case_concurrency: n } })
   assert.deepEqual(nativeBfclLevel(run, point(1), false), { state: 'eligible', totalTpm: 0 })
+  assert.deepEqual(nativeBfclLevel(run, point(2), false), { state: 'invalid' })
   assert.deepEqual(nativeBfclLevel(run, point(3), false), { state: 'missing' })
+  assert.deepEqual(nativeBfclLevel(run, point(4), false), {
+    state: 'invalid', issue: { kind: 'coverage', metric: 'ttft_coverage' },
+  })
+  assert.equal(nativeBfclLevel(run, point(4), true), undefined)
+  assert.deepEqual(nativeBfclLevel(run, point(5), false), { state: 'invalid' })
   assert.deepEqual(nativeBfclLevel(run, point(8), false), { state: 'ineligible', totalTpm: 4500 })
   assert.equal(nativeBfclLevel(run, point(16), false), undefined)
   assert.equal(nativeBfclLevel(run, point(8), true), undefined)

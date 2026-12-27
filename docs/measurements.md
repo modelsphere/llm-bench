@@ -80,11 +80,23 @@ To compare repeated GuideLLM Auto confirmations, expand each point. Check
 the recorded random seed, request and duration limits, warmup and cooldown
 fractions, and measured request count when available. A truncated sample
 can have noisier percentiles. A final confirmation identifies which point
-to inspect. It does not guarantee a full sample.
+to inspect. It does not guarantee a full sample. For example, at concurrency
+4 with a target of 5 requests per slot, GuideLLM aims for 20 requests.
+Check the measured count separately because of time limits and the
+warmup and cooldown windows.
+
+BFCL `case_concurrency` limits simultaneous cases. One case can issue
+several HTTP requests. In measurement-only mode a point may finish grading
+and show accuracy even if a required metric is unavailable or telemetry
+coverage is too low. Look for a collection warning beside the point and
+check `point_diagnostics[point_id].collection_issues` on that run. AutoTune
+skips points with these issues. A missing optional reading alone does
+not imply that the point was excluded.
 
 For a native BFCL grid, **Completed** describes execution. A completed level
-can lack required scoring inputs or fail the native rules. The report prefers
-qualifying levels, then higher `total_tpm`, then lower concurrency. If none
+can lack required scoring inputs, miss a coverage requirement or fail the
+native rules. The report prefers qualifying levels, then higher `total_tpm`
+(tokens per minute), then lower concurrency. If none
 qualify, any reported point is diagnostic only. The page shows recorded
 native values directly without converting per-second readings. Measurement-only
 submissions leave eligibility and selection to the external evaluator.

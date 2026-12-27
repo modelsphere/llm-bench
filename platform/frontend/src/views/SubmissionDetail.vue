@@ -64,7 +64,7 @@
           {{ t(submission.status === 'canceled' ? 'evidence.canceled' : 'evidence.noScore') }}
         </p>
         <ul v-if="warnings.length" class="mb-4 bg-amber-50 text-amber-950 rounded px-3 py-2 text-sm space-y-1" data-testid="evidence-warnings">
-          <li v-for="warning in warnings" :key="warning.id" class="break-words">
+          <li v-for="warning in warnings" :key="warning.id + '/' + warning.message" class="break-words">
             <a :href="'#run-' + warning.id" class="underline">{{ warning.label }}</a> · {{ warning.message }}
           </li>
         </ul>
@@ -240,7 +240,7 @@
           <div v-if="run.concurrency_override" class="px-4 py-2 text-xs text-indigo-700 bg-indigo-50 border-b border-indigo-100 flex items-start gap-1.5">
             <span aria-hidden="true">⚡</span>
             <span>
-              <span class="font-semibold">{{ $t('subDetail.ccOverridden') }}</span> · <span class="font-mono font-semibold">{{ run.concurrency_override.effective }}</span>{{ $t('subDetail.ccConcurrent') }}<span
+              <span class="font-semibold">{{ $t('subDetail.ccOverridden') }}</span> · <span class="font-mono font-semibold">{{ run.concurrency_override.effective }}</span>{{ $t('subDetail.' + concurrencyUnit(run)) }}<span
                 v-if="run.concurrency_override.original != null && run.concurrency_override.original !== run.concurrency_override.effective"
               > ({{ $t('subDetail.ccConfigured') }}<span class="font-mono">{{ run.concurrency_override.original }}</span>)</span><span
                 v-if="run.concurrency_override.effective !== run.concurrency_override.requested"
@@ -405,7 +405,7 @@ import { currentSession } from '@/stores/session'
 import HelpTip from '@/components/HelpTip.vue'
 import ModuleParameters from '@/components/ModuleParameters.vue'
 import MeasurementPoints from '@/components/MeasurementPoints.vue'
-import { canceledRun, measurementSummary, progressFraction, verifiedWeights } from '@/utils/measurements'
+import { canceledRun, concurrencyUnit, measurementSummary, progressFraction, verifiedWeights } from '@/utils/measurements'
 import { formatDate, formatEndDate, submissionDate } from '@/utils/submissionTime'
 import MetricCard from '@/components/MetricCard.vue'
 import SubmissionCharts from '@/components/SubmissionCharts.vue'
@@ -487,11 +487,16 @@ const warnings = computed(() => {
     if (run.canceled || !['done', 'failed'].includes(run.status)) continue
     const row = measurementSummary(run, submission.value?.measurement_manifest?.bindings)
     const add = (message: string) => result.push({ id: run.id, label: run.label, message })
+    if (row.collectionIssues.size) {
+      add(t('evidence.collectionWarning', { ids: [...row.collectionIssues.keys()].map(id => '#' + id).join(', ') }))
+    }
     if (row.auto && !row.final && row.points.length) {
       add(row.reported ? t('evidence.fallback', { id: row.reported.id }) : t('evidence.unconfirmed'))
     } else if (row.auto && row.reported && row.nativeSlo === false) {
       add(t('evidence.reportMiss', { id: row.reported.id }))
-    } else if (row.grid && row.completedLevels < row.grid.levels.length) {
+    } else if (row.grid && !run.measurement && !run.historical_evidence) {
+      add(t('evidence.unrecorded', { levels: row.grid.levels.join(', ') }))
+    } else if (row.grid && row.points.length && row.completedLevels < row.grid.levels.length) {
       add(t('evidence.partialGrid', { count: row.completedLevels, total: row.grid.levels.length }))
     } else if (row.historical?.confirmation === 'unknown') {
       add(t('evidence.unknownConfirmation'))
