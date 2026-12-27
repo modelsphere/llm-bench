@@ -2,10 +2,48 @@
 
 ## Between releases
 
-`helm upgrade` (or, with Compose, set `LLMBENCH_VERSION` and `docker compose up -d`) is the whole procedure: the
-migrate step applies new schema revisions and re-runs the idempotent seed.
-Read the changelog first; a release that needs a quiet window says so, and
-[deploying.md](deploying.md#disruptive-upgrades) describes how to take one.
+Use `helm upgrade`, or set `LLMBENCH_VERSION` and run `docker compose up -d`
+with Compose. The migration step applies Alembic revisions and seeds missing
+accounts. Follow the release notes and plan a
+[maintenance window](deploying.md#disruptive-upgrades) for incompatible changes.
+
+## Introducing execution snapshots and measurements
+
+For the first upgrade across this boundary, pause submissions and wait for
+**both queued and running** work to finish. Back up PostgreSQL, the deployment
+secrets (including `PLATFORM_SECRET_KEY`) and required dataset files. Rehearse
+on an isolated restore. Deploy the API, workers and frontend together and
+verify that no old worker is still consuming jobs before unpausing.
+Older workers cannot execute the new measurement-only contract.
+
+| Revision | What to expect |
+|---|---|
+| `005_execution_snapshot` through `008_point_context` | New storage for execution snapshots, catalogs and per-run evidence. Older results and seals retain their original provenance. |
+| `009_measurement_only` | Existing definitions keep native scoring. Create a separate definition for measurement-only use. |
+| `010_history_v1` | One-time conversion of eligible completed runs with original metrics and no measurement. It stores mapped evidence separately, without rerunning benchmarks, rewriting original metrics or changing scores and verdicts. |
+
+Budget migration time for the history backfill. It reads rows in batches
+of 250 and writes a JSON document for eligible rows. Compare a historical
+submission before and after the upgrade. Check original metrics, scores and
+verdicts, and inspect `runs[].historical_evidence`. An unknown confirmation,
+missing concurrency or unmapped key can be the correct historical result.
+Derived evidence does not certify comparability with a new track.
+
+Check the current revision with `alembic current` in the backend environment.
+Use a disposable [measurement-only test](measurements.md#verify-a-deployment)
+to verify the new release. If a sealed implementation or its defaults have
+changed, review a new definition and seal it. Preserve the original version.
+
+### Rollback
+
+Reverting application images leaves the database at its migrated revision.
+Downgrading `010_history_v1` removes its derived evidence column.
+Downgrading past `009_measurement_only` is blocked when **any** measurement-only
+definition exists, including archived ones. Earlier downgrades can drop
+snapshots and measurements. Keep submissions paused while assessing a
+rollback. Restore a verified pre-upgrade backup with matching application
+versions, secrets and datasets when necessary. Account for writes since that
+backup before switching traffic.
 
 ## From a pre-release internal deployment
 

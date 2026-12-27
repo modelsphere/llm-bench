@@ -13,7 +13,7 @@ for changing it.
 Postgres and Redis run in Docker; the backend, worker and frontend run natively
 with hot reload.
 
-Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/), Node 22, Docker.
+Use Python 3.12 and [uv](https://docs.astral.sh/uv/), Node 22.18+ and Docker.
 
 ```bash
 # 1. Postgres + Redis
@@ -53,13 +53,13 @@ uv run --project platform/backend python mock_server.py --port 8001 --model mock
 # Backend: real Postgres + Redis on :55432 / :56379 (SQLite would lie about locking)
 docker run -d --name llmbench-test-pg -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=app -p 55432:5432 postgres:16-alpine
 docker run -d --name llmbench-test-redis -p 56379:6379 redis:7-alpine
-cd platform/backend && PYTHONPATH=../.. uv run pytest tests/ -q
+(cd platform/backend && PYTHONPATH=../.. uv run pytest tests/ -q)
 
 # Benchmark modules, against a self-started mock server — no GPU, no network
 uv run --project platform/backend python -m pytest tests/modules/ -q
 
-# Frontend: type-check + build, and the en / zh-CN locale key parity CI enforces
-cd platform/frontend && npm run build
+# Frontend tests use Node's built-in TypeScript stripping. CI checks locale key parity separately.
+(cd platform/frontend && npm ci && npm test && npm run build)
 ```
 
 `tests/modules/test_guidellm_measurement.py` checks the numbers themselves —
@@ -71,7 +71,8 @@ including reasoning models — and is the gate on any guidellm upgrade.
 Migrations are Alembic revisions in `backend/alembic/versions/`, on top of
 `001_initial`. Generate one against a real Postgres and read what it produced;
 CI runs `alembic upgrade head`, `alembic check`, a full downgrade and an upgrade
-again, so the models and the migrations cannot drift apart.
+again against a disposable database. See [upgrade and rollback limits](../docs/upgrading.md)
+for deployments with stored results and sealed definitions.
 
 ```bash
 cd platform/backend
@@ -114,9 +115,9 @@ The platform exposes a REST API for queries and submissions. All endpoints retur
 |------------|-----------|
 | Public (no auth) | `GET /health`, `GET /metrics`, `GET /modules`, `GET /modules/{name}` |
 | Requires login | `/benchmarks*`, `/leaderboard/*`, `/submissions/*`, `GET /auth/me` |
-| Admin, or a service account on its own benchmarks | `/benchmarks/admin/benchmarks` (create, import, list, update, lock, export, delete) |
-| Admin, or a service account on its own profiles | `/replay-datasets` reads, builds, `POST /replay-datasets/probe` and `/values`; creating profiles, and changing, probing or deleting its own |
-| Admin only | `/auth/admin/*`, `/card-types` writes, `/benchmarks/admin/benchmarks/group-tags`, other accounts' collection profiles, frozen datasets and build downloads, `GET /admin/version` |
+| Admin, or a service account on its own benchmarks | `/benchmarks/admin/benchmarks` (create, import, list, update, preview, seal, lock, export, delete) |
+| Admin, or a service account on its own profiles | `/replay-datasets` reads, builds, `POST /replay-datasets/probe` and `/values`; creating profiles, changing, probing or deleting its own, freezing their ready builds and releasing its own eligible samples |
+| Admin only | `/auth/admin/*`, `/card-types` writes, `/benchmarks/admin/benchmarks/group-tags`, other accounts' profile management, dataset downloads, `GET /admin/version` |
 
 **Roles.** `user` submits and reads. `admin` manages everything. `super_admin` also manages roles. `service` is an automation account — another platform such as LLM AutoTune — created by the deployment (`seed.py`, from `SERVICE_USERNAME` + `SERVICE_API_KEY`), never granted from the UI. It manages only the benchmarks and collection profiles it created, may read and trigger rolling-dataset builds, may call the preflight endpoints with its API key, and is exempt from the per-user active-submission cap because the platform behind it bounds its own concurrency.
 
@@ -173,11 +174,13 @@ curl -s "$BASE/submissions/42" \
 - `GET /benchmarks` — List all **active** benchmarks.
   Response: `{ "benchmarks": [...] }`
 
-- `GET /benchmarks/{slug}` — Get benchmark detail including modules and metric configs.
+- `GET /benchmarks/{slug}` — Get modules, mode, configuration hash and any
+  `sealed_digest` and `metric_catalog`. Follow the [publication steps](../docs/api/for-autotune.md#publish-a-measurement-only-definition)
+  to preview and seal a definition. A seal permanently fixes the version and modules.
 
 ### Leaderboard (Requires login)
 
-- `GET /leaderboard/{slug}` — Get the leaderboard for a benchmark (only `done` submissions, ranked by `score_total`).
+- `GET /leaderboard/{slug}` — Get the native leaderboard for a benchmark. Measurement-only benchmarks return no rows.
   Response:
   ```json
   {
@@ -238,14 +241,20 @@ curl -s "$BASE/submissions/42" \
   and never parses or rewrites it beyond that. Absent and empty both mean "no link", and
   neither is an error. It is shown on the submission detail page.
 
-- `POST /submissions/modules/{name}/submit` — Submit a single module ad-hoc (same body). Ad-hoc submissions are private.
+  For version pins and BFCL scans, see [submission parameters](../docs/api/for-autotune.md#submit-and-follow-one-execution).
+
+- `POST /submissions/modules/{name}/submit` — Run a single module with its defaults.
+  Supported concurrency overrides go in `extra_params`. Use a standalone BFCL
+  benchmark for a grid. Ad-hoc submissions are private.
 
 - `GET /submissions/me` — List the current user's submissions (array of `SubmissionResponse`, newest first).
 
 - `GET /submissions/{submission_id}` — Get submission detail.
   - Benchmark submissions are readable by every signed-in user (read-only; cancel and worker logs stay owner/admin-only).
   - Ad-hoc module submissions are always private (owner/admin only).
-  - Returns full per-module run results and benchmark metadata:
+  - For point measurements, instance bindings and historical evidence, see
+    [reading results](../docs/api/for-autotune.md#read-the-evidence).
+    The example below shows native scoring.
     ```json
     {
       "id": 42,
@@ -287,7 +296,7 @@ curl -s "$BASE/submissions/42" \
 
 - `POST /submissions/{submission_id}/cancel` — Cancel a `queued` or `running` submission (owner or admin). Returns `409` if already terminal.
 
-- `GET /submissions/{submission_id}/logs/download` — Download the full worker log as a text attachment (owner/admin only). Returns `409` while the run is still in progress.
+- `GET /submissions/{submission_id}/logs/download` — Download available worker logs (owner/admin only). A live log is available after the first flush. Before that, the API can return `409`.
 
 - `GET /submissions/{submission_id}/logs` — SSE live stream of run progress (see next section). Pass the token as a query param: `?token=<jwt>`.
 
@@ -300,7 +309,7 @@ There are two ways to track where a submission is:
 | Field | Values |
 |-------|--------|
 | submission `status` | `queued` · `running` · `done` · `failed` · `canceled` |
-| per-module `runs[].status` | `pending` · `running` · `done` · `failed` |
+| per-module `runs[].status` | `pending` · `running` · `done` · `failed` · `skipped` |
 
 The `runs[]` array is pre-created at submit time, one per module, so a client knows the total
 step count and per-step status from the very first poll.
@@ -384,10 +393,11 @@ Field reference:
 | Field | Notes |
 |-------|-------|
 | `slug` | URL id; lowercase letters / digits / hyphens only (`^[a-z0-9-]+$`), globally unique |
-| `status` | `draft` (default, hidden from the UI) / `active` (shows in lists + leaderboard) / `archived` |
+| `status` | `draft` (default), `active` (public listing) or `archived` |
+| `measurement_only` | Defaults to false. True requires a seal for submissions and a producer for each module. Set weight 0, empty `metric_configs` and no cascading skips. |
 | `modules[].module_name` | Must be one of `GET /modules` |
 | `modules[].params_json` | Module params; missing fields fall back to the module default — see `params_schema` from `GET /modules/{name}` |
-| `modules[].weight` | Module weight 0–1; **weights should sum to 1.0 across modules**. `order_index` sets display order |
+| `modules[].weight` | Native module weight 0–1. The editor requires native weights to sum to 1.0. `order_index` sets display order |
 | `modules[].metric_configs[]` | Per-metric evaluation rules (below) |
 
 Each `metric_configs[]` entry:

@@ -1,0 +1,90 @@
+# Create, run and inspect a benchmark
+
+[中文](measurements.zh-CN.md) · [API contract](api/for-autotune.md) · [Upgrade notes](upgrading.md)
+
+Use **Measurement only** when an external evaluator such as AutoTune owns the
+quality thresholds and point selection. LLMBench records observations. A
+completed submission in this mode has no native score, verdict or leaderboard
+entry. Leave the option off for LLMBench's own weighted scores and redlines.
+
+## Publish a version
+
+1. Sign in as an administrator. Under **Admin → Manage Benchmarks**, create a
+   benchmark or use **Clone**. A clone starts as a separate draft with the
+   source mode and group tags. Pick a new slug, name and version. Keep a shared
+   group such as `Serving/BFCL` to find related versions together.
+2. For a new benchmark, choose the mode before saving. For a small measurement
+   example, add just **BFCL V4 subset** and select `bfcl-v4-smoke-v1`.
+   Check the module settings, dataset availability and endpoint compatibility.
+   Measurement-only modules require a measurement producer. Leave weights,
+   redlines and cascading skips out of this mode.
+3. Save the draft. Measurement-only creation opens the saved editor. When
+   returning from the list, use **Edit**. Choose **Preview available metrics**
+   and expand the instance. Review metric IDs, units, dimensions and statistics.
+   A preview performs no inference. After edits, save and preview again.
+4. Choose **Seal saved version** and read the slug and configuration hash in
+   the confirmation. Sealing is permanent. You can still change the name,
+   description, groups and status. Changing the modules or version requires a
+   new benchmark. A regular reversible lock cannot substitute for a seal.
+5. Set **Status** to **Active** and save. Check the public benchmark page for
+   the version, configuration hash and sealed catalog. A measurement-only
+   benchmark accepts submissions only while active and sealed.
+
+Users without admin privileges can submit an endpoint. They cannot create,
+clone, preview drafts or seal definitions through the management UI. A service
+account can manage only the definitions it owns through the API. Treat YAML
+exports as sensitive because they may carry module credentials.
+
+## Submit an endpoint
+
+Use **Submit your model** and supply a URL reachable from the worker, the
+served model name and any credential. **Test connection** checks the current
+inputs. Changing the model, URL or key invalidates the check. On the review
+screen, verify the benchmark ID, version, hash and any concurrency changes.
+
+- For a standalone BFCL benchmark, choose **BFCL concurrency grid** and enter
+  `1, 3, 8`. This requests three separate levels for this submission. Use
+  2–16 strictly increasing integers in 1–128, subject to the server's concurrency
+  and execution time limits. Other override modes are mutually exclusive.
+- **Module defaults** keeps the benchmark configuration. A fixed concurrency
+  produces one point. If the definition already specifies a grid, you cannot
+  override it with a single concurrency value.
+- A single-module page such as `/modules/bfcl_v4/submit` runs the module
+  defaults and permits a concurrency override when supported. Ad-hoc results
+  are private to the owner and administrators. Administrators can follow
+  **Create a benchmark to customize parameters** to start with that module.
+
+A version conflict blocks submission. Choose **Reload benchmark**, review the
+new definition, then reselect concurrency settings. The form retains endpoint
+inputs during this reload. A connection failure after submission can leave the
+outcome uncertain. Check **My Submissions** before submitting again.
+
+## Interpret a result
+
+| Where to look | How to read it |
+|---|---|
+| Submission header | Queue and execution status, model, source link and any error. Expand **Execution details** for the hashes and worker attempt. |
+| Module run | A separate run ID identifies each occurrence of a module. Expand **Stored run parameters** as the owner or admin. For fixed overrides, check the effective value in the notice and the point axes. |
+| Measurement points | Points stay in execution order. Expand one for exact values, statistic, dimensions and units. A leading ≈ marks a rounded summary. A missing reading has a reason. A metric outside the declared capabilities has no row. |
+| GuideLLM Auto | A probe can be repeated at the same concurrency. Only a labeled final confirmation establishes the confirmed point. Check the stop reason if none exists, including after a successful intermediate confirmation. Native report selection is separate. A search SLO change calls for a new measurement. |
+| BFCL | Compare `case_concurrency` with the requested grid. A timed-out point, a canceled point and a level with no recorded point are distinct. A missing observation is not a zero. Use `ttft` for first generated token and `bfcl.answer_ttft` for first answer token. |
+| Historical evidence | Mapped values show original keys. Unknown confirmation, unrecorded concurrency and unmapped fields stay explicit. The original metrics and verdict remain available. |
+
+While queued or running, the detail page refreshes automatically. Owners and
+admins can cancel and download the log so far after its first flush. If a run
+is canceled before it starts, there may be no log. Worker redelivery can
+increase the attempt number. After a failure or cancellation, **New submission**
+opens a fresh form for the current definition. Re-enter the URL and credentials.
+The original submission remains available. **Retry** on a load error only
+reloads the page data.
+
+## Verify a deployment
+
+Use a disposable draft and a test endpoint. Confirm that editing a sealed
+name preserves the configuration hash, cloning keeps the source unchanged and
+changing the source after a preview prevents sealing with the old hash.
+Check an ordinary account can submit the active version but cannot enter the
+admin editor. For a queued test, cancel it and reopen the detail page. For a
+finished test, check that every recorded BFCL level and missing reason agrees
+with `GET /submissions/{id}`. These checks exercise the web and API paths.
+Validate real model performance and workload isolation separately.

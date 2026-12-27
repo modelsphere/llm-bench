@@ -104,10 +104,11 @@ roll with `Recreate`. Check this before adding any RWO-backed component.
 storage the final checkpoint has been seen to take ~50 s; the startup probe
 allows 10 minutes so liveness cannot kill it mid-recovery and loop.
 
-**Datasets.** The examples every module defaults to are inside the image. For
-real measurements, put data on the datasets volume (mounted at `/app/dataset`):
-the academic suites with `scripts/fetch_academic_datasets.py` (run it anywhere,
-then copy `dataset/opencompass/data` over), and replay captures as JSONL.
+**Datasets.** Check the module and task set before scheduling real measurements.
+Put required data on the datasets volume mounted at `/app/dataset`.
+For academic suites, run `scripts/fetch_academic_datasets.py` and copy
+`dataset/opencompass/data` to the corresponding path on the volume.
+Provide replay captures in JSONL format.
 
 ## Rolling replay datasets
 
@@ -134,10 +135,10 @@ credentials under `datasetBuilder.auth` (in the secrets file).
 ## Connecting LLM AutoTune
 
 LLM AutoTune benchmarks every configuration it tries through LLMBench. It
-authenticates as a **service account**: a `service`-role user that can create
-and lock the benchmarks it runs (and only those), read and trigger rolling
-dataset builds, and preflight endpoints — never manage users or other people's
-benchmarks.
+authenticates as a **service account**. It can create, preview and seal its
+own definitions, read and trigger rolling dataset builds, freeze samples from
+its own profiles and preflight endpoints. User management is restricted to
+administrators.
 
 1. Generate a key and give it to LLMBench: `secrets.serviceApiKey`
    (`gen-prod-secrets.sh --service-key` does this), or set
@@ -150,7 +151,8 @@ benchmarks.
    `http://llm-bench-backend.llm-bench:8000` from inside the cluster.
 
 The contract AutoTune relies on — routes, metric names, run identity — is in
-[api/for-autotune.md](api/for-autotune.md).
+[api/for-autotune.md](api/for-autotune.md). Verify the deployed API and
+worker using the [measurement workflow](measurements.md).
 
 To rotate the key: set the new value and upgrade (the old key keeps working —
 keys are added, never swapped), move AutoTune to the new value, then delete the
@@ -158,12 +160,16 @@ old key from the service account on the API Keys page.
 
 ## Upgrades
 
+Before introducing execution snapshots and measurement-only definitions,
+follow the [migration and rollback notes](upgrading.md#introducing-execution-snapshots-and-measurements).
+The rolling upgrade procedure below applies to compatible changes.
+
 A `helm upgrade` rolls the worker. Workers **drain**: on SIGTERM a worker stops
 taking new jobs and finishes the one it has, for up to
 `app.worker.drainBudgetSeconds` (12 h), while new pods take new work. There is
 no mid-run resume, so this is what keeps a deploy from killing runs.
 
-Two consequences:
+Plan for the following conditions.
 
 - While a long run drains, its old pod stays `Terminating`, so two worker
   generations coexist. Size for it.
@@ -184,16 +190,34 @@ submissions (HTTP 503) while running ones finish.
 
 ```bash
 kubectl -n llm-bench exec deploy/llm-bench-redis -- redis-cli SET platform:cordon 1
-# wait until nothing is running (admin → All Submissions, or GET /submissions/admin/all)
-helm upgrade llm-bench deploy/helm/llm-bench -n llm-bench -f secrets.prod.yaml
+```
+
+Check all pages of **Admin → All Submissions** for queued and running jobs.
+Wait until both counts are zero. Verify your backup before continuing.
+Use the values and version for your target deployment.
+
+```bash
+helm upgrade llm-bench deploy/helm/llm-bench -n llm-bench -f secrets.prod.yaml --wait
+```
+
+Verify the migration and worker rollout. Keep the cordon in place if any
+check fails. After verification, allow new submissions again.
+
+```bash
 kubectl -n llm-bench exec deploy/llm-bench-redis -- redis-cli DEL platform:cordon
 ```
+
+The cordon blocks new submissions. Existing queue entries can still execute.
+It depends on Redis availability. If Redis restarts or becomes unavailable,
+check the flag again and keep external submitters paused until the rollout
+is complete.
 
 | Change | Plain upgrade, or cordon? |
 |---|---|
 | Frontend only; API handlers; an additive column or table | Plain |
 | A new benchmark module | Plain |
 | Dropping or renaming a column; a new enum value that new code writes | Cordon |
+| Introducing execution snapshots, new measurement producers or an incompatible worker contract | Cordon and drain queued and running submissions |
 | Anything that changes how scores are computed | Cordon — mixing old and new scoring fails silently |
 | A dramatiq major version, a renamed actor, a changed Redis key prefix | Cordon |
 
@@ -205,6 +229,12 @@ only runs once the release is up, so a timeout usually means a component failed
 to start, not a migration.
 
 ## Data safety
+
+Check `SHOW TimeZone;` on the PostgreSQL sessions used by LLMBench. Use UTC
+for the current submission schema. The database supplies a timezone-free
+creation time and workers write timezone-free UTC timestamps. A different
+database time zone can make a cancellation appear earlier than submission.
+Check existing timestamp conventions before changing an older installation.
 
 - The Postgres volume and the chart's Secret carry
   `helm.sh/resource-policy: keep`: `helm uninstall` leaves them.

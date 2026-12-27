@@ -2,7 +2,9 @@
 
 ## Overview
 
-A modular, multi-tenant web platform for evaluating LLM services. Admins compose benchmarks from pluggable test modules; users submit their LLM endpoints and receive scored results ranked on a public leaderboard.
+A modular web platform for evaluating LLM services. Admins compose benchmarks
+from test modules. Users submit endpoints to collect measurements or to
+participate in a native leaderboard. See [the measurement workflow](measurements.md).
 
 The system has two distinct layers:
 
@@ -45,38 +47,44 @@ app/
   schemas/      Pydantic request/response models
   queue/        Dramatiq broker + job actors
 alembic/versions/
-  001_initial   All tables in their final form, plus reference data: the
-                card-type list and test_modules (from
-                bench.modules.MODULE_REGISTRY). Later schema changes are new
-                revisions on top; CI keeps models and migrations in agreement.
-  002_profile_owner   Collection profiles record who created them.
+  001_initial         Initial schema, card types and test_modules
+  002–004             Profile ownership, timed datasets, frozen metric rules
+  005–008             Execution snapshots, catalogs, measurements, point context
+  009_measurement_only   Per-definition measurement mode
+  010_history_v1      Historical evidence conversion
 seed.py         Run after migrating: the first admin (from required env —
                 there is no default password), the perf-suite-v1 benchmark
                 (from benchmarks/perf-suite-v1.yaml), and optionally a
                 `service` account for another platform (SERVICE_API_KEY).
 ```
 
-**API routes:**
+**Selected API routes**
+
+Authenticated calls accept a session JWT or API key unless specified.
+Service accounts manage only their own saved benchmarks.
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | POST | `/auth/register` | — | Register new user |
 | POST | `/auth/login` | — | Login, returns JWT |
-| GET | `/auth/me` | JWT | Current user profile |
-| GET | `/modules` | JWT | List all module descriptors |
-| GET | `/modules/{name}` | JWT | Single module details |
-| GET | `/benchmarks` | JWT | List active benchmarks |
-| GET | `/benchmarks/{slug}` | JWT | Benchmark detail |
-| POST | `/benchmarks/{slug}/submit` | JWT | Submit endpoint for benchmark |
-| POST | `/modules/{name}/submit` | JWT | Submit ad-hoc single module |
-| GET | `/submissions/me` | JWT | User's submission history |
-| GET | `/submissions/{id}` | JWT | Submission detail with runs |
-| GET | `/submissions/{id}/logs` | JWT | SSE stream of run events via Redis pub/sub |
-| POST | `/submissions/{id}/cancel` | JWT | Cancel queued/running |
-| GET | `/leaderboard/{slug}` | JWT | Ranked leaderboard for benchmark |
-| POST | `/benchmarks/admin/benchmarks` | Admin | Create benchmark |
-| GET | `/benchmarks/admin/benchmarks` | Admin | List all benchmarks |
-| PUT | `/benchmarks/admin/benchmarks/{id}` | Admin | Update benchmark |
+| GET | `/auth/me` | Authenticated | Current user profile |
+| GET | `/modules` | — | List all module descriptors |
+| GET | `/modules/{name}` | — | Single module details |
+| GET | `/benchmarks` | Authenticated | List active benchmarks |
+| GET | `/benchmarks/{slug}` | Authenticated | Benchmark detail |
+| POST | `/submissions/preflight` | Session or service | Check endpoint connectivity |
+| POST | `/submissions/benchmarks/{slug}/submit` | Authenticated | Submit endpoint for benchmark |
+| POST | `/submissions/modules/{name}/submit` | Authenticated | Run a module with its defaults |
+| GET | `/submissions/me` | Authenticated | User's submission history |
+| GET | `/submissions/{id}` | Authenticated | Submission detail with runs |
+| GET | `/submissions/{id}/logs` | Session query token | SSE stream of run events via Redis pub/sub |
+| POST | `/submissions/{id}/cancel` | Authenticated | Cancel queued/running |
+| GET | `/leaderboard/{slug}` | Authenticated | Ranked leaderboard for benchmark |
+| POST | `/benchmarks/admin/benchmarks` | Admin or service | Create benchmark |
+| GET | `/benchmarks/admin/benchmarks` | Admin or service | List managed benchmarks |
+| PUT | `/benchmarks/admin/benchmarks/{id}` | Admin or service | Update benchmark |
+| POST | `/benchmarks/admin/benchmarks/metric-preview` | Admin or service | Review the effective catalog |
+| PUT | `/benchmarks/admin/benchmarks/{id}/seal` | Admin or service | Permanently fix the reviewed definition |
 | GET | `/health` | — | Health check |
 
 ---
@@ -85,23 +93,24 @@ seed.py         Run after migrating: the first admin (from required env —
 
 ```
 users
-  id, email, username, password_hash, role (admin|user), created_at
+  id, email, username, password_hash, role (super_admin|admin|service|user), created_at
 
 test_modules          ← synced from bench/modules/ on backend startup
   name (PK), display_name, description,
   params_schema_json (pydantic JSON schema),
-  default_params_json, version
+  default_params_json, metrics_schema_json, version
 
 benchmarks
   id, slug, name, description, version,
-  status (draft|active|archived),
+  status (draft|active|archived), config_hash, is_locked,
+  measurement_only, sealed_digest, metric_catalog_json,
   group_tags (JSONB list of "Top/Mid/Low" paths — display grouping only),
   created_by_user_id → users.id, created_at
 
 benchmark_modules     ← module instances within a benchmark
   id, benchmark_id → benchmarks.id,
   module_name → test_modules.name,
-  params_json (admin-locked), weight, order_index
+  params_json, weight, order_index, metric_configs_json, skip_if_prev_failed
 
 submissions           ← a user's test run
   id, user_id → users.id,
@@ -118,14 +127,17 @@ submissions           ← a user's test run
   source_url          — optional http(s) link (≤500 chars) back to the system
                         that produced the submission; shown on the detail page
   status (queued|running|done|failed|canceled),
+  benchmark_config_hash, execution_snapshot_json,
+  run_attempts, prior_attempts_json,
   score_total, passed, error,
   started_at, finished_at, created_at
 
 submission_runs       ← per-module execution within a submission
   id, submission_id → submissions.id,
-  module_name, params_json,
-  status (pending|running|done|failed),
-  score, passed, metrics_json, error,
+  benchmark_module_id, module_name, params_json,
+  status (pending|running|done|failed|skipped),
+  measurement_json, point_context_json, historical_evidence,
+  score, passed, metrics_json, metric_configs_json, error,
   artifact_path, started_at, finished_at
 ```
 
@@ -146,7 +158,7 @@ bench.modules.MODULE_REGISTRY
 
 ### Auth Flow
 
-1. User registers or logs in → receives JWT with `{sub: user_id, role: "admin"|"user"}`
+1. An interactive login returns a JWT for the authenticated user.
 2. Frontend stores JWT in `localStorage`
 3. Axios interceptor attaches `Authorization: Bearer <token>` to every request
 4. Backend `get_current_user` dependency decodes token, queries `users` table, returns `User` model
@@ -161,61 +173,51 @@ bench.modules.MODULE_REGISTRY
 
 ```
 User submits benchmark
-    → POST /benchmarks/{slug}/submit
-    → FastAPI: create Submission (status=queued)
+    → POST /submissions/benchmarks/{slug}/submit
+    → FastAPI: verify definition, mode, pins and request limits
+        → create queued Submission and one pending SubmissionRun per instance
+        → freeze submission inputs with run IDs, then commit
     → Dramatiq: enqueue run_submission message
-    → Worker (one of P processes): dequeue, run modules sequentially
-        → write heartbeat key to Redis (TTL 60s, re-written every 20s)
-        → get_module(name).run(endpoint, params, output_dir)
-        → write SubmissionRun rows per module
-        → aggregate weighted score → Submission.score_total
-        → delete heartbeat key
+    → Worker: claim heartbeat and database attempt
+        → validate frozen inputs and run modules sequentially
+        → update each SubmissionRun with its status and available evidence
+        → aggregate weighted scores only for native benchmarks
+        → finish the submission and release the heartbeat
 ```
 
-For single-module ad-hoc submissions, the same flow runs with `benchmark_id=NULL`.
+An ad-hoc single-module submission has `benchmark_id=NULL`. The API creates
+a pending run using the module defaults. To customize module parameters beyond
+supported concurrency overrides, create a benchmark.
 
-**Extra params (`extra_params`).** The submit body carries an optional, nested
-`extra_params` object — a forward-compatible bag for submission-level knobs, so
-new options can be added without changing the top-level request shape or the DB
-schema (it is stored as JSONB on `submissions.extra_params`). Today it holds two
-**mutually exclusive** keys (schema-enforced — setting both is a 422):
+**Extra params (`extra_params`).** This JSONB object supports expected
+benchmark and dataset identifiers, as described in the
+[API contract](api/for-autotune.md). Choose at most one concurrency mechanism.
 
-- `concurrency_override` — one integer that overrides the `concurrency` param of
-  **every** module in the run that has one. The API clamps it to
-  `[1, MAX_ALLOWED_CONCURRENCY]` (a `pydantic-settings` value, default 128) on
-  submit; the worker then rebuilds each module's validated params before
-  `run()`, clamping again to that module's own declared range, and logs the
-  effective value per module. The set of modules a value affects is derived live
-  from each module's schema (`TestModule.concurrency_param_name`, which also
-  aliases differently-named fields such as opencompass's `max_workers`) and
-  surfaced as `supports_concurrency_override` on the module/benchmark APIs, so
-  the submit page lists the affected modules automatically. Because the override
-  is a per-submission value applied to freshly-built params (and the few modules
-  that shell concurrency out to env vars save/restore them), it never leaks into
-  later runs on the same long-lived worker process.
-- `module_concurrency_overrides` — the per-module alternative: a
-  `{module_name: int}` map; modules absent from the map keep their configured
-  concurrency. Values get the same two-stage clamp; the submit endpoints 400 on
-  module names not part of the submission. Both mechanisms funnel through one
-  resolution point (`app.core.module_caps.resolve_concurrency_override`) used by
-  the worker (apply + record) and the per-run report on the detail API, so they
-  can never disagree. The submit page renders the choice as a radio group
-  (module defaults / one global value / per-module values).
+- `concurrency_override` — a single integer for every supported module.
+  `supports_concurrency_override` reflects each module's schema, including
+  aliases such as OpenCompass's `max_workers`. The API clamps values to
+  `[1, MAX_ALLOWED_CONCURRENCY]` (default upper limit 128). Applying an
+  override also accounts for each module's own limits and validation rules.
+  Benchmark submissions capture the effective inputs before enqueueing.
+  Check the run's `concurrency_override.effective` and point axes.
+- `module_concurrency_overrides` — a `{module_name: int}` map. Omitted
+  modules keep their configured concurrency. The same limits apply to each
+  occurrence of a matching module. Unknown names return HTTP 400.
+- `bfcl_concurrency_grid` — 2–16 increasing, distinct integer levels in
+  1–128, subject to the server's limit and the total execution budget.
+  Only a benchmark containing one `bfcl_v4` module supports this option.
+  A fixed override cannot also be applied to a BFCL scan.
 
-**Card-normalized TPM.** Perf modules that declare a
-`TestModule.card_norm_baseline` (perf_guidellm, perf_guidellm_sweep,
-replay — all 8) get display-only `*_tpm_card_norm` metrics computed by
-the worker after each run: raw TPM (or TPS × 60) × baseline ÷ total card count
-(`cards_per_machine × machine_count` from the submission's hardware section;
-assumed to be at the baseline when absent). Computed platform-side because the
-bench layer never sees the submission; injected via
-`ModuleResult.extra_display_configs`, so they can't affect scoring/redlines.
-Pure math lives in `app/core/card_normalize.py`. The submission-detail page
-explains them with hover tooltips (`metricTips.*` i18n namespace — the general
-mechanism for metric explanations).
+**Card-normalized TPM.** For supported legacy throughput metrics,
+`app/core/card_normalize.py` uses native TPM when available. It has explicit
+TPS fallbacks, scaled by 60, for selected keys. These conversions apply only
+to those keys. Different metrics can use different time windows or token
+populations. Consult the metric catalog before comparing readings.
 
-To add a future option: add a field to `SubmissionExtraParams`, normalize it in
-`_normalize_extra_params`, and read it where it applies — no migration needed.
+The worker scales these display values by the module's `card_norm_baseline`
+divided by `cards_per_machine × machine_count`, or by 1 for incomplete
+hardware information. The resulting `*_tpm_card_norm` values have no effect
+on scoring or redlines.
 
 **Descriptions (`description_summary` / `description_detail`).** The submit body
 also carries two optional, submitter-authored description fields for the service
@@ -282,13 +284,17 @@ views/
   BenchmarkDetail.vue     Benchmark info + leaderboard
   BenchmarkSubmit.vue     Submit endpoint for a benchmark
   ModuleSubmit.vue        Ad-hoc single module run
-  SubmissionDetail.vue    Polling + per-run metrics
+  SubmissionDetail.vue    Polling, attempt identity and per-run evidence
   MySubmissions.vue      User's submission history
   admin/BenchmarkList.vue Admin benchmark table
   admin/BenchmarkEditor.vue  Create/edit benchmark with module builder
 components/
   LeaderboardTable.vue   Sortable ranked table
-  MetricCard.vue         Score + pass/fail display
+  MetricCatalogPanel.vue  Catalog preview and sealed capabilities
+  MeasurementPoints.vue  Fixed, scanned and historical points
+  ReadingTable.vue       Values, units, statistics and missing reasons
+  ModuleParameters.vue   Effective or stored parameters with secrets masked
+  MetricCard.vue         Native score + pass/fail display
   ModuleParamForm.vue    Dynamic form from JSON schema
   SubmissionCharts.vue   Score + latency bar charts (Chart.js)
 ```
@@ -297,19 +303,30 @@ components/
 - Routes with `meta: { auth: true }` → redirect to `/login` if unauthenticated
 - Routes with `meta: { admin: true }` → redirect to `/benchmarks` if non-admin
 
-**Submission streaming:** `SubmissionDetail.vue` opens an `EventSource` to `GET /submissions/{id}/logs` (SSE via Redis pub/sub) for live run completion events. A 3-second polling fallback ensures reliability even if SSE fails. After completion, `SubmissionCharts.vue` renders per-module score and latency charts using Chart.js.
+**Submission streaming.** While queued or running, `SubmissionDetail.vue`
+shows provisional progress from `GET /submissions/{id}/logs` via SSE.
+Polling `GET /submissions/{id}` every three seconds supplies the stored
+attempt, status and evidence. A completion event requests a fresh read.
+A new attempt clears prior live progress. Only completed native submissions
+show score charts.
 
 ---
 
 ## Key Design Decisions
 
-### 1. Module params locked at benchmark level
+### 1. Benchmark definitions and execution snapshots
 
-Users only supply their endpoint URL, model name, and API key. Module hyperparameters (concurrency, timeouts, etc.) are admin-defined and immutable per benchmark. This ensures fair, reproducible comparisons across all submissions.
+A sealed definition fixes modules, effective defaults, version and the metric
+catalog captured at publication. Older seals can lack a catalog. The API
+freezes execution inputs before enqueueing a benchmark submission. Accepted
+concurrency overrides or a standalone BFCL grid belong to that submission.
+The worker validates its implementation and frozen inputs. Each occurrence of
+a module has a separate run ID, linked to the measurement plan by the manifest.
+See the [API contract](api/for-autotune.md) for result identity and point semantics.
 
 ### 2. Bench module layer is a pure library
 
-`bench/modules/` has zero platform dependencies. It can be unit-tested in isolation (`pytest tests/modules/`), run standalone, and is imported as a library by the Dramatiq worker. Adding a new test type requires only dropping a new file into `bench/modules/` and restarting the backend.
+`bench/modules/` has zero platform dependencies. It can be unit-tested in isolation (`pytest tests/modules/`), run standalone, and is imported as a library by the Dramatiq worker. Register new modules and their [measurement producers](../packages/metric-schema/README.md) and roll out compatible API and worker images together.
 
 ### 3. Async everywhere on the hot path
 
@@ -325,7 +342,11 @@ Python `enum.Enum` members are `ADMIN`/`USER` but PostgreSQL stores lowercase `"
 
 ### 6. Weighted score aggregation
 
-Benchmark `score_total = Σ(module_score × module_weight) / Σ(weights)`. Weights sum to 1.0 (enforced by frontend form validation). Individual module scores are normalized 0.0–1.0 by each module's own scoring logic.
+The native editor requires weights to sum to 1.0. Native scoring uses
+`score_total = Σ(module_score × module_weight) / Σ(weights)`. A skipped
+module contributes no weight and prevents the submission from passing. Some
+formulas allow scores above 1. In measurement-only mode LLMBench stores observations
+without native scores, redlines, skip chains or a leaderboard entry.
 
 ### 7. Fernet encryption for API keys
 
@@ -383,17 +404,16 @@ fsync'd and `os.replace`d onto `latest.json`. A reader sees the old build or the
 new one — never a partial file, never a pointer to a dataset that isn't fully on
 disk.
 
-**A run pins one build, before the module starts.** `_resolve_dataset_feed` in
-the worker resolves the profile once — at the start of *that module*, not at
-submission start, so a replay queued behind a 16h opencompass run resolves when
-it actually begins — rewrites `dataset_path`, and records the build on
-`run.params_json['dataset_resolved']`. This is not a convenience: `ReplayTest`
-re-opens its dataset by path several times per run (a sizing pass, the bounded
-preflight scan, and every `make_iter()` in the streaming dispatch), so a publish
-landing between two passes would otherwise have the run *size* against one
-dataset and *replay* another. Pinning makes a mid-run publish a non-event, and
-the recorded provenance is what makes a rotating dataset acceptable at all — any
-score can be traced to the exact bytes behind it.
+**A benchmark submission selects the build before enqueueing.**
+`freeze_submission` resolves the current profile pointer and records the
+build ID, filename, size and content digest in the execution snapshot.
+`_resolve_dataset_feed` in the worker opens that saved build when the module
+starts. A later publication cannot replace the requested data. The worker
+creates a pin, verifies the uncompressed content digest, rewrites
+`dataset_path` and records the provenance in
+`run.params_json['dataset_resolved']`. Missing input, a failed pin or a
+content mismatch stops that execution. A managed frozen dataset also has
+its digest verified before use.
 
 The pin is a **hard link** into `pins/`, and the run reads from that path. A
 replay can run for hours, and retention deleting `builds/<id>.jsonl` between two
@@ -426,9 +446,8 @@ young enough that a run may have just resolved it.
 `max_age_hours` still runs; the worker logs a warning, the run records
 `stale: true`, and the admin page shows the profile amber. Availability was the
 deliberate choice — the mitigation is provenance and visibility, not refusal.
-A *missing* feed (nothing ever published) does fail the run, loudly: quietly
-replaying some other fixed file would produce a plausible number that means
-nothing.
+The submission API rejects a profile without a verifiable build before
+queueing the job.
 
 Collected records carry the request and `resp_meta.usage`; response bodies are
 dropped and credential headers stripped, so continuously mirroring production
@@ -490,7 +509,7 @@ says so before you save).
 ```
 llm-bench/
   bench/
-    modules/             MODULE_REGISTRY and the nine modules (one file each)
+    modules/             MODULE_REGISTRY and module implementations
     tests/               The test implementations the modules drive
                          (functional/ → the functional_acceptance 10+46
                           checks; see docs/functional-acceptance-checks.md)

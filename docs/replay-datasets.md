@@ -70,7 +70,8 @@ not the contract.
 Admins manage every profile. A **service account**, which is how another
 platform such as LLM AutoTune signs in, reads every profile and build,
 triggers builds, and creates profiles of its own: it edits, probes and deletes
-only the ones it created, as with benchmarks. Freezing datasets is admin-only.
+only the ones it created, as with benchmarks. It can also freeze ready
+builds of its own profiles. Downloads and imports require an administrator.
 
 ```bash
 API=http://localhost:8080/api          # through the frontend; see the README
@@ -281,9 +282,12 @@ gunzip -c <file>.jsonl.gz | sha256sum     # matches
 sha256sum <file>.jsonl.gz                 # does NOT match
 ```
 
-It identifies the dataset; it is not an enforced integrity check. Resolution
-verifies file *size*, because re-hashing hundreds of MB before every run is not
-worth it.
+For benchmark submissions, LLMBench records the selected rolling build or
+managed frozen dataset and checks the uncompressed content digest before
+replay. If the content has changed, the worker fails the execution.
+To require a particular dataset at submission, supply its full digest in
+`extra_params.expected_dataset_sha256` when the benchmark has a single
+verifiable dataset.
 
 ### Load reading
 
@@ -589,9 +593,10 @@ Compare `equivalent_tpm` only between runs of the same dataset.
 
 ## 7. Submit and trace the result
 
-Submit as normal (`POST /benchmarks/{slug}/submit`). Then
-`GET /submissions/{id}` shows which dataset that run actually replayed, in two
-places:
+Use `POST /submissions/benchmarks/{slug}/submit`. The API selects the rolling
+build before enqueueing the job. After the worker opens it, check
+`GET /submissions/{id}`. A native run can show both provenance and display
+metrics, as in this excerpt.
 
 ```json
 "runs": [{
@@ -617,23 +622,16 @@ places:
 `dataset_id` / `dataset_sha256` are also display metrics, so they show on the
 submission page next to the numbers.
 
-**Why this matters for a rolling dataset:** two submissions started minutes
-apart can legitimately replay different builds. Scores are only directly
-comparable between runs whose `dataset_id` matches. To freeze a benchmark on
-one dataset, set `dataset_source: "fixed"` and paste `dataset_resolved.path`
-(the `builds/` path, not the pin).
-
-`pinned_path` differs from `path` on purpose: the run reads a hard link held
-for its lifetime, so retention cannot delete the dataset mid-replay.
+Two nearby submissions can select different rolling builds. Compare the full
+digest from `dataset_resolved` when checking dataset identity. The display
+metric can be abbreviated. `pinned_path` is a temporary hard link that protects
+the running replay. Retention can remove the original `builds/` file later.
 
 ## 8. Freeze a build into a static dataset (make a comparison reproducible)
 
-A rolling build is **not permanent**: once `keep_builds` newer builds exist and
-it is past `min_retain_hours`, retention deletes it. So pasting a build's
-`builds/…` path into a `dataset_source=fixed` benchmark works today and 404s
-next week — at which point the replay module silently falls back to the worker's
-default dataset. To pin a comparison to one exact dataset that never changes,
-**freeze** the build instead:
+To reuse one build across comparisons, freeze it and use the returned
+`path`. Avoid copying a temporary pin or rolling build path into a fixed
+benchmark. Neither path is permanent.
 
 ```bash
 # Freeze build row {build_row_id} of profile {id} under a slug you choose.
@@ -653,8 +651,8 @@ What freezing does, and why it is safe:
   looks there, the profile can be deleted, the whole `auto/` tree can be swept —
   the frozen file survives all of it. When the filesystem refuses to link, it
   falls back to a byte-faithful copy.
-- Freezing is **create-once**: a second freeze onto the same name is a 409, so a
-  frozen dataset is genuinely immutable.
+- Repeating the same freeze as the same owner returns the existing sample.
+  Reusing a name with a different owner, source build or digest returns 409.
 - The returned `path` is what you paste into a **`dataset_source=fixed`**
   benchmark's `dataset_path`. Gzip works identically on `fixed` and `auto` —
   both go through the same extension-dispatched loader — so a `.jsonl.gz` frozen
@@ -669,12 +667,21 @@ List and delete them:
 curl -sS "$API/replay-datasets/frozen" -H "$AUTH"
 # → {"frozen":[{"name":"acceptance-2026-q3","path":"…","records":2000,
 #              "used_by":["Q3 GLM-5 acceptance"], …}], "collector_configured":true}
-
-# Delete refuses (409) while a fixed benchmark still points at it — deleting it
-# would make that benchmark fall back to the default dataset. Force past it only
-# once you have repointed those benchmarks.
-curl -sS -X DELETE "$API/replay-datasets/frozen/acceptance-2026-q3?force=true" -H "$AUTH"
 ```
+
+After checking ownership and references, use
+`DELETE /replay-datasets/frozen/{name}` to remove an unused sample.
+Queued or running submissions and unarchived benchmark references block
+deletion with 409. The old `force` query parameter cannot override this.
+
+An automation client retiring its own sealed definitions can use
+`POST /replay-datasets/frozen/{name}/release`. Supply `source_profile`,
+`source_build_id`, the full `sha256` and a `benchmarks` array of matching
+`{id, digest}` references, using each definition's `sealed_digest`.
+The service archives the named, matching definitions before removal.
+Archive and removal can complete separately. If a collector failure
+interrupts removal, check the state and retry the same release. This route
+applies to frozen samples from builds. Uploaded datasets use the delete route.
 
 Freezing needs the collector (it is the writer of the datasets volume);
 **listing does not** — it reads the volume directly, so the frozen inventory is
@@ -686,10 +693,9 @@ import) has the backend delete the files itself.
 
 ## 9. Download a build's dataset file
 
-Every build in the history can be pulled down as the exact file the workers
-replay — same gzip, same bytes, same `sha256` the build row reports. Useful for
-inspecting what a run actually saw, or for replaying a production sample
-somewhere else.
+An administrator can download the file for a ready build while it remains
+on the datasets volume. The SHA-256 on the build row covers its uncompressed
+contents.
 
 ```bash
 curl -sS -L -OJ \
