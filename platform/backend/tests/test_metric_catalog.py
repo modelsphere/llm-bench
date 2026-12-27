@@ -206,3 +206,40 @@ def test_descriptor_defaults_unknown_empty_and_effective_params(monkeypatch):
         staticmethod(lambda p: ModuleMetrics(capabilities=[])),
     )
     assert describe("replay").capabilities == []
+
+
+def test_offline_author_example_matches_worker(monkeypatch, tmp_path):
+    from bench.examples.measurements import ExactMatch, example
+    from test_scan_measurements import exercise
+
+    monkeypatch.setitem(MODULE_REGISTRY, ExactMatch.name, ExactMatch)
+    descriptor = ExactMatch.descriptor()
+    assert [c["id"] for c in descriptor["capabilities"]] == ["accuracy", "example_match.cases"]
+
+    def check(**config):
+        detail = exercise(monkeypatch, tmp_path, ExactMatch.name, config, only=True)
+        assert detail["status"] == "done" and detail["passed"] is None
+        payload = detail["runs"][0]["measurement"]
+        assert payload == example(**config).payload()
+        return payload["points"]
+
+    fixed = check(concurrency=4)
+    assert len(fixed) == 1 and fixed[0]["axes"] == {"concurrency": 4}
+    assert [r["id"] for r in fixed[0]["readings"]] == ["accuracy", "example_match.cases"]
+    grid = check(levels=[1, 2], collect_timing=True)
+    assert [p["axes"] for p in grid] == [{"concurrency": 1}, {"concurrency": 2}]
+    assert grid[0]["readings"][-1]["value"] == 42.0
+    assert grid[1]["readings"][-1] == {
+        "id": "ttft", "stat": "mean", "value": None, "reason": "no_stream_timing",
+    }
+    with pytest.raises(ValueError, match="grid levels must strictly increase"):
+        example(levels=[2, 1])
+
+
+def test_undefined_extension_names_the_missing_definition_locally(monkeypatch):
+    from bench.examples.measurements import ExactMatch, example
+
+    monkeypatch.setitem(MODULE_REGISTRY, ExactMatch.name, ExactMatch)
+    monkeypatch.setattr(ExactMatch, "metric_definitions", ())
+    with pytest.raises(ValueError, match=r"undefined metric example_match\.cases"):
+        example()

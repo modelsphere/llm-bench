@@ -166,8 +166,12 @@ curl -s "$BASE/submissions/42" \
 
 - `GET /modules/{name}` — Get a single module descriptor.
   Each `ModuleDescriptor` has: `name`, `display_name`, `description`, `params_schema`,
-  `default_params`, `metrics_schema`, plus lifecycle flags `deprecated` (bool) and
-  `deprecation_note` (string).
+  `default_params` and `metrics_schema`. The latter groups native `metrics_descriptors`
+  and `default_metric_configs`. Top-level `axes` and `capabilities` describe structured
+  measurements for the default inputs. Preview the configured benchmark for its
+  actual catalog. See [the offline module example](../packages/metric-schema/README.md#try-a-module-offline).
+  Additional flags include `supports_concurrency_override`, `supports_dataset_feed`,
+  `deprecated` and `deprecation_note`.
 
 ### Benchmarks (Requires login)
 

@@ -47,6 +47,9 @@ def describe_modules(modules) -> tuple[MetricCatalog, list[dict]]:
     definitions = registry(tuple(extensions.values()))
     used = {cap.id for instance in instances for cap in instance.capabilities or []}
     catalog = MetricCatalog(
-        definitions=[definitions[k] for k in sorted(used)], instances=instances
+        # Let MetricCatalog identify undefined capability IDs with its normal
+        # validation error, instead of raising a dict lookup error here.
+        definitions=[definitions[k] for k in sorted(used) if k in definitions],
+        instances=instances,
     )
     return catalog, inputs
