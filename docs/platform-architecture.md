@@ -211,6 +211,8 @@ benchmark and dataset identifiers, as described in the
 - `bfcl_concurrency_grid` — 2–16 increasing, distinct integer levels in
   1–128, subject to the server's limit and the total execution budget.
   Only a benchmark containing one `bfcl_v4` module supports this option.
+  Omitting the submission grid keeps the module's `concurrency_grid`.
+  For a single fixed point, use a benchmark without a configured grid.
   A fixed override cannot also be applied to a BFCL scan.
 
 **Card-normalized TPM.** For supported legacy throughput metrics,

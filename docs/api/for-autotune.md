@@ -106,7 +106,7 @@ it. Never fall back to POST after an ambiguous PUT.
 | `expected_benchmark_digest` | Full `sealed_digest` for a sealed definition |
 | `expected_measurement_only` | The reviewed boolean mode |
 | `expected_dataset_sha256` | Optional full 64-character digest when pinning a single verifiable build or frozen dataset |
-| `bfcl_concurrency_grid` | Optional array such as `[1,3,8]` for a standalone BFCL benchmark. Use 2–16 strictly increasing integers from 1 to 128 within the server limit and total time budget. |
+| `bfcl_concurrency_grid` | Optional array such as `[1,3,8]` for a standalone BFCL benchmark. Use 2–16 strictly increasing integers from 1 to 128 within the server limit and total time budget. Omitting this override keeps the benchmark’s own grid if one is configured. |
 
 Choose at most one concurrency mechanism. A single `concurrency_override` or
 a `module_concurrency_overrides` map keyed by module name can override a fixed

@@ -139,6 +139,21 @@ def test_bfcl_grid_is_submission_local(monkeypatch):
     assert bench.modules[0].params_json == {"concurrency": 3}
 
 
+def test_bfcl_clearing_a_submission_override_keeps_the_benchmark_grid(monkeypatch):
+    params = {"concurrency": 3, "concurrency_grid": [1, 4]}
+    bench = make_bench(("bfcl_v4", dict(params)))
+    custom, scan = submit(monkeypatch, bench, bfcl_concurrency_grid=[2, 8])
+    # Hub's bfcl_sweep: null removes the entry-level override from the request.
+    default, restored = submit(monkeypatch, bench)
+    assert submitted_modules(default, restored)[0].params_json["concurrency_grid"] == [1, 4]
+    assert restored[0].params_json["concurrency_grid"] == [1, 4]
+    assert submitted_modules(custom, scan)[0].params_json["concurrency_grid"] == [2, 8]
+    before, after = custom.execution_snapshot_json, default.execution_snapshot_json
+    assert before["benchmark_digest"] == after["benchmark_digest"]
+    assert before["execution_digest"] != after["execution_digest"]
+    assert bench.modules[0].params_json == params
+
+
 def test_snapshot_has_no_plaintext_judge_key(monkeypatch):
     key = "test-judge-credential"
     sub, runs = submit(monkeypatch, make_bench(("replay", {"judge_api_key": key, "judge_api_url": "http://test/v1", "judge_model": "m"})))
