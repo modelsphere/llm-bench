@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi } from '@/api/client'
+import { currentSession, tabToken } from '@/stores/session'
 
 interface User {
   id: number
@@ -10,7 +11,7 @@ interface User {
 }
 
 export const useAuthStore = defineStore('auth', () => {
-  const token = ref<string | null>(localStorage.getItem('token'))
+  const token = tabToken
   const user = ref<User | null>(JSON.parse(localStorage.getItem('user') || 'null'))
 
   const isAuthenticated = computed(() => !!token.value)
@@ -23,6 +24,7 @@ export const useAuthStore = defineStore('auth', () => {
   // Replace just the token, keeping the current user. Used after change-password,
   // which invalidates older tokens and hands back a fresh one for this session.
   function setToken(newToken: string) {
+    if (!currentSession()) return
     token.value = newToken
     localStorage.setItem('token', newToken)
   }
@@ -32,12 +34,12 @@ export const useAuthStore = defineStore('auth', () => {
     if (!session) return
     try {
       const { data } = await authApi.me()
-      if (token.value !== session || localStorage.getItem('token') !== session) return
+      if (token.value !== session || !currentSession()) return
       user.value = { id: data.id, email: data.email, username: data.username, role: data.role as User['role'] }
       localStorage.setItem('user', JSON.stringify(user.value))
       profileUnavailable.value = false
     } catch (e: any) {
-      if (token.value !== session) return
+      if (token.value !== session || e.code === 'ERR_CANCELED') return
       if (e.response?.status === 401) logout()
       else profileUnavailable.value = true
     }
@@ -45,6 +47,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function startSession(accessToken: string) {
     // The identity endpoint requires the new token. Cache only a real profile.
+    if (!currentSession()) return
     user.value = null
     localStorage.removeItem('user')
     setToken(accessToken)
@@ -63,11 +66,13 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function logout() {
+    if (currentSession()) {
+      localStorage.removeItem('token')
+      localStorage.removeItem('user')
+    }
     profileUnavailable.value = false
     token.value = null
     user.value = null
-    localStorage.removeItem('token')
-    localStorage.removeItem('user')
   }
 
   return { token, user, profileUnavailable, isAuthenticated, isAdmin, isSuperAdmin, setToken, login, register, logout, fetchMe }

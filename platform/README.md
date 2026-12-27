@@ -128,6 +128,11 @@ The platform exposes a REST API for queries and submissions. All endpoints retur
 
 ### Authentication
 
+Browser tabs share the same sign-in. If another tab signs out or changes the
+session, private pages close their live streams and return to the benchmark
+list or sign-in page. Unsaved form entries are discarded. Password recovery
+links stay on their original URL.
+
 - `POST /auth/register` — Register a new user (`username` ≥ 3 chars, `password` ≥ 8 chars). Returns `201`.
   A duplicate email or username returns `409`. If you already have an account,
   sign in with its email or request a password reset.

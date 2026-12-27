@@ -1,5 +1,6 @@
 import type { Measurement, HistoricalEvidence, MeasurementBinding } from '@/utils/measurements'
-import axios from 'axios'
+import axios, { CanceledError, type AxiosRequestConfig } from 'axios'
+import { currentSession, tabToken } from '@/stores/session'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
@@ -8,14 +9,18 @@ export const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
-// Inject JWT token on every request
+// Bind the session at call time. Axios otherwise defers this interceptor
+// to a microtask that can run after a token change.
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token')
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
-  }
+  if (!currentSession()) throw new CanceledError('Session changed')
+  if (tabToken.value) config.headers.Authorization = `Bearer ${tabToken.value}`
   return config
-})
+}, error => { throw error }, { synchronous: true })
+
+function belongsToSession(config: AxiosRequestConfig) {
+  const authorization = tabToken.value ? `Bearer ${tabToken.value}` : undefined
+  return currentSession() && config.headers?.Authorization === authorization
+}
 
 // Redirect to login on 401 — the session (token) is dead or missing.
 //
@@ -25,8 +30,13 @@ api.interceptors.request.use((config) => {
 // like a silent no-op). No other auth endpoint returns a user-facing 401:
 // change-password uses 400 for a wrong current password.
 api.interceptors.response.use(
-  (res) => res,
+  (res) => {
+    if (!belongsToSession(res.config)) throw new CanceledError('Session changed')
+    return res
+  },
   (err) => {
+    // In particular, an old 401 must not sign out the new session.
+    if (err.config && !belongsToSession(err.config)) throw new CanceledError('Session changed')
     const isLoginAttempt = (err.config?.url || '').endsWith('/auth/login')
     if (err.response?.status === 401 && !isLoginAttempt) {
       localStorage.removeItem('token')
@@ -651,7 +661,8 @@ export const replayDatasetsApi = {
   // buffered into a Blob. That rules out the Authorization header, hence the
   // ?token= the endpoint accepts — the same trade the SSE log stream makes.
   buildDownloadUrl(profileId: number, buildRowId: number) {
-    const token = localStorage.getItem('token') || ''
+    const token = tabToken.value
+    if (!token || !currentSession()) return undefined
     return `${API_BASE}/replay-datasets/profiles/${profileId}/builds/${buildRowId}`
       + `/download?token=${encodeURIComponent(token)}`
   },
@@ -665,7 +676,8 @@ export const replayDatasetsApi = {
   },
   // A direct link, for the same reason as buildDownloadUrl.
   frozenDownloadUrl(name: string) {
-    const token = localStorage.getItem('token') || ''
+    const token = tabToken.value
+    if (!token || !currentSession()) return undefined
     return `${API_BASE}/replay-datasets/frozen/${encodeURIComponent(name)}`
       + `/download?token=${encodeURIComponent(token)}`
   },

@@ -9,7 +9,7 @@ import { returnPath } from '../src/utils/auth.ts'
 
 const storage = new Map()
 const profile = { id: 7, email: 'reader@example.com', username: 'reader', role: 'user' }
-let server, authApi, useAuthStore
+let server, authApi, useAuthStore, tabToken
 
 before(async () => {
   globalThis.localStorage = {
@@ -23,12 +23,14 @@ before(async () => {
     optimizeDeps: { noDiscovery: true, include: [] },
     appType: 'custom',
   })
+  tabToken = (await server.ssrLoadModule('/src/stores/session.ts')).tabToken
   useAuthStore = (await server.ssrLoadModule('/src/stores/auth.ts')).useAuthStore
   authApi = (await server.ssrLoadModule('/src/api/client.ts')).authApi
 })
 
 beforeEach(() => {
   storage.clear()
+  tabToken.value = null
   authApi.login = authApi.register = async () => ({ data: { access_token: 'test-session', role: 'user' } })
   authApi.me = async () => ({ data: profile })
 })
@@ -82,7 +84,7 @@ test('return paths preserve query and fragment but reject external or ambiguous 
 
 test('reset form explains the cached session and offers recovery for incomplete links', async () => {
   storage.set('locale', 'en')
-  storage.set('token', 'cached-session')
+  useAuthStore(createPinia()).setToken('cached-session')
   const { default: Reset } = await server.ssrLoadModule('/src/views/ResetPassword.vue')
   const { i18n } = await server.ssrLoadModule('/src/i18n.ts')
   async function render(path) {
@@ -102,4 +104,96 @@ test('reset form explains the cached session and offers recovery for incomplete 
     assert.match(invalid, /href="\/forgot-password"/)
     assert.doesNotMatch(invalid, /type="password"/)
   }
+})
+
+test('a tab with a replaced session sends no requests or download links under the new identity', async () => {
+  const auth = useAuthStore(createPinia())
+  await auth.login(profile.email, 'fixture')
+  const { api, replayDatasetsApi } = await server.ssrLoadModule('/src/api/client.ts')
+  storage.set('token', 'different-session')
+  let dispatched = 0
+  const adapter = async config => {
+    dispatched++
+    return { data: {}, status: 200, config }
+  }
+  const result = await api.get('/submissions/me', { adapter }).catch(error => error.code)
+  assert.equal(dispatched, 0)
+  assert.equal(result, 'ERR_CANCELED')
+  assert.equal(replayDatasetsApi.frozenDownloadUrl('example'), undefined)
+  assert.equal(replayDatasetsApi.buildDownloadUrl(1, 2), undefined)
+  auth.logout()
+  assert.equal(localStorage.getItem('token'), 'different-session')
+})
+
+for (const status of [200, 401]) {
+  test('a late HTTP ' + status + ' belongs only to the session that requested it', async () => {
+    const auth = useAuthStore(createPinia())
+    await auth.login(profile.email, 'fixture')
+    const { api } = await server.ssrLoadModule('/src/api/client.ts')
+    const adapter = async config => {
+      assert.equal(config.headers.Authorization, 'Bearer test-session')
+      storage.set('token', 'different-session')
+      storage.set('user', JSON.stringify({ id: 19 }))
+      if (status === 401) throw { config, response: { status } }
+      return { data: { id: 7 }, status, config }
+    }
+    const result = await api.get('/auth/me', { adapter }).catch(error => error.code)
+    assert.equal(localStorage.getItem('token'), 'different-session')
+    assert.equal(JSON.parse(localStorage.getItem('user')).id, 19)
+    assert.equal(result, 'ERR_CANCELED')
+  })
+}
+
+test('an active session still handles a network error and then its own 401 normally', async () => {
+  const auth = useAuthStore(createPinia())
+  await auth.login(profile.email, 'fixture')
+  const { api } = await server.ssrLoadModule('/src/api/client.ts')
+  const failure = status => async config => { throw { config, response: { status } } }
+  const calls = []
+  const original = globalThis.window
+  globalThis.window = {
+    location: {
+      pathname: '/submissions/7', search: '?from=me', hash: '#run-8',
+      replace: url => calls.push(url),
+    },
+  }
+  try {
+    await assert.rejects(api.get('/auth/me', { adapter: failure(503) }))
+    assert.equal(localStorage.getItem('token'), 'test-session')
+    assert.deepEqual(calls, [])
+    await assert.rejects(api.get('/auth/me', { adapter: failure(401) }))
+    assert.equal(localStorage.getItem('token'), null)
+    assert.deepEqual(calls, ['/login?redirect=' + encodeURIComponent('/submissions/7?from=me#run-8')])
+  } finally {
+    if (original === undefined) delete globalThis.window
+    else globalThis.window = original
+  }
+})
+
+test('a late 401 cannot clear a replacement token in the same tab', async () => {
+  const auth = useAuthStore(createPinia())
+  await auth.login(profile.email, 'fixture')
+  const { api } = await server.ssrLoadModule('/src/api/client.ts')
+  const adapter = async config => {
+    auth.setToken('replacement')
+    throw { config, response: { status: 401 } }
+  }
+  await assert.rejects(api.get('/auth/me', { adapter }), { code: 'ERR_CANCELED' })
+  assert.equal(localStorage.getItem('token'), 'replacement')
+  assert.equal(auth.user.id, 7)
+})
+
+test('a request cannot pick up a token installed after the call', async () => {
+  const auth = useAuthStore(createPinia())
+  await auth.login(profile.email, 'fixture')
+  const { api } = await server.ssrLoadModule('/src/api/client.ts')
+  let dispatchedAs
+  const request = api.get('/auth/me', { adapter: async config => {
+    dispatchedAs = config.headers.Authorization
+    return { data: profile, status: 200, config }
+  } })
+  auth.setToken('replacement')
+  const result = await request.catch(error => error.code)
+  assert.notEqual(dispatchedAs, 'Bearer replacement')
+  assert.equal(result, 'ERR_CANCELED')
 })

@@ -390,6 +390,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSubmissionsStore } from '@/stores/submissions'
 import { useAuthStore } from '@/stores/auth'
+import { currentSession } from '@/stores/session'
 import HelpTip from '@/components/HelpTip.vue'
 import ModuleParameters from '@/components/ModuleParameters.vue'
 import MeasurementPoints from '@/components/MeasurementPoints.vue'
@@ -447,7 +448,7 @@ const overallProgress = computed(() =>
   submission.value ? progressFraction(submission.value, moduleProgress.value) : 0)
 
 const sseUrl = computed(() => {
-  const token = localStorage.getItem('token')
+  const token = auth.token
   return `${import.meta.env.VITE_API_URL || '/api'}/submissions/${id.value}/logs${token ? `?token=${token}` : ''}`
 })
 
@@ -511,11 +512,13 @@ let eventSource: EventSource | null = null
 
 function connectSSE() {
   disconnectSSE()
+  if (!auth.token || !currentSession()) return
   try {
     const source = new EventSource(sseUrl.value)
     eventSource = source
     source.onmessage = (e) => {
       if (source !== eventSource) return
+      if (!currentSession()) return disconnectSSE()
       try {
         const data = JSON.parse(e.data)
         if (data.event === 'connected') return
