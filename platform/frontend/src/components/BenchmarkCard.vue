@@ -5,6 +5,10 @@
         <div>
           <h2 class="text-lg font-semibold text-gray-900">
             {{ benchmark.name }}
+            <span v-if="benchmark.measurement_only" class="text-xs text-indigo-700">
+              {{ $t('evidence.only') }}
+              <span v-if="!benchmark.sealed_digest"> · {{ $t('definition.unsealed') }}</span>
+            </span>
             <span class="ml-1 text-sm font-normal text-gray-400" :title="$t('benchList.idTip')">#{{ benchmark.id }}</span>
           </h2>
           <p class="text-xs text-gray-400 font-mono">{{ benchmark.slug }}</p>
@@ -43,8 +47,8 @@
           v-for="(tag, i) in moduleTags.slice(0, MODULE_TAG_CAP)"
           :key="i"
           class="inline-flex items-center px-2 py-0.5 rounded text-xs bg-gray-100 text-gray-600"
-          :class="{ 'opacity-40': tag.weight === 0 }"
-          :title="tag.weight === 0 ? $t('benchList.weight0Tip', { label: tag.label }) : tag.label"
+          :class="{ 'opacity-40': !benchmark.measurement_only && tag.weight === 0 }"
+          :title="!benchmark.measurement_only && tag.weight === 0 ? $t('benchList.weight0Tip', { label: tag.label }) : tag.label"
         >
           {{ tag.label }}
         </span>
@@ -56,7 +60,7 @@
         :to="`/benchmarks/${benchmark.slug}`"
         class="mt-auto block w-full text-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700"
       >
-        {{ $t('benchList.viewSubmit') }}
+        {{ benchmark.measurement_only && !benchmark.sealed_digest ? $t('evidence.view') : $t('benchList.viewSubmit') }}
       </router-link>
     </div>
   </div>

@@ -1,20 +1,20 @@
 <template>
   <div class="space-y-4">
     <div v-for="(rawSchema, key) in schemaProperties" :key="key" class="form-field">
-      <label :for="String(key)" class="block text-sm font-medium text-gray-700">
+      <label :for="prefix + key" class="block text-sm font-medium text-gray-700">
         {{ rawSchema.title || key }}
-        <span v-if="!required.includes(key)" class="text-gray-400 font-normal">(optional)</span>
+        <span v-if="!required.includes(key)" class="text-gray-400 font-normal">{{ $t('submit.optional') }}</span>
       </label>
 
       <!-- string (including Optional[str] resolved from anyOf) -->
       <input
         v-if="resolvedType(rawSchema) === 'string' && !rawSchema.enum"
-        :id="String(key)"
+        :id="prefix + key"
         v-model="values[key]"
         :type="isSecretField(String(key)) ? 'password' : 'text'"
         :autocomplete="isSecretField(String(key)) ? 'new-password' : undefined"
-        :list="suggestionsFor(String(key)).length ? `${String(key)}-suggestions` : undefined"
-        :placeholder="isOptional(rawSchema) ? 'leave blank to omit' : ''"
+        :list="suggestionsFor(String(key)).length ? `${prefix}${key}-suggestions` : undefined"
+        :placeholder="isOptional(rawSchema) ? $t('moduleView.omit') : ''"
         class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
       />
       <!-- Known-good values for a free-text param, offered as a datalist rather
@@ -23,7 +23,7 @@
            recognise. A datalist suggests without constraining. -->
       <datalist
         v-if="resolvedType(rawSchema) === 'string' && !rawSchema.enum && suggestionsFor(String(key)).length"
-        :id="`${String(key)}-suggestions`"
+        :id="`${prefix}${key}-suggestions`"
       >
         <option v-for="opt in suggestionsFor(String(key))" :key="opt" :value="opt" />
       </datalist>
@@ -31,7 +31,7 @@
         v-if="resolvedType(rawSchema) === 'string' && !rawSchema.enum && suggestionsFor(String(key)).length"
         class="mt-1 text-xs text-gray-500"
       >
-        {{ suggestionsFor(String(key)).length }} available:
+        {{ $t('moduleView.suggestions', { count: suggestionsFor(String(key)).length }) }}
         <button
           v-for="opt in suggestionsFor(String(key)).slice(0, 6)"
           :key="opt"
@@ -44,8 +44,9 @@
       <!-- number / integer -->
       <input
         v-else-if="resolvedType(rawSchema) === 'number' || resolvedType(rawSchema) === 'integer'"
-        :id="String(key)"
-        v-model.number="values[key]"
+        :id="prefix + key"
+        :value="values[key]"
+        @input="updateNumber($event, String(key), rawSchema)"
         type="number"
         :step="resolvedType(rawSchema) === 'integer' ? 1 : 'any'"
         class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
@@ -54,7 +55,7 @@
       <!-- boolean -->
       <input
         v-else-if="resolvedType(rawSchema) === 'boolean'"
-        :id="String(key)"
+        :id="prefix + key"
         v-model="values[key]"
         type="checkbox"
         class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
@@ -63,7 +64,7 @@
       <!-- string enum / select -->
       <select
         v-else-if="rawSchema.enum"
-        :id="String(key)"
+        :id="prefix + key"
         v-model="values[key]"
         class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
       >
@@ -98,26 +99,31 @@
       <!-- array of free-form strings — newline-separated textarea -->
       <div v-else-if="resolvedType(rawSchema) === 'array'">
         <textarea
-          :id="String(key)"
+          :id="prefix + key"
           v-model="textBuffers[key]"
           @blur="syncTextToArray(String(key))"
           rows="3"
-          placeholder="one value per line"
+          :placeholder="$t('paramForm.onePerLine')"
           class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm font-mono text-xs"
         />
         <p class="mt-1 text-xs text-gray-400">{{ $t('paramForm.onePerLine') }}</p>
       </div>
 
-      <p v-if="rawSchema.description || defaultHint(rawSchema)" class="mt-1 text-xs text-gray-400">
+      <p v-if="rawSchema.description || defaultHint(rawSchema, key)" class="mt-1 text-xs text-gray-400">
         {{ rawSchema.description }}
-        <span v-if="defaultHint(rawSchema)" class="text-gray-400">{{ defaultHint(rawSchema) }}</span>
+        <span v-if="defaultHint(rawSchema, key)" class="text-gray-400">{{ defaultHint(rawSchema, key) }}</span>
       </p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { computed, ref, useId, watch } from 'vue'
+import { arrayInput, isSecretField } from '@/utils/moduleParameters'
+
+const prefix = useId() + '-'
+const { t } = useI18n()
 
 const props = defineProps<{
   schema: Record<string, any>
@@ -214,15 +220,9 @@ function initTextBuffers() {
 }
 initTextBuffers()
 
-/**
- * Credential-carrying params (judge_api_key etc.) render as password inputs so
- * the value isn't shoulder-surfable / screenshot-leakable. Same name-suffix
- * convention as the backend's redaction (app/core/param_secrets.py).
- */
-const SECRET_FIELD_RE = /(api_key|apikey|api_token|access_token|secret|password)$/i
-
-function isSecretField(key: string): boolean {
-  return SECRET_FIELD_RE.test(key)
+function updateNumber(event: Event, key: string, schema: Record<string, any>) {
+  const input = event.target as HTMLInputElement
+  values.value[key] = input.value === '' && isOptional(schema) ? null : input.value === '' ? '' : input.valueAsNumber
 }
 
 /**
@@ -246,10 +246,10 @@ function isOptional(schema: Record<string, any>): boolean {
  * Trailing "(default: X)" on the help text, so the shipped value stays visible
  * after an admin overrides the field and can be restored by hand.
  */
-function defaultHint(schema: Record<string, any>): string {
+function defaultHint(schema: Record<string, any>, key: string): string {
   const def = schema.default
   if (def === undefined || def === null || def === '') return ''
-  return ` (default: ${Array.isArray(def) ? def.join(', ') : def})`
+  return isSecretField(key) ? '' : t('moduleView.default', { value: Array.isArray(def) ? def.join(', ') : def })
 }
 
 /**
@@ -266,12 +266,8 @@ function arrayToText(val: unknown): string {
   return String(val)
 }
 
-function textToArray(text: string): string[] {
-  return text.split('\n').map(s => s.trim()).filter(Boolean)
-}
-
 function syncTextToArray(key: string) {
-  values.value[key] = textToArray(textBuffers.value[key] || '')
+  values.value[key] = arrayInput(textBuffers.value[key] || '', allProperties.value[key])
 }
 
 /**

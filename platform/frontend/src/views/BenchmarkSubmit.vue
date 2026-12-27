@@ -8,9 +8,20 @@
 
     <div v-if="store.loading" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</div>
 
-    <div v-else-if="benchmark" class="bg-white rounded-lg border border-gray-200 shadow-sm p-6">
+    <div v-else-if="!benchmark" role="alert" class="p-4 rounded text-red-700 bg-red-50">
+      {{ store.error || t('benchDetail.notFound') }}
+      <button type="button" class="ml-2 underline" @click="reloadBenchmark">{{ t('common.retry') }}</button>
+    </div>
+    <p v-else-if="!acceptsSubmissions(benchmark)" role="status" class="p-4 rounded text-amber-900 bg-amber-50">
+      {{ benchmark.status === 'active' ? t('definition.blocked') : t('definition.inactive') }}
+    </p>
+    <div v-else class="bg-white rounded-lg border border-gray-200 shadow-sm p-6">
       <h1 class="text-xl font-bold text-gray-900 mb-1">{{ $t('submit.titleBenchmark', { name: benchmark.name }) }}</h1>
-      <p class="text-sm text-gray-500 mb-4">{{ $t('submit.paramsLocked') }}</p>
+      <p class="text-sm text-gray-500 mb-4">
+        <strong class="text-gray-700">#{{ benchmark.id }} · v{{ benchmark.version }} · {{ benchmark.config_hash }}</strong>
+        <span v-if="benchmark.measurement_only" class="text-indigo-700"> · {{ t('evidence.only') }}</span>
+        <span v-if="benchmark.sealed_digest" :title="benchmark.sealed_digest"> · {{ t('definition.sealed') }}</span>
+      </p>
 
       <!-- Read-only params — compact chip row to keep the page short -->
       <div class="bg-gray-50 rounded-md px-4 py-3 mb-6 flex flex-wrap items-center gap-2">
@@ -21,10 +32,14 @@
           class="inline-flex items-center gap-1 rounded-full bg-white border border-gray-200 px-2.5 py-0.5 text-xs text-gray-700"
         >
           {{ localizedModuleName(mod.module_name, mod.display_name) }}
-          <span class="text-gray-400">w {{ mod.weight }}</span>
+          <span v-if="!benchmark.measurement_only" class="text-gray-400">w {{ mod.weight }}</span>
         </span>
       </div>
 
+      <p v-if="conflict" role="alert" class="p-3 mb-3 text-sm bg-amber-50 text-amber-900">
+        {{ t('definition.reviewAgain') }}
+        <button type="button" @click="reloadBenchmark" class="ml-1 underline">{{ t('definition.reload') }}</button>
+      </p>
       <!-- ===== Form (visible when not in confirm step) ===== -->
       <form v-if="!showConfirm" @submit.prevent="onSubmitClick">
         <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm mb-4">
@@ -156,25 +171,35 @@
                 </span>
                 <HelpTip>{{ $t('submit.tips.concurrencyModes') }}</HelpTip>
               </div>
-              <!-- The two override mechanisms are mutually exclusive (backend-
-                   enforced); a radio group makes that structural in the UI. -->
+              <p v-if="hasConfiguredGrid" class="text-xs text-amber-800">{{ t('definition.gridFixed') }}</p>
               <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-700">
                 <label class="inline-flex items-center gap-1.5">
                   <input v-model="ccMode" type="radio" value="none" class="text-indigo-600 focus:ring-indigo-500" />
                   {{ $t('submit.ccModeNone') }}
                 </label>
-                <label class="inline-flex items-center gap-1.5">
+                <label v-if="overridableModules.length && !hasConfiguredGrid" class="inline-flex items-center gap-1.5">
                   <input v-model="ccMode" type="radio" value="global" class="text-indigo-600 focus:ring-indigo-500" />
                   {{ $t('submit.ccModeGlobal') }}
                 </label>
-                <label class="inline-flex items-center gap-1.5">
+                <label v-if="overridableModules.length && !hasConfiguredGrid" class="inline-flex items-center gap-1.5">
                   <input v-model="ccMode" type="radio" value="per_module" class="text-indigo-600 focus:ring-indigo-500" />
                   {{ $t('submit.ccModePerModule') }}
                 </label>
+                <label v-if="standaloneBfcl(benchmark)" class="inline-flex items-center gap-1.5">
+                  <input v-model="ccMode" type="radio" value="grid" class="text-indigo-600 focus:ring-indigo-500" />
+                  {{ t('definition.grid') }}
+                </label>
               </div>
-              <p v-if="ccMode !== 'none'" class="mt-1 text-[11px] text-gray-400">{{ $t('submit.ccExclusive') }}</p>
+              <p v-if="ccMode === 'global' || ccMode === 'per_module'" class="mt-1 text-[11px] text-gray-400">{{ $t('submit.ccExclusive') }}</p>
 
-              <template v-if="ccMode === 'global'">
+              <template v-if="ccMode === 'grid'">
+                <input id="bfcl-grid" v-model="gridText" type="text" required placeholder="1, 2, 4, 8"
+                  :aria-label="t('definition.grid')" aria-describedby="grid-hint"
+                  class="w-full rounded border-gray-300 text-sm mt-2" />
+                <p id="grid-hint" class="text-xs text-gray-600 mt-2">{{ t('definition.gridHint') }}</p>
+                <p v-if="gridText && !grid" role="alert" class="text-xs text-red-700 mt-1">{{ t('definition.gridInvalid') }}</p>
+              </template>
+              <template v-else-if="ccMode === 'global'">
                 <input
                   id="concurrency_override"
                   v-model.number="form.concurrency_override"
@@ -312,7 +337,7 @@
           <!-- Hollow until the preflight passes — testing is recommended, not forced. -->
           <button
             type="submit"
-            :disabled="loading || success || quotaBlocked"
+            :disabled="loading || success || quotaBlocked || conflict || (ccMode === 'grid' && !grid)"
             class="w-full flex justify-center py-2 px-4 border-2 rounded-md text-sm font-medium disabled:opacity-50 transition-colors"
             :class="preflightStatus === 'pass'
               ? 'border-transparent bg-green-600 text-white shadow-sm hover:bg-green-700'
@@ -356,7 +381,8 @@
           </div>
           <div class="flex justify-between px-3 py-2">
             <dt class="text-gray-500">{{ $t('submit.concurrencyOverrideShort') }}</dt>
-            <dd v-if="ccMode === 'global' && form.concurrency_override" class="text-gray-900 text-right ml-3">{{ form.concurrency_override }}</dd>
+            <dd v-if="ccMode === 'grid'" class="text-gray-900 text-right ml-3">{{ t('definition.grid') }} · {{ grid?.join(', ') }}</dd>
+            <dd v-else-if="ccMode === 'global' && form.concurrency_override" class="text-gray-900 text-right ml-3">{{ form.concurrency_override }}</dd>
             <dd v-else-if="ccMode === 'per_module' && Object.keys(perModuleOverrides).length" class="text-gray-900 text-right ml-3">
               <div v-for="(v, name) in perModuleOverrides" :key="name">{{ moduleLabel(String(name)) }}: <span class="font-mono">{{ v }}</span></div>
             </dd>
@@ -405,7 +431,7 @@
           </button>
           <button
             type="button"
-            :disabled="loading || success || quotaBlocked"
+            :disabled="loading || success || quotaBlocked || conflict || (ccMode === 'grid' && !grid)"
             class="flex-1 py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-green-600 hover:bg-green-700 disabled:opacity-50"
             @click="handleSubmit"
           >
@@ -418,11 +444,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useBenchmarksStore } from '@/stores/benchmarks'
 import { submissionsApi, cardTypesApi, type CardType } from '@/api/client'
+import { acceptsSubmissions, benchmarkPins, errorDetail, parseBfclGrid, standaloneBfcl } from '@/utils/benchmark'
 import { localizedModuleName } from '@/utils/modules'
 import EndpointPreflight from '@/components/EndpointPreflight.vue'
 import QuotaGuard from '@/components/QuotaGuard.vue'
@@ -438,7 +465,7 @@ const router = useRouter()
 const store = useBenchmarksStore()
 
 const slug = computed(() => route.params.slug as string)
-const benchmark = computed(() => store.currentBenchmark)
+const benchmark = computed(() => store.currentBenchmark?.slug === slug.value ? store.currentBenchmark : null)
 const sortedModules = computed(() =>
   [...(benchmark.value?.modules || [])].sort((a, b) => a.order_index - b.order_index)
 )
@@ -469,7 +496,13 @@ const overridableModuleRows = computed(() => {
 
 // Which override mechanism the submitter picked. The backend rejects payloads
 // setting both, so only the active mode's values are ever sent.
-const ccMode = ref<'none' | 'global' | 'per_module'>('none')
+const ccMode = ref<'none' | 'global' | 'per_module' | 'grid'>('none')
+const gridText = ref('')
+const grid = computed(() => parseBfclGrid(gridText.value))
+const hasConfiguredGrid = computed(() => sortedModules.value.some(m => m.params_json?.concurrency_grid?.length))
+const conflict = ref(false)
+let disposed = false
+onUnmounted(() => { disposed = true })
 
 const form = ref<{
   endpoint_url: string
@@ -508,6 +541,7 @@ const perModuleOverrides = computed<Record<string, number>>(() => {
 })
 
 const effectiveExtraParams = computed(() => {
+  if (ccMode.value === 'grid' && grid.value) return { bfcl_concurrency_grid: grid.value }
   if (ccMode.value === 'global' && form.value.concurrency_override)
     return { concurrency_override: form.value.concurrency_override }
   if (ccMode.value === 'per_module' && Object.keys(perModuleOverrides.value).length)
@@ -564,16 +598,33 @@ onMounted(async () => {
   }
 })
 
+async function reloadBenchmark() {
+  // Keep endpoint inputs, but never carry confirmation or overrides to a new definition.
+  showConfirm.value = false
+  conflict.value = false
+  error.value = ''
+  ccMode.value = 'none'
+  gridText.value = ''
+  form.value.module_concurrency_overrides = {}
+  form.value.concurrency_override = null
+  await store.fetchBenchmark(slug.value)
+}
+
 function onSubmitClick() {
+  if (conflict.value || (ccMode.value === 'grid' && !grid.value)) return
   error.value = ''
   if (hardwareRequired.value && !hardwareComplete.value) {
     error.value = t('submit.hardwareRequiredError')
     return
   }
   showConfirm.value = true
+  window.scrollTo({ top: 0 })
 }
 
 async function handleSubmit() {
+  const b = benchmark.value
+  if (!b || b.slug !== slug.value || !acceptsSubmissions(b) || conflict.value || loading.value || success.value) return
+  if (ccMode.value === 'grid' && (!standaloneBfcl(b) || !grid.value)) return
   loading.value = true
   error.value = ''
   try {
@@ -582,7 +633,7 @@ async function handleSubmit() {
       model: form.value.model,
       api_key: form.value.api_key,
       contributor: form.value.contributor || null,
-      extra_params: effectiveExtraParams.value,
+      extra_params: { ...benchmarkPins(b), ...effectiveExtraParams.value },
       cards_per_machine: form.value.cards_per_machine || null,
       machine_count: form.value.machine_count || null,
       card_type: form.value.card_type || null,
@@ -591,9 +642,11 @@ async function handleSubmit() {
     }
     const { data } = await submissionsApi.submitBenchmark(slug.value, payload)
     success.value = true
-    setTimeout(() => router.push(`/submissions/${data.id}`), 1500)
+    if (!disposed) await router.push(`/submissions/${data.id}`)
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('submit.submitFailed')
+    error.value = errorDetail(e, t('submit.submitFailed'))
+    conflict.value = [404, 409].includes(e.response?.status)
+    window.scrollTo({ top: 0 })
     // A 429 means the quota filled since the page loaded — re-fetch so the
     // banner appears and the buttons lock.
     if (e.response?.status === 429) {

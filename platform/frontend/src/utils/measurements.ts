@@ -90,7 +90,7 @@ export function readingValue(value: Reading['value'], unit?: string, compact = f
   if (value == null) return '—'
   if (typeof value === 'boolean') return String(value)
   const shown = compact ? Number(value.toPrecision(5)) : value
-  return [shown, unit].filter(v => v != null && v !== '').join(' ')
+  return [shown === value ? shown : '≈' + shown, unit].filter(v => v != null && v !== '').join(' ')
 }
 
 // The detail API does not return historical weights. Use the definition only

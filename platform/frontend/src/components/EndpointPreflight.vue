@@ -74,6 +74,7 @@ const emit = defineEmits<{ (e: 'status', value: 'idle' | 'pass' | 'warn' | 'fail
 const loading = ref(false)
 const result = ref<PreflightResult | null>(null)
 const testError = ref('')
+let generation = 0
 
 const canTest = computed(() => props.endpointUrl.trim() !== '' && props.model.trim() !== '')
 
@@ -113,12 +114,15 @@ const buttonClass = computed(() => {
 watch(
   () => [props.endpointUrl, props.model, props.apiKey],
   () => {
+    generation++
+    loading.value = false
     result.value = null
     testError.value = ''
   },
 )
 
 async function runTest() {
+  const ticket = ++generation
   loading.value = true
   testError.value = ''
   result.value = null
@@ -128,11 +132,11 @@ async function runTest() {
       model: props.model,
       api_key: props.apiKey,
     })
-    result.value = data
+    if (generation === ticket) result.value = data
   } catch (e: any) {
-    testError.value = e.response?.data?.detail || t('preflight.runFailed')
+    if (generation === ticket) testError.value = e.response?.data?.detail || t('preflight.runFailed')
   } finally {
-    loading.value = false
+    if (generation === ticket) loading.value = false
   }
 }
 

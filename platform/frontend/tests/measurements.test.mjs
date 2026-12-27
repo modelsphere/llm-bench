@@ -54,6 +54,7 @@ test('retain boolean false, zero, precision, and explicit missing values without
   const subset = { ...accuracy, dimensions: { task: 'foo' }, value: 1 }
   const missing = { id: 'ttft', stat: 'p99', value: null, reason: 'collection_failed' }
   assert.deepEqual(highlights([subset, missing, accuracy]), [accuracy, missing])
+  assert.equal(readingValue(0.999999, 'ratio', true), '≈1 ratio')
   assert.equal(readingValue(0, 'ratio'), '0 ratio')
   assert.equal(readingValue(false, 'bool'), 'false')
   assert.equal(readingValue(null, 'ms'), '—')

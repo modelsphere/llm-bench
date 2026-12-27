@@ -26,23 +26,27 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { benchmarksApi, type DraftModule, type MetricCatalog } from '@/api/client'
 
 const props = defineProps<{
   modules: DraftModule[]
+  measurementOnly: boolean
   sealed: boolean
   snapshot: MetricCatalog | null
 }>()
+const emit = defineEmits<{ preview: [digest: string | null] }>()
 const draft = ref<MetricCatalog | null>(null)
 const catalog = computed(() => props.sealed ? props.snapshot : draft.value)
 const definitions = computed(() => new Map(catalog.value?.definitions.map(d => [d.id, d])))
 const busy = ref(false)
 const failed = ref(false)
 let generation = 0
+onUnmounted(() => { generation++ })
 
-watch(() => [props.modules, props.sealed], () => {
+watch(() => [props.modules, props.sealed, props.measurementOnly], () => {
   generation++
+  emit('preview', null)
   draft.value = null
   busy.value = failed.value = false
 }, { deep: true })
@@ -51,10 +55,14 @@ async function preview() {
   const request = ++generation
   busy.value = true
   failed.value = false
+  emit('preview', null)
   draft.value = null
   try {
-    const { data } = await benchmarksApi.preview(props.modules)
-    if (request === generation) draft.value = data.metric_catalog
+    const { data } = await benchmarksApi.preview(props.modules, props.measurementOnly)
+    if (request === generation) {
+      draft.value = data.metric_catalog
+      emit('preview', data.preview_digest)
+    }
   } catch {
     if (request === generation) failed.value = true
   } finally {

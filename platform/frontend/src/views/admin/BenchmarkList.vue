@@ -42,7 +42,7 @@
     <div v-if="tab === 'benchmarks' && loading" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</div>
     <div v-else-if="tab === 'benchmarks' && error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded">{{ error }}</div>
 
-    <div v-else-if="tab === 'benchmarks'" class="bg-white rounded-lg border border-gray-200 shadow-sm overflow-hidden">
+    <div v-else-if="tab === 'benchmarks'" class="bg-white rounded-lg border border-gray-200 shadow-sm overflow-x-auto">
       <table class="min-w-full divide-y divide-gray-200">
         <thead class="bg-gray-50">
           <tr>
@@ -58,7 +58,12 @@
         <tbody class="divide-y divide-gray-200">
           <tr v-for="b in benchmarks" :key="b.id" class="hover:bg-gray-50">
             <td class="px-4 py-3 text-sm text-gray-400 font-mono">{{ b.id }}</td>
-            <td class="px-4 py-3 text-sm font-medium text-gray-900">{{ b.name }}</td>
+            <td class="px-4 py-3 text-sm font-medium text-gray-900">
+              {{ b.name }}
+              <p v-if="b.measurement_only" class="text-xs text-indigo-700">{{ t('evidence.only') }}</p>
+              <span v-if="b.sealed_digest" class="text-xs text-gray-600">{{ t('definition.sealed') }}</span>
+              <span v-else-if="b.measurement_only" class="text-xs text-amber-700">{{ t('definition.unsealed') }}</span>
+            </td>
             <td class="px-4 py-3 text-sm text-gray-500 font-mono">{{ b.slug }}</td>
             <td class="px-4 py-3">
               <select
@@ -67,7 +72,7 @@
                 class="text-xs rounded border-gray-300"
               >
                 <option value="draft">{{ $t('adminBench.draft') }}</option>
-                <option value="active">{{ $t('benchList.active') }}</option>
+                <option value="active" :disabled="b.measurement_only && !b.sealed_digest">{{ $t('benchList.active') }}</option>
                 <option value="archived">{{ $t('adminBench.archived') }}</option>
               </select>
             </td>
@@ -158,7 +163,9 @@ async function fetchBenchmarks() {
 
 async function updateStatus(id: number, newStatus: string) {
   try {
-    await benchmarksApi.update(id, { status: newStatus } as any)
+    const { data } = await benchmarksApi.update(id, { status: newStatus as Benchmark['status'] })
+    const index = benchmarks.value.findIndex(b => b.id === id)
+    if (index >= 0) benchmarks.value[index] = data
   } catch (e: any) {
     error.value = e.response?.data?.detail || t('adminBench.updateFailed')
   }

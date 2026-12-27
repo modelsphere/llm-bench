@@ -100,7 +100,9 @@
     <div v-if="adminMenuOpen || userMenuOpen" class="fixed inset-0 z-30" @click="closeMenus"></div>
 
     <main>
-      <router-view />
+      <!-- Recreate benchmark forms when the slug changes so endpoint credentials
+           and confirmed parameters never carry into another definition. -->
+      <router-view :key="($route.params.slug ?? $route.params.name) as string | undefined" />
     </main>
   </div>
 </template>

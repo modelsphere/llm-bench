@@ -5,7 +5,11 @@
   >
     <div class="min-w-0 flex-1">
       <div class="flex items-baseline gap-2 min-w-0">
-        <span class="text-sm font-medium text-gray-900 truncate">{{ benchmark.name }}</span>
+        <span class="text-sm font-medium text-gray-900 truncate">{{ benchmark.name }}
+            <span v-if="benchmark.measurement_only" class="text-xs text-indigo-700">
+              {{ $t('evidence.only') }}
+              <span v-if="!benchmark.sealed_digest"> · {{ $t('definition.unsealed') }}</span>
+            </span></span>
         <span class="text-xs text-gray-400 shrink-0" :title="$t('benchList.idTip')">#{{ benchmark.id }}</span>
         <span class="text-xs text-gray-400 font-mono truncate hidden sm:inline">{{ benchmark.slug }}</span>
       </div>
@@ -16,8 +20,8 @@
         v-for="(tag, i) in moduleTags.slice(0, ROW_TAG_CAP)"
         :key="i"
         class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] bg-gray-100 text-gray-600 whitespace-nowrap"
-        :class="{ 'opacity-40': tag.weight === 0 }"
-        :title="tag.weight === 0 ? $t('benchList.weight0Tip', { label: tag.label }) : tag.label"
+        :class="{ 'opacity-40': !benchmark.measurement_only && tag.weight === 0 }"
+        :title="!benchmark.measurement_only && tag.weight === 0 ? $t('benchList.weight0Tip', { label: tag.label }) : tag.label"
       >{{ tag.label }}</span>
       <span v-if="benchmark.modules.length > ROW_TAG_CAP" class="text-[11px] text-gray-400 whitespace-nowrap">
         {{ $t('benchList.more', { n: benchmark.modules.length - ROW_TAG_CAP }) }}

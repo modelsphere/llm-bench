@@ -183,15 +183,14 @@
             <div class="flex flex-wrap items-center gap-3 break-all">
               <h3 class="text-sm font-semibold text-gray-900" :class="{ 'opacity-60': run.weight === 0 }">{{ run.label ?? run.module_name }}</h3>
               <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium" :class="statusClass(run.status)">
-                {{ $t(`common.status.${run.status}`) }}
+                {{ run.status === 'pending' && !active ? t('moduleView.notStarted') : $t(`common.status.${run.status}`) }}
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-4">
-              <div v-if="['running', 'pending'].includes(run.status)" class="flex-1 w-48">
+              <div v-if="active && run.status === 'running'" class="flex-1 w-48">
                 <div class="w-full bg-gray-100 rounded-full h-1.5">
                   <div
-                    class="h-1.5 rounded-full transition-all duration-500"
-                    :class="run.status === 'done' ? 'bg-green-500' : run.status === 'running' ? 'bg-blue-500' : 'bg-gray-300'"
+                    class="h-1.5 rounded-full transition-all duration-500 bg-blue-500"
                     :style="{ width: `${Math.round(runBarFraction(run) * 100)}%` }"
                   ></div>
                 </div>
@@ -219,7 +218,7 @@
           <div v-if="run.concurrency_override" class="px-4 py-2 text-xs text-indigo-700 bg-indigo-50 border-b border-indigo-100 flex items-start gap-1.5">
             <span aria-hidden="true">⚡</span>
             <span>
-              <span class="font-semibold">{{ $t('subDetail.ccOverridden') }}</span>{{ $t('subDetail.ccRanAt') }}<span class="font-mono font-semibold">{{ run.concurrency_override.effective }}</span>{{ $t('subDetail.ccConcurrent') }}<span
+              <span class="font-semibold">{{ $t('subDetail.ccOverridden') }}</span> · <span class="font-mono font-semibold">{{ run.concurrency_override.effective }}</span>{{ $t('subDetail.ccConcurrent') }}<span
                 v-if="run.concurrency_override.original != null && run.concurrency_override.original !== run.concurrency_override.effective"
               > ({{ $t('subDetail.ccConfigured') }}<span class="font-mono">{{ run.concurrency_override.original }}</span>)</span><span
                 v-if="run.concurrency_override.effective !== run.concurrency_override.requested"
@@ -230,6 +229,11 @@
           <div v-if="run.status === 'skipped'" class="px-4 py-2 text-sm text-amber-700 bg-amber-50 border-b border-amber-100">{{ run.error || $t('subDetail.skippedDefault') }}</div>
           <div v-else-if="run.error && run.error !== submission.error" class="px-4 py-2 text-sm text-red-600 bg-red-50 border-b border-red-100">{{ run.error }}</div>
 
+          <details v-if="(isOwner || isAdmin) && Object.keys(run.params_json || {}).length" class="px-4 py-2 text-sm text-gray-700">
+            <summary class="cursor-pointer">{{ t('moduleView.stored') }}</summary>
+            <p v-if="run.concurrency_override" class="my-1 text-xs">{{ t('moduleView.override') }}</p>
+            <ModuleParameters :params="run.params_json" />
+          </details>
           <MeasurementPoints
             v-if="run.measurement || run.historical_evidence || (submission.measurement_only && ['failed','done'].includes(run.status))"
             :run="run" :manifest="submission.measurement_manifest"
@@ -376,6 +380,7 @@ import { useI18n } from 'vue-i18n'
 import { useSubmissionsStore } from '@/stores/submissions'
 import { useAuthStore } from '@/stores/auth'
 import HelpTip from '@/components/HelpTip.vue'
+import ModuleParameters from '@/components/ModuleParameters.vue'
 import MeasurementPoints from '@/components/MeasurementPoints.vue'
 import { verifiedWeights } from '@/utils/measurements'
 import MetricCard from '@/components/MetricCard.vue'
@@ -423,6 +428,8 @@ const resubmitTo = computed(() => {
 const isOwner = computed(() => submission.value?.user_id === auth.user?.id)
 // includes super_admin (store.isAdmin treats super_admin as admin-or-above)
 const isAdmin = computed(() => auth.isAdmin)
+
+const active = computed(() => submission.value?.status === 'queued' || submission.value?.status === 'running')
 
 const overallProgress = computed(() => {
   if (!submission.value) return 0
@@ -540,15 +547,19 @@ watch(() => submission.value?.id, async () => {
 
 onUnmounted(() => {
   store.stopPolling()
+  store.currentSubmission = null
   disconnectSSE()
 })
 
 async function handleCancel() {
+  const requestedId = id.value
   canceling.value = true
   cancelError.value = ''
   try {
-    await store.cancel(id.value)
+    await store.cancel(requestedId)
   } catch (e: any) {
+    if (requestedId !== id.value) return
+    if (e.response?.status === 409) store.startPolling(requestedId)
     cancelError.value = e.response?.data?.detail || t('subDetail.cancelFailed')
   } finally {
     canceling.value = false
@@ -556,10 +567,10 @@ async function handleCancel() {
 }
 
 async function handleDownloadLogs() {
+  const requestedId = id.value
   downloadingLogs.value = true
   logsError.value = ''
   try {
-    const requestedId = id.value
     const res = await submissionsApi.downloadLogs(requestedId)
     const url = URL.createObjectURL(res.data as Blob)
     const a = document.createElement('a')
@@ -575,7 +586,7 @@ async function handleDownloadLogs() {
     if (e?.response?.data instanceof Blob) {
       try { detail = JSON.parse(await e.response.data.text())?.detail } catch { /* keep fallback */ }
     }
-    logsError.value = detail || t('subDetail.logsFailed')
+    if (requestedId === id.value) logsError.value = detail || t('subDetail.logsFailed')
   } finally {
     downloadingLogs.value = false
   }
@@ -872,21 +883,15 @@ function formatDuration(totalSeconds: number): string {
 }
 
 function runBarFraction(run: SubmissionRun): number {
-  if (run.status === 'done' || run.status === 'skipped') return 1
   const prog = moduleProgress.value[run.id]
   if (prog) return prog.fraction
-  if (run.status === 'running') return 0.05
-  return 0
+  return 0.05
 }
 
 function runBarMessage(run: SubmissionRun): string {
-  if (run.status === 'done') return t('common.status.done')
-  if (run.status === 'failed') return run.error || t('common.status.failed')
-  if (run.status === 'skipped') return t('common.status.skipped')
   const prog = moduleProgress.value[run.id]
   if (prog) return prog.message
-  if (run.status === 'running') return t('common.status.running')
-  return t('common.status.pending')
+  return t('common.status.running')
 }
 
 function flattenMetrics(metrics: Record<string, any>, prefix = ''): Record<string, any> {

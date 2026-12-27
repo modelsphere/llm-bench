@@ -4,9 +4,14 @@
       <router-link to="/admin/benchmarks" class="text-sm text-gray-500 hover:text-gray-700">{{ $t('common.back') }}</router-link>
     </div>
 
-    <div class="bg-white rounded-lg border border-gray-200 shadow-sm p-6">
+    <p v-if="initializing" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</p>
+    <div v-else-if="loadError" role="alert" class="bg-red-50 text-red-700 px-4 py-3 rounded">
+      {{ loadError }}
+      <button type="button" class="ml-2 underline" @click="loadEditor">{{ t('common.retry') }}</button>
+    </div>
+    <div v-else-if="catalogReady" class="bg-white rounded-lg border border-gray-200 shadow-sm p-4 sm:p-6">
       <!-- Header with lock state and hash -->
-      <div class="flex items-center justify-between mb-6">
+      <div class="flex flex-wrap gap-3 items-center justify-between mb-6">
         <h1 class="text-xl font-bold text-gray-900">{{ isEdit ? $t('editor.titleEdit') : (cloneSource ? $t('editor.titleClone') : $t('editor.titleCreate')) }}</h1>
         <div v-if="isEdit" class="flex items-center gap-3">
           <span
@@ -14,9 +19,14 @@
             class="font-mono text-xs px-2 py-1 bg-gray-100 text-gray-500 rounded"
             :title="$t('benchDetail.configTip')"
           >{{ benchmarkConfigHash }}</span>
+          <router-link :to="{ name: 'benchmark-create', query: { from: form.slug } }" class="text-indigo-700 text-sm">
+            {{ t('adminBench.clone') }}
+          </router-link>
+          <span v-if="isSealed" class="text-xs text-indigo-800 bg-indigo-50 rounded px-2 py-1">{{ t('definition.sealed') }}</span>
           <button
+            v-else
             type="button"
-            :disabled="locking"
+            :disabled="busy || changed"
             @click="handleToggleLock"
             class="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded border"
             :class="benchmarkIsLocked
@@ -31,11 +41,12 @@
       <!-- Lock notice -->
       <div v-if="benchmarkIsLocked" class="mb-4 flex items-start gap-2 bg-blue-50 border border-blue-200 text-blue-800 px-4 py-3 rounded text-sm">
         <span>🔒</span>
-        <span>{{ $t('editor.lockedNotice') }}</span>
+        <span>{{ isSealed ? t('definition.immutable') : t('editor.lockedNotice') }}</span>
       </div>
 
-      <form class="space-y-6" @submit.prevent="handleSubmit">
-        <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">{{ error }}</div>
+      <form @submit.prevent="handleSubmit">
+        <fieldset class="space-y-6 min-w-0" :disabled="busy">
+        <div v-if="error" role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">{{ error }}</div>
 
         <!-- Validation summary (top). Mirrored above the submit button. -->
         <div v-if="validationErrors.length" class="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded text-sm">
@@ -74,20 +85,30 @@
         <div v-if="cloneSource" class="flex items-start gap-2 bg-indigo-50 border border-indigo-200 text-indigo-800 px-4 py-3 rounded text-sm">
           <span>📋</span>
           <span>
-            Cloning from <span class="font-mono font-medium">{{ cloneSource }}</span>.
+            {{ t('definition.cloneFrom', { slug: cloneSource }) }}
             <span v-html="$t('editor.cloneNotice')"></span>
           </span>
         </div>
 
+        <div class="rounded border border-gray-200 p-3 text-sm">
+          <label class="flex items-center gap-2 font-medium" for="measurement-only">
+            <input id="measurement-only" v-model="measurementOnly" type="checkbox" class="rounded text-indigo-600"
+              :disabled="isEdit || !!cloneSource" />
+            {{ t('evidence.only') }}
+          </label>
+          <p class="mt-2 text-gray-600">{{ measurementOnly ? t('definition.measurementHelp') : t('definition.nativeHelp') }}</p>
+          <p v-if="measurementOnly && !isSealed" class="mt-1 text-amber-800">{{ t('definition.sealFirst') }}</p>
+        </div>
+
         <!-- Basic info -->
-        <div class="grid grid-cols-2 gap-4">
+        <div class="grid sm:grid-cols-2 gap-4">
           <div>
             <label class="block text-sm font-medium text-gray-700">{{ $t('editor.benchName') }}</label>
             <input v-model="form.name" type="text" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" />
           </div>
           <div>
             <label class="block text-sm font-medium text-gray-700">{{ $t('editor.slug') }}</label>
-            <input v-model="form.slug" type="text" required pattern="[a-z0-9-]+" :disabled="isEdit" :class="isEdit ? 'bg-gray-100' : ''" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" />
+            <input v-model="form.slug" type="text" required maxlength="100" pattern="[a-z0-9-]+" :disabled="isEdit" :class="isEdit ? 'bg-gray-100' : ''" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" />
           </div>
         </div>
 
@@ -96,12 +117,13 @@
           <textarea v-model="form.description" rows="2" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm"></textarea>
         </div>
 
-        <div class="grid grid-cols-2 gap-4">
+        <div class="grid sm:grid-cols-2 gap-4">
           <div>
             <label class="block text-sm font-medium text-gray-700">{{ $t('subDetail.status') }}</label>
             <select v-model="form.status" class="mt-1 rounded-md border-gray-300 shadow-sm">
               <option value="draft">{{ $t('adminBench.draft') }}</option>
-              <option value="active">{{ $t('benchList.active') }}</option>
+              <option value="active" :disabled="measurementOnly && !isSealed">{{ $t('benchList.active') }}</option>
+              <option v-if="isEdit" value="archived">{{ $t('adminBench.archived') }}</option>
             </select>
           </div>
           <div>
@@ -172,7 +194,7 @@
           <div class="flex items-center justify-between mb-2">
             <div class="flex items-center gap-3">
               <h3 class="text-sm font-medium text-gray-700">
-                Modules <span class="text-xs text-gray-400 font-normal">({{ form.modules.length }})</span>
+                {{ $t('subDetail.modules') }} <span class="text-xs text-gray-400 font-normal">({{ form.modules.length }})</span>
               </h3>
               <button
                 v-if="form.modules.length > 1"
@@ -184,21 +206,21 @@
             <button
               v-if="!benchmarkIsLocked"
               type="button"
-              @click="addModule"
+              @click="addModule()"
               class="text-sm text-indigo-600 hover:text-indigo-500"
             >{{ $t('editor.addModule') }}</button>
-            <span v-else class="text-xs text-gray-400">{{ $t('editor.unlockToEdit') }}</span>
+            <span v-else-if="!isSealed" class="text-xs text-gray-400">{{ $t('editor.unlockToEdit') }}</span>
           </div>
 
           <p v-if="!benchmarkIsLocked && form.modules.length > 1" class="mb-2 text-xs text-gray-400">
-            Drag <span class="font-mono">⠿</span> to reorder · click a header to fold/unfold.
+            {{ t('definition.reorder') }}
           </p>
 
           <draggable
             v-model="form.modules"
             item-key="_uid"
             handle=".module-drag-handle"
-            :disabled="benchmarkIsLocked"
+            :disabled="benchmarkIsLocked || busy"
             :animation="150"
             ghost-class="drag-ghost"
             class="space-y-4"
@@ -230,7 +252,7 @@
                     <span class="text-gray-400 text-[10px] transition-transform" :class="mod.collapsed ? '' : 'rotate-90'">▶</span>
                     <span class="text-sm font-semibold text-gray-700 truncate">{{ $t('editor.moduleN', { n: i + 1 }) }}: {{ displayName(mod.module_name) }}</span>
                   </button>
-                  <div v-if="mod.collapsed" class="flex items-center gap-2 text-[11px] text-gray-500 shrink-0">
+                  <div v-if="mod.collapsed && !measurementOnly" class="flex items-center gap-2 text-[11px] text-gray-500 shrink-0">
                     <span class="px-1.5 py-0.5 bg-white border border-gray-200 rounded font-mono">w={{ mod.weight }}</span>
                     <span v-if="mod.skip_if_prev_failed && i > 0" class="px-1.5 py-0.5 bg-amber-50 border border-amber-200 text-amber-700 rounded" :title="$t('editor.skipChainTip')">⏭ skip-chain</span>
                     <span class="hidden sm:inline">{{ scoreTermCount(mod) }} score · {{ redlineCount(mod) }} redline · {{ displayCount(mod) }} display</span>
@@ -243,16 +265,16 @@
                   >{{ $t('editor.remove') }}</button>
                 </div>
 
-                <div v-show="!mod.collapsed" class="p-4 space-y-4">
+                <fieldset v-show="!mod.collapsed" :disabled="benchmarkIsLocked" class="p-4 space-y-4 min-w-0 disabled:opacity-80">
                   <!-- Module selector + weight -->
-                  <div class="grid grid-cols-2 gap-3">
+                  <div class="grid gap-3" :class="{ 'sm:grid-cols-2': !measurementOnly }">
                     <div>
                       <label class="block text-xs text-gray-500 mb-1">{{ $t('editor.module') }}</label>
                       <select v-model="mod.module_name" required class="text-sm rounded border-gray-300 w-full" @change="onModuleChange(i)">
                         <option v-for="m in availableModules" :key="m.name" :value="m.name">{{ m.display_name }}{{ m.deprecated ? ` (${$t('submit.deprecated')})` : '' }}</option>
                       </select>
                     </div>
-                    <div>
+                    <div v-if="!measurementOnly">
                       <label class="block text-xs text-gray-500 mb-1 flex items-center gap-1">
                         {{ $t('subDetail.weight') }}
                         <span v-if="scoreTermCount(mod) === 0" class="text-[10px] font-normal text-orange-600" :title="$t('editor.noScoreTip')">
@@ -266,7 +288,7 @@
                   </div>
 
                   <!-- Cascade-skip: don't run this module if the previous one failed -->
-                  <div class="flex items-start gap-2">
+                  <div v-if="!measurementOnly" class="flex items-start gap-2">
                     <input
                       :id="`skip-${mod._uid}`"
                       v-model="mod.skip_if_prev_failed"
@@ -313,7 +335,7 @@
                   </div>
 
                   <!-- Metric configuration -->
-                  <div class="border-t border-gray-100 pt-3">
+                  <div v-if="!measurementOnly" class="border-t border-gray-100 pt-3">
                     <div class="flex items-center justify-between mb-2">
                       <p class="text-xs font-medium text-gray-500">{{ $t('editor.metricConfig') }}</p>
                       <span class="text-xs text-gray-400">
@@ -422,13 +444,13 @@
                       score = {{ scoreFormulaPreview(mod) }}
                     </div>
                   </div>
-                </div>
+                </fieldset>
               </div>
             </template>
           </draggable>
 
           <div v-if="form.modules.length === 0" class="text-center py-6 text-sm text-gray-500 border border-dashed border-gray-200 rounded">
-            No modules added yet. Click "+ Add module" to begin.
+            {{ t('definition.noModules') }}
           </div>
 
           <!-- Add module (bottom) — mirrors the top button so long lists don't
@@ -436,7 +458,7 @@
           <button
             v-if="!benchmarkIsLocked && form.modules.length > 0"
             type="button"
-            @click="addModule"
+            @click="addModule()"
             class="mt-4 w-full border border-dashed border-indigo-300 text-indigo-600 hover:bg-indigo-50 rounded-lg py-2.5 text-sm font-medium transition-colors"
           >{{ $t('editor.addModule') }}</button>
         </div>
@@ -476,24 +498,42 @@
         </div>
 
         <MetricCatalogPanel v-if="catalogReady" :key="route.fullPath" :modules="modulePayload"
-          :sealed="isSealed" :snapshot="sealedCatalog" />
+          :measurement-only="measurementOnly" :sealed="isSealed" :snapshot="sealedCatalog"
+          @preview="previewDigest = $event" />
+
+        <section v-if="isEdit && !isSealed" class="text-sm space-y-2 border border-amber-200 p-4 bg-amber-50 rounded">
+          <p>{{ t('definition.sealHelp') }}</p>
+          <p v-if="changed || !previewDigest" class="text-amber-900">
+            {{ changed ? t('definition.saveFirst') : t('definition.previewFirst') }}
+          </p>
+          <p v-if="sealError" role="alert" class="text-red-700">
+            {{ sealError }}
+            <button v-if="!changed" type="button" class="ml-1 underline" @click="loadEditor">{{ t('definition.reload') }}</button>
+          </p>
+          <button type="button" :disabled="!canSeal" @click="handleSeal"
+            class="border border-amber-500 bg-white rounded px-3 py-1 text-amber-900 disabled:opacity-50">
+            {{ t('definition.seal') }}
+          </button>
+        </section>
+        <p v-if="error" class="text-sm text-red-700">{{ error }}</p>
 
         <div class="flex justify-end space-x-3">
           <router-link to="/admin/benchmarks" class="py-2 px-4 border border-gray-300 rounded-md text-sm text-gray-600 hover:bg-gray-50">
-            Cancel
+            {{ t('common.cancel') }}
           </router-link>
           <button
             type="submit"
-            :disabled="loading || validationErrors.length > 0"
+            :disabled="busy || validationErrors.length > 0"
             class="py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50"
           >
             {{ loading ? (isEdit ? $t('editor.saving') : $t('editor.creating')) : (isEdit ? $t('editor.saveChanges') : $t('editor.titleCreate')) }}
           </button>
         </div>
+        </fieldset>
       </form>
 
       <!-- Danger zone: delete -->
-      <div v-if="isEdit" class="mt-8 border-t border-gray-200 pt-6">
+      <div v-if="isEdit && !isSealed" class="mt-8 border-t border-gray-200 pt-6">
         <h3 class="text-sm font-medium text-gray-500 mb-3">{{ $t('editor.dangerZone') }}</h3>
         <div v-if="!showDeleteConfirm" class="flex items-center justify-between bg-red-50 border border-red-200 rounded-lg px-4 py-3">
           <div>
@@ -511,7 +551,7 @@
           <div class="flex gap-3">
             <button
               type="button"
-              :disabled="deleting"
+              :disabled="busy"
               @click="handleDelete"
               class="px-4 py-1.5 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded disabled:opacity-50"
             >{{ deleting ? $t('editor.deleting') : $t('editor.deleteYes') }}</button>
@@ -529,11 +569,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter, useRoute } from 'vue-router'
 import draggable from 'vuedraggable'
-import { benchmarksApi, replayDatasetsApi } from '@/api/client'
+import { benchmarksApi, modulesApi, replayDatasetsApi } from '@/api/client'
 import {
   GROUP_TAG_SEGMENT_MAX,
   groupTagSuggestions,
@@ -542,16 +582,24 @@ import {
   suggestionsUnder,
   type GroupTagLevels,
 } from '@/utils/groupTags'
-import { useBenchmarksStore } from '@/stores/benchmarks'
+import { modulePayload as buildModules, errorDetail } from '@/utils/benchmark'
 import ModuleParamForm from '@/components/ModuleParamForm.vue'
 import JudgePreflight from '@/components/JudgePreflight.vue'
 import MetricCatalogPanel from '@/components/MetricCatalogPanel.vue'
-import type { ModuleDescriptor, MetricConfig, MetricCatalog } from '@/api/client'
+import type { Benchmark, ModuleDescriptor, MetricConfig, MetricCatalog } from '@/api/client'
 
 const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
-const store = useBenchmarksStore()
+const measurementOnly = ref(false)
+const initializing = ref(true)
+const loadError = ref('')
+const sealError = ref('')
+const previewDigest = ref<string | null>(null)
+const sealing = ref(false)
+const savedStructure = ref('')
+const savedMetadata = ref('')
+let loadGeneration = 0
 
 const isEdit = computed(() => route.name === 'benchmark-edit')
 const benchmarkSlug = computed(() => route.params.id as string | undefined)
@@ -661,6 +709,7 @@ async function loadGroupTagSuggestions() {
 const loading = ref(false)
 const locking = ref(false)
 const deleting = ref(false)
+const busy = computed(() => loading.value || locking.value || sealing.value || deleting.value)
 const showDeleteConfirm = ref(false)
 const error = ref('')
 
@@ -695,21 +744,20 @@ function formModulesFrom(data: any): ModuleForm[] {
     collapsed: autoCollapse,
     module_name: m.module_name,
     params_json: { ...(m.params_json || {}) },
-    metric_configs: initialMetricConfigs(m.metric_configs ?? [], m.module_name),
+    metric_configs: data.measurement_only ? [] : initialMetricConfigs(m.metric_configs ?? [], m.module_name),
     weight: m.weight,
     order_index: i,
     skip_if_prev_failed: m.skip_if_prev_failed ?? false,
   }))
 }
 
-async function loadBenchmark(slug: string) {
-  const { data } = await benchmarksApi.get(slug)
-  if (!isEdit.value || slug !== benchmarkSlug.value) return
+function loadBenchmark(data: Benchmark) {
+  measurementOnly.value = data.measurement_only
   cloneSource.value = null
   isSealed.value = !!data.sealed_digest
   sealedCatalog.value = data.metric_catalog ?? null
   benchmarkId.value = data.id
-  benchmarkIsLocked.value = data.is_locked
+  benchmarkIsLocked.value = data.is_locked || !!data.sealed_digest
   benchmarkConfigHash.value = data.config_hash
   form.value = {
     name: data.name,
@@ -722,9 +770,8 @@ async function loadBenchmark(slug: string) {
   groupTagRows.value = groupRowsFrom(data.group_tags)
 }
 
-async function loadClone(slug: string) {
-  const { data } = await benchmarksApi.get(slug)
-  if (isEdit.value || slug !== route.query.from) return
+function loadClone(data: Benchmark) {
+  measurementOnly.value = data.measurement_only
   cloneSource.value = data.slug
   // Fresh benchmark — no id/lock/hash, so submit CREATEs rather than updates.
   isSealed.value = false
@@ -736,7 +783,7 @@ async function loadClone(slug: string) {
     // Suffix slug + name so the unique-slug constraint passes and the admin is
     // nudged to rename. Slug stays editable in create mode.
     name: `${data.name} (copy)`,
-    slug: `${data.slug}-copy`,
+    slug: `${data.slug.slice(0, 95)}-copy`,
     description: data.description,
     version: data.version,
     // Clones start as draft so a copy never goes live by accident.
@@ -748,6 +795,8 @@ async function loadClone(slug: string) {
 }
 
 function resetForm() {
+  measurementOnly.value = false
+  previewDigest.value = null
   cloneSource.value = null
   isSealed.value = false
   sealedCatalog.value = null
@@ -780,46 +829,47 @@ async function loadParamSuggestions() {
   }
 }
 
-onMounted(async () => {
-  await store.fetchModules()
-  modules.value = store.modules
-  loadParamSuggestions()
-  loadGroupTagSuggestions()
-
-  if (isEdit.value && benchmarkSlug.value) {
-    await loadBenchmark(benchmarkSlug.value)
-  } else if (!isEdit.value && route.query.from) {
-    await loadClone(route.query.from as string)
+async function loadEditor() {
+  const ticket = ++loadGeneration
+  if (!isEdit.value && route.name !== 'benchmark-create') return
+  const slug = isEdit.value ? benchmarkSlug.value : route.query.from
+  initializing.value = true
+  loadError.value = error.value = sealError.value = ''
+  showDeleteConfirm.value = false
+  resetForm()
+  try {
+    const [descriptors, source] = await Promise.all([
+      modulesApi.list(),
+      typeof slug === 'string' && slug ? benchmarksApi.get(slug) : null,
+    ])
+    if (ticket !== loadGeneration) return
+    modules.value = descriptors.data.modules
+    if (source) {
+      if (isEdit.value) loadBenchmark(source.data)
+      else loadClone(source.data)
+    } else if (!isEdit.value && route.query.module && !slug) {
+      const selected = modules.value.find(m => m.name === route.query.module)
+      if (selected) await addModule(selected)
+      else loadError.value = t('moduleView.loadFailed')
+    } else if (isEdit.value || slug) {
+      loadError.value = t('storeErrors.benchmark')
+    }
+    void loadParamSuggestions()
+    void loadGroupTagSuggestions()
+  } catch (e) {
+    if (ticket === loadGeneration) loadError.value = errorDetail(e, t('storeErrors.benchmark'))
+  } finally {
+    if (ticket === loadGeneration) {
+      initializing.value = false
+      // ModuleParamForm materializes display defaults as its inputs mount.
+      await nextTick()
+      if (ticket === loadGeneration) {
+        savedStructure.value = structure.value
+        savedMetadata.value = JSON.stringify(metadata.value)
+      }
+    }
   }
-})
-
-// <router-view> in App.vue has no :key, so navigating between two edit pages
-// (e.g. via the admin list) reuses this component without re-firing onMounted.
-// Without this watcher, the form keeps showing the previously-loaded benchmark's
-// data — which looks like "the edit page sometimes doesn't load current params".
-watch(
-  () => route.params.id,
-  async (newSlug) => {
-    if (!isEdit.value || !newSlug) return
-    error.value = ''
-    showDeleteConfirm.value = false
-    await loadBenchmark(newSlug as string)
-  },
-)
-
-// Same component is reused across create routes (no <router-view> :key), so a
-// changing ?from= (clone→clone, or clone→blank "New Benchmark") won't re-fire
-// onMounted. Re-derive the form from the query here.
-watch(
-  () => route.query.from,
-  async (from) => {
-    if (isEdit.value) return
-    error.value = ''
-    showDeleteConfirm.value = false
-    if (from) await loadClone(from as string)
-    else resetForm()
-  },
-)
+}
 
 const availableModules = computed(() => modules.value)
 
@@ -939,8 +989,7 @@ function onModuleChange(i: number) {
 // below the fold). Cleared after the animation window.
 const justAddedUid = ref<number | null>(null)
 
-async function addModule() {
-  const first = modules.value[0]
+async function addModule(first = modules.value[0]) {
   const uid = nextUid()
   form.value.modules.push({
     _uid: uid,
@@ -948,7 +997,7 @@ async function addModule() {
     module_name: first?.name || '',
     params_json: { ...(first?.default_params || {}) },
     metric_configs: initialMetricConfigs([], first?.name || ''),
-    weight: 0,
+    weight: !form.value.modules.length && first?.metrics_schema?.default_metric_configs.some(mc => mc.role === 'score') ? 1 : 0,
     order_index: form.value.modules.length,
     skip_if_prev_failed: false,
   })
@@ -1004,10 +1053,12 @@ const validationErrors = computed<{ msg: string; moduleUid?: number }[]>(() => {
       errs.push({ msg: t('editor.vSlugFormat') })
     }
   }
+  if (benchmarkIsLocked.value) return errs
   if (!String(form.value.version).trim()) errs.push({ msg: t('editor.vVersion') })
   if (form.value.modules.length === 0) {
     errs.push({ msg: t('editor.vModules') })
   }
+  if (measurementOnly.value) return errs
   if (weightWarning.value) errs.push({ msg: weightWarning.value })
   // Per-module: a score metric whose formula needs reference points but has none
   // would be rejected by the backend — catch it here with a jump-to link.
@@ -1035,6 +1086,7 @@ const validationErrors = computed<{ msg: string; moduleUid?: number }[]>(() => {
 // review but never block the save.
 const metricConfigWarnings = computed<{ moduleUid: number; label: string; names: string[] }[]>(() => {
   const warns: { moduleUid: number; label: string; names: string[] }[] = []
+  if (measurementOnly.value) return warns
   form.value.modules.forEach(mod => {
     // Count structurally (no string join/split round-trip): a previous
     // version encoded the (key, role) pair into one string and split it
@@ -1087,17 +1139,49 @@ async function jumpToModule(uid: number | undefined) {
 
 // order_index follows the on-screen (drag) order; _uid/collapsed are UI-only
 // and deliberately not sent.
-const modulePayload = computed(() => form.value.modules.map((m, i) => ({
-  module_name: m.module_name,
-  params_json: m.params_json,
-  metric_configs: m.metric_configs,
-  weight: m.weight,
-  order_index: i,
-  // First module has no predecessor, so the flag is meaningless there.
-  skip_if_prev_failed: i === 0 ? false : m.skip_if_prev_failed,
-})))
+const modulePayload = computed(() => buildModules(form.value.modules, measurementOnly.value))
+const structure = computed(() => JSON.stringify([form.value.version, modulePayload.value]))
+const metadata = computed(() => ({
+  name: form.value.name,
+  description: form.value.description,
+  status: form.value.status as Benchmark['status'],
+  group_tags: serializedGroupTags(),
+}))
+const changed = computed(() => savedStructure.value !== structure.value ||
+  savedMetadata.value !== JSON.stringify(metadata.value))
+const canSeal = computed(() => benchmarkId.value && benchmarkConfigHash.value && !!previewDigest.value &&
+  !isSealed.value && !changed.value && !busy.value && !validationErrors.value.length)
+
+watch(() => route.fullPath, loadEditor, { immediate: true })
+onUnmounted(() => { loadGeneration++ })
+watch(measurementOnly, only => {
+  if (only && !isEdit.value && form.value.status === 'active') form.value.status = 'draft'
+})
+
+async function handleSeal() {
+  if (!canSeal.value || !benchmarkId.value || !benchmarkConfigHash.value || !previewDigest.value) return
+  if (!window.confirm(t('definition.confirmSeal', { slug: form.value.slug, hash: benchmarkConfigHash.value }))) return
+  const ticket = loadGeneration
+  sealing.value = true
+  sealError.value = ''
+  try {
+    const { data } = await benchmarksApi.seal(benchmarkId.value, benchmarkConfigHash.value, previewDigest.value)
+    if (ticket !== loadGeneration) return
+    loadBenchmark(data)
+    previewDigest.value = null
+    window.scrollTo({ top: 0 })
+  } catch (e) {
+    if (ticket === loadGeneration) {
+      sealError.value = errorDetail(e, t('definition.sealError'))
+      previewDigest.value = null
+    }
+  } finally {
+    sealing.value = false
+  }
+}
 
 async function handleSubmit() {
+  if (busy.value || initializing.value || !catalogReady.value || loadError.value) return
   // Defensive: the submit button is disabled while errors exist, but if it's
   // reached anyway, surface the first error rather than POSTing an invalid config.
   if (validationErrors.value.length > 0) {
@@ -1108,62 +1192,59 @@ async function handleSubmit() {
   }
   loading.value = true
   error.value = ''
+  const ticket = loadGeneration
   try {
-    const payload = modulePayload.value
-
+    const definition = { version: form.value.version, modules: modulePayload.value, measurement_only: measurementOnly.value }
     if (isEdit.value && benchmarkId.value) {
-      const { data } = await benchmarksApi.update(benchmarkId.value, {
-        name: form.value.name,
-        description: form.value.description,
-        version: form.value.version,
-        status: form.value.status as any,
-        group_tags: serializedGroupTags(),
-        modules: payload as any,
+      await benchmarksApi.update(benchmarkId.value, {
+        ...metadata.value,
+        ...(!benchmarkIsLocked.value && savedStructure.value !== structure.value && definition),
       })
-      benchmarkConfigHash.value = data.config_hash
     } else {
-      await benchmarksApi.create({
-        slug: form.value.slug,
-        name: form.value.name,
-        description: form.value.description,
-        version: form.value.version,
-        status: form.value.status,
-        group_tags: serializedGroupTags(),
-        modules: payload,
-      })
+      const { data } = await benchmarksApi.create({ ...metadata.value, ...definition, slug: form.value.slug })
+      if (ticket !== loadGeneration) return
+      if (data.measurement_only) {
+        await router.push({ name: 'benchmark-edit', params: { id: data.slug } })
+        return
+      }
     }
-    router.push('/admin/benchmarks')
-  } catch (e: any) {
-    error.value = e.response?.data?.detail || (isEdit.value ? t('adminBench.updateFailed') : t('editor.createFailed'))
+    if (ticket === loadGeneration) await router.push('/admin/benchmarks')
+  } catch (e) {
+    if (ticket === loadGeneration) error.value = errorDetail(e, isEdit.value ? t('adminBench.updateFailed') : t('editor.createFailed'))
   } finally {
     loading.value = false
   }
 }
 
 async function handleToggleLock() {
-  if (!benchmarkId.value) return
+  if (!benchmarkId.value || isSealed.value || busy.value) return
+  if (changed.value) return
+  const ticket = loadGeneration
   locking.value = true
   error.value = ''
   try {
     const { data } = await benchmarksApi.toggleLock(benchmarkId.value)
-    benchmarkIsLocked.value = data.is_locked
+    if (ticket !== loadGeneration) return
+    benchmarkIsLocked.value = data.is_locked || !!data.sealed_digest
     benchmarkConfigHash.value = data.config_hash
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('editor.lockFailed')
+    if (ticket === loadGeneration) error.value = errorDetail(e, t('editor.lockFailed'))
   } finally {
     locking.value = false
   }
 }
 
 async function handleDelete() {
-  if (!benchmarkId.value) return
+  if (!benchmarkId.value || isSealed.value || busy.value) return
+  const ticket = loadGeneration
   deleting.value = true
   error.value = ''
   try {
     await benchmarksApi.delete(benchmarkId.value)
-    router.push('/admin/benchmarks')
+    if (ticket === loadGeneration) await router.push('/admin/benchmarks')
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('editor.deleteFailed')
+    if (ticket !== loadGeneration) return
+    error.value = errorDetail(e, t('editor.deleteFailed'))
     showDeleteConfirm.value = false
   } finally {
     deleting.value = false

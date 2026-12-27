@@ -8,35 +8,42 @@ export const useBenchmarksStore = defineStore('benchmarks', () => {
   const activeBenchmarks = ref<Benchmark[]>([])
   const currentBenchmark = ref<Benchmark | null>(null)
   const modules = ref<ModuleDescriptor[]>([])
+  let generation = 0
   const loading = ref(false)
   const error = ref<string | null>(null)
 
   async function fetchBenchmarks() {
+    const ticket = ++generation
+    currentBenchmark.value = null
     loading.value = true
     error.value = null
     try {
       const { data } = await benchmarksApi.list()
+      if (ticket !== generation) return
       benchmarks.value = data.benchmarks
       activeBenchmarks.value = data.benchmarks.filter((b: Benchmark) => b.status === 'active')
     } catch (e: any) {
-      error.value = e.response?.data?.detail || i18n.global.t('storeErrors.benchmarks')
+      if (ticket === generation) error.value = e.response?.data?.detail || i18n.global.t('storeErrors.benchmarks')
     } finally {
-      loading.value = false
+      if (ticket === generation) loading.value = false
     }
   }
 
   async function fetchBenchmark(slug: string) {
+    const ticket = ++generation
+    currentBenchmark.value = null
     loading.value = true
     error.value = null
     try {
       const { data } = await benchmarksApi.get(slug)
+      if (ticket !== generation) return null
       currentBenchmark.value = data
       return data
     } catch (e: any) {
-      error.value = e.response?.data?.detail || i18n.global.t('storeErrors.benchmark')
+      if (ticket === generation) error.value = e.response?.data?.detail || i18n.global.t('storeErrors.benchmark')
       return null
     } finally {
-      loading.value = false
+      if (ticket === generation) loading.value = false
     }
   }
 

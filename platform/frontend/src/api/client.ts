@@ -128,6 +128,7 @@ export interface MetricCatalog {
 }
 
 export interface Benchmark {
+  measurement_only: boolean
   sealed_digest?: string | null
   metric_catalog?: MetricCatalog | null
   id: number
@@ -190,6 +191,10 @@ export interface Submission {
 // Submission-level knobs bag (backend SubmissionExtraParams). Set at most one
 // of the two concurrency override mechanisms — the backend 422s when both are set.
 export interface SubmissionExtraParams {
+  expected_benchmark_id?: number
+  expected_benchmark_config_hash?: string
+  expected_benchmark_digest?: string
+  expected_measurement_only?: boolean
   bfcl_concurrency_grid?: number[] | null
   concurrency_override?: number | null
   module_concurrency_overrides?: Record<string, number> | null
@@ -727,9 +732,14 @@ export const passwordResetApi = {
 }
 
 export const benchmarksApi = {
-  preview(modules: DraftModule[]) {
+  seal(id: number, hash: string, previewDigest: string) {
+    return api.put<Benchmark>(`/benchmarks/admin/benchmarks/${id}/seal`, null, {
+      params: { expected_config_hash: hash, expected_preview_digest: previewDigest },
+    })
+  },
+  preview(modules: DraftModule[], measurementOnly: boolean) {
     return api.post<{ metric_catalog: MetricCatalog; preview_digest: string }>(
-      '/benchmarks/admin/benchmarks/metric-preview', { modules },
+      '/benchmarks/admin/benchmarks/metric-preview', { modules, measurement_only: measurementOnly },
     )
   },
   list() {
@@ -748,11 +758,12 @@ export const benchmarksApi = {
     version?: string
     status?: string
     group_tags?: string[]
+    measurement_only: boolean
     modules: DraftModule[]
   }) {
     return api.post<Benchmark>('/benchmarks/admin/benchmarks', data)
   },
-  update(id: number, data: Partial<Benchmark> & { modules?: Benchmark['modules'] }) {
+  update(id: number, data: Partial<Pick<Benchmark, 'name' | 'description' | 'version' | 'status' | 'group_tags' | 'measurement_only'>> & { modules?: DraftModule[] }) {
     return api.put<Benchmark>(`/benchmarks/admin/benchmarks/${id}`, data)
   },
   delete(id: number) {
