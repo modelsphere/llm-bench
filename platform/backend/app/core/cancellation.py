@@ -21,6 +21,7 @@ def apply_cancellation(submission, runs) -> list:
     """Invalidate the submission and its scans, preserving diagnostic metrics."""
     from app.db.models import ModuleRunStatus
 
+    from app.core.attempts import finish_unfinished_runs
     from app.core.measurements import measurement_only
 
     only = measurement_only(submission)
@@ -41,4 +42,5 @@ def apply_cancellation(submission, runs) -> list:
         run.metrics_json = canceled_scan_metrics(run.metrics_json)
         run.finished_at = datetime.utcnow()
         scans.append(run)
+    finish_unfinished_runs(submission, runs, "Canceled")
     return scans

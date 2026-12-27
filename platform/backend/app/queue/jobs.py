@@ -16,6 +16,14 @@ from decimal import Decimal
 
 import dramatiq
 
+from app.core.attempts import (
+    SUBMISSION_MAX_ATTEMPTS,
+    SUBMISSION_MAX_RETRIES,
+    fail_submission,
+    legacy_retry,
+    reset_attempt,
+    worker_crashed,
+)
 from app.core.config import settings
 from app.core.execution import SnapshotError, frozen_build, submitted_modules, verify_dataset
 from app.core.measurements import attach_measurement, store_measurement
@@ -206,21 +214,10 @@ def _make_progress_cb(submission_id: int, run_id: int, module_name: str, cancel_
     return cb
 
 
-SUBMISSION_MAX_RETRIES = 2
-# Total times a worker may START a submission, counted on the row itself
-# (submissions.run_attempts) rather than in the broker message. Dramatiq's
-# `retries` only covers exception-driven retries; a redelivery after a killed
-# worker arrives with retries=0 and would otherwise recycle forever.
-SUBMISSION_MAX_ATTEMPTS = int(
-    os.getenv("SUBMISSION_MAX_ATTEMPTS", str(SUBMISSION_MAX_RETRIES + 1))
-)
-
-
 def _current_retry_attempt() -> int:
     """Return Dramatiq's retry counter for the in-flight message (0 on first try).
 
-    Used to decide whether this invocation is a fresh run or a redelivery after
-    a prior crash, and to log the attempt loudly.
+    Diagnostic only. Submission.run_attempts controls the actual retry budget.
     """
     try:
         from dramatiq.middleware import CurrentMessage
@@ -240,156 +237,78 @@ def _current_retry_attempt() -> int:
     max_backoff=600_000,
 )
 def run_submission(submission_id: int) -> None:
-    """
-    Load a submission from the DB, iterate its benchmark_modules in order (or
-    the single module for ad-hoc submissions), call module.run(), and write
-    SubmissionRun rows with results.
+    """Run one claimed attempt. Only a durable crash transition permits retry."""
+    from app.db.models import Submission, SubmissionRun, SubmissionStatus, get_sync_session
 
-    Wraps the body in BaseException so any unexpected escape (including OOM
-    SystemExit, KeyboardInterrupt, asserts, etc.) is captured as a FAILED
-    submission row instead of leaving it stuck in RUNNING. With process
-    isolation (--processes N), a hard segfault still kills only this worker
-    process — the master will respawn it and the reaper will mark the
-    submission FAILED via the heartbeat-TTL signal.
-
-    Retries: on uncaught exception we re-raise, so Dramatiq schedules a
-    redelivery (up to SUBMISSION_MAX_RETRIES). Each retry restarts the
-    submission from scratch — stale SubmissionRun rows are reset before
-    re-running. Partial-resume of already-completed modules is intentionally
-    NOT supported: loud restart is preferred over silently mixing prior and
-    new results.
-    """
-    retry_attempt = _current_retry_attempt()
-    if retry_attempt > 0:
-        logger.warning(
-            "Submission %d RETRY attempt %d/%d (Dramatiq redelivery)",
-            submission_id, retry_attempt, SUBMISSION_MAX_RETRIES,
-        )
-        _publish_run_event(submission_id, {
-            "event": "retry",
-            "attempt": retry_attempt,
-            "max_retries": SUBMISSION_MAX_RETRIES,
-        })
-
-    # Capture this process's root-logger output for the whole run (including the
-    # crash-handling below) into a per-submission buffer, flushed to the DB so
-    # users can download the worker log. The context manager's finally flushes +
-    # detaches before any re-raise, and guarantees no log bleed into the next
-    # submission this process handles. See app.queue.log_capture.
-    from app.queue.log_capture import capture_submission_logs
-    attempt_marker = (
-        f"===== submission {submission_id} attempt "
-        f"{retry_attempt + 1}/{SUBMISSION_MAX_RETRIES + 1} ====="
-    )
-    with capture_submission_logs(submission_id, attempt_marker):
-        try:
-            claim = {}
-            _run_submission_body(submission_id, retry_attempt=retry_attempt, claim=claim)
-        except BaseException as exc:
-            logger.exception(
-                "Submission %d worker escaped with %s (attempt %d/%d)",
-                submission_id, type(exc).__name__, retry_attempt, SUBMISSION_MAX_RETRIES,
-            )
-            try:
-                from app.db.models import Submission, SubmissionStatus, get_sync_session
-                fresh = get_sync_session()
-                try:
-                    sub = fresh.query(Submission).filter_by(id=submission_id).with_for_update().first()
-                    if sub is not None and sub.run_attempts == claim.get("attempt") and sub.status not in (
-                        SubmissionStatus.DONE, SubmissionStatus.CANCELED,
-                    ):
-                        retries_left = SUBMISSION_MAX_RETRIES - retry_attempt
-                        suffix = (
-                            " (final, retries exhausted)"
-                            if retries_left <= 0
-                            else f" (will retry, {retries_left} attempt(s) left)"
-                        )
-                        _fail_submission(
-                            fresh, sub,
-                            f"Worker crashed: {type(exc).__name__}: {exc}{suffix}",
-                        )
-                finally:
-                    fresh.close()
-            except Exception:
-                logger.exception("Failed to mark submission %d as FAILED after crash", submission_id)
+    claim = {}
+    try:
+        _run_submission_body(submission_id, retry_attempt=_current_retry_attempt(), claim=claim)
+    except BaseException as exc:
+        attempt = claim.get("attempt")
+        logger.exception("Submission %d worker escaped on attempt %s", submission_id, attempt)
+        if attempt is None:
+            # A transient error before the RUNNING commit must not leave a
+            # permanent marker after the broker exhausts its own retry budget.
+            clear_queue_marker(submission_id)
             raise
+        try:
+            with get_sync_session() as session:
+                sub = session.get(Submission, submission_id, with_for_update=True)
+                if (sub is not None and sub.run_attempts == attempt
+                        and sub.status == SubmissionStatus.RUNNING):
+                    runs = session.query(SubmissionRun).filter_by(submission_id=sub.id).all()
+                    worker_crashed(sub, runs, f"Worker crashed: {type(exc).__name__}")
+                    session.commit()
+                    if sub.status == SubmissionStatus.QUEUED:
+                        # Give the broker's normal delayed retry a head start.
+                        # An expired reservation still allows recovery if the
+                        # worker died before asking Dramatiq for redelivery.
+                        try:
+                            _get_redis().set(_queue_marker_key(submission_id), b"retry", ex=120, nx=True)
+                        except Exception:
+                            logger.warning("Retry reservation failed for submission %d", submission_id)
+        except Exception:
+            # A committed RUNNING row without a heartbeat is recovered by the reaper.
+            logger.exception("Failed to record worker crash for submission %d", submission_id)
+        raise
+
+
+# An enqueue may outlive its initial claim (a Redis restart or a long pause).
+# Only the producer whose send succeeded may persist that claim.
+CONFIRM_DISPATCH = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('PERSIST', KEYS[1])
+end
+return 0
+"""
+DROP_CLAIM = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
 
 def enqueue_submission(submission_id: int) -> None:
-    """Enqueue a submission for the worker and set its queue-recovery marker.
+    """Dispatch a committed QUEUED submission, or leave it for the reaper.
 
-    Call this instead of ``run_submission.send()`` directly: the marker lets the
-    reaper recover the job if Redis loses the Dramatiq message before a worker
-    claims it (see QUEUE_MARKER_PREFIX). Marker-set failures are non-fatal — the
-    job is still enqueued; it just won't be auto-recovered if Redis is then wiped.
+    The API already accepted this job in PostgreSQL. An ambiguous send must
+    not turn the receipt into a 500 that prompts another submission.
     """
-    run_submission.send(submission_id)
+    from uuid import uuid4
+    from app.core.reaper import GRACE_SECONDS
+
+    key = _queue_marker_key(submission_id)
+    token = uuid4().hex
     try:
-        _get_redis().set(_queue_marker_key(submission_id), b"1")
+        redis = _get_redis()
+        if not redis.set(key, token, nx=True, ex=GRACE_SECONDS):
+            return
+        run_submission.send(submission_id)
+        redis.eval(CONFIRM_DISPATCH, 1, key, token)
     except Exception:
-        logging.getLogger(__name__).warning(
-            "Failed to set queue marker for submission %d (enqueued anyway)", submission_id
-        )
-
-
-def _reset_submission_for_retry(session, submission, *, commit=True) -> None:
-    """Wipe stale module-run state so a retried submission starts clean.
-
-    Preserves SubmissionRun rows (so row IDs stay stable for any SSE subscriber
-    still listening) but clears every result-bearing field on both the
-    submission and its runs. Frozen benchmark rules are inputs and survive;
-    display rows appended by a completed attempt are discarded. Partial-resume
-    of already-DONE modules is intentionally not supported — restarting from
-    scratch is preferred over silently mixing prior and new results.
-    """
-    from app.db.models import SubmissionRun, ModuleRunStatus
-    runs = session.query(SubmissionRun).filter_by(submission_id=submission.id).all()
-    if getattr(submission, "execution_snapshot_json", None) and submission.run_attempts > 1:
-        # Preserve existing, opaque module output. No result from it enters the next attempt.
-        prior = {
-            "attempt": submission.run_attempts - 1, "status": submission.status.value,
-            "error": submission.error, "passed": submission.passed, "score": submission.score_total,
-            "runs": [{
-                "id": r.id, "status": r.status.value, "metrics": deepcopy(r.metrics_json),
-                "error": r.error, "artifact_path": r.artifact_path, "passed": r.passed,
-                "score": r.score, "metric_configs": deepcopy(r.metric_configs_json),
-                "measurement": deepcopy(r.measurement_json),
-                "point_context": deepcopy(getattr(r, "point_context_json", None)),
-                "applied_concurrency": r.applied_concurrency,
-                "started_at": r.started_at.isoformat() if r.started_at else None,
-                "finished_at": r.finished_at.isoformat() if r.finished_at else None,
-            } for r in runs],
-        }
-        submission.prior_attempts_json = [*(submission.prior_attempts_json or []), prior]
-    for r in runs:
-        r.status = ModuleRunStatus.PENDING
-        r.started_at = None
-        r.finished_at = None
-        r.score = None
-        r.passed = None
-        r.metrics_json = None
-        r.measurement_json = None
-        r.point_context_json = None
-        r.applied_concurrency = None
-        if r.module_name == "bfcl_v4":
-            frozen_configs = getattr(r, "frozen_metric_configs_json", None)
-            if frozen_configs is None:
-                # Legacy runs may only have the original snapshot. Preserve it
-                # rather than replacing its rules with current benchmark rules.
-                frozen_configs = r.metric_configs_json
-                r.frozen_metric_configs_json = deepcopy(frozen_configs)
-            r.metric_configs_json = deepcopy(frozen_configs)
-        else:
-            r.metric_configs_json = []
-        r.error = None
-        r.artifact_path = None
-    submission.error = None
-    submission.score_total = None
-    submission.passed = None
-    submission.started_at = None
-    submission.finished_at = None
-    if commit:
-        session.commit()
+        # A pre-send claim expires automatically even if Redis stays offline.
+        logger.exception("Dispatch unconfirmed for submission %d, reaper will check", submission_id)
 
 
 def _run_submission_body(submission_id: int, retry_attempt: int = 0, *, claim=None) -> None:
@@ -421,20 +340,15 @@ def _claim_and_execute(session, submission_id, retry_attempt, claim):
     # Claim, archive and reset as one transaction. Two deliveries cannot own the
     # same attempt, and a rejected delivery cannot relabel existing evidence.
     session.refresh(submission, with_for_update=True)
-    # Skip if already in a non-retryable terminal state.
-    #
-    # FAILED is deliberately NOT in this list: if Dramatiq is redelivering us
-    # (or the broker-level redelivery fired after a hard worker crash), we
-    # want to restart from scratch even if a prior attempt (or the reaper)
-    # already marked the submission FAILED. LLM-endpoint errors never reach
-    # this path — they are caught in _run_module_loop's per-module
-    # `except Exception` and stored as failed SubmissionRun rows without
-    # raising — so a FAILED status here implies a real worker/backend crash.
-    if submission.status in (SubmissionStatus.CANCELED, SubmissionStatus.DONE):
-        logger.info(
-            "Submission %d is already %s — skipping worker run",
-            submission_id, submission.status.value,
-        )
+    # A redelivery may have survived a Redis restart while the original
+    # worker is still running. Only the reaper can revoke that owner. Old
+    # workers predating run_attempts can leave an unowned RUNNING row.
+    if (submission.status in (SubmissionStatus.CANCELED, SubmissionStatus.DONE)
+            or (submission.status == SubmissionStatus.FAILED and not legacy_retry(submission))
+            or (submission.status == SubmissionStatus.RUNNING and submission.run_attempts)):
+        logger.info("Skipping duplicate delivery for %s submission %d",
+                    submission.status.value, submission_id)
+        clear_queue_marker(submission_id)
         return
 
     # Bound the TOTAL number of attempts, across both retry paths.
@@ -461,25 +375,11 @@ def _claim_and_execute(session, submission_id, retry_attempt, claim):
         )
         return
 
+    if submission.status in (SubmissionStatus.FAILED, SubmissionStatus.RUNNING):
+        # Legacy crash states predate the atomic archive-and-requeue transition.
+        runs = session.query(SubmissionRun).filter_by(submission_id=submission.id).all()
+        reset_attempt(submission, runs)
     submission.run_attempts = (submission.run_attempts or 0) + 1
-    if claim is not None:
-        claim["attempt"] = submission.run_attempts
-
-    # If this is a Dramatiq retry, OR we're recovering from a crash that left
-    # the submission in a non-fresh state (FAILED by prior handler/reaper, or
-    # RUNNING with stale module rows because the worker died before commit),
-    # reset everything so we re-run cleanly.
-    needs_reset = (
-        retry_attempt > 0
-        or submission.status in (SubmissionStatus.FAILED, SubmissionStatus.RUNNING)
-    )
-    if needs_reset:
-        logger.warning(
-            "Submission %d restarting fresh (prior status=%s, retry_attempt=%d) — "
-            "stale run results will be discarded",
-            submission_id, submission.status.value, retry_attempt,
-        )
-        _reset_submission_for_retry(session, submission, commit=False)
 
     # Decrypt API key
     try:
@@ -499,11 +399,38 @@ def _claim_and_execute(session, submission_id, retry_attempt, claim):
     submission.started_at = datetime.utcnow()
     session.commit()
     submission._claimed_attempt = submission.run_attempts
-    # Claimed — drop the queue-recovery marker so the reaper won't re-enqueue us.
-    # Done AFTER the RUNNING commit so there is never a (status=QUEUED, marker=absent)
-    # window for a healthy job: the only way the marker is missing while still
-    # QUEUED is a Redis wipe, which is exactly what we want the reaper to recover.
+    attempt = submission.run_attempts
+    if claim is not None:
+        claim["attempt"] = attempt
     clear_queue_marker(submission_id)
+    if attempt > 1:
+        logger.warning("Submission %d restarting on attempt %d (broker retry %d)",
+                       submission_id, attempt, retry_attempt)
+        _publish_run_event(submission_id, {
+            "event": "retry", "attempt": attempt - 1,
+            "max_retries": SUBMISSION_MAX_ATTEMPTS - 1,
+        })
+
+    # Duplicate deliveries must not truncate logs or add phantom attempts.
+    if claim is None:
+        return _execute_submission(session, submission, endpoint)
+    from app.queue.log_capture import capture_submission_logs
+    marker = f"===== submission {submission_id} attempt {attempt}/{SUBMISSION_MAX_ATTEMPTS} ====="
+    with capture_submission_logs(submission_id, marker, attempt=attempt):
+        try:
+            _execute_submission(session, submission, endpoint)
+        except BaseException:
+            logger.exception("Submission %d worker crashed on attempt %d", submission_id, attempt)
+            raise
+        finally:
+            # Log flushing writes via a different connection. Release our row lock first.
+            session.rollback()
+
+
+def _execute_submission(session, submission, endpoint):
+    from app.db.models import SubmissionRun
+
+    submission_id = submission.id
     logger.info(
         "Submission %d started — model=%s endpoint=%s benchmark_id=%s module=%s",
         submission_id, submission.endpoint_model, submission.endpoint_url,
@@ -1469,6 +1396,11 @@ def _run_module_loop(
             )
             if not _owns_attempt(session, submission):
                 return
+            if submission.status == SubmissionStatus.CANCELED:
+                # Cancellation may have committed during dataset resolution.
+                # Its run verdicts are durable, so do not start fresh traffic.
+                session.rollback()
+                return
             grid = (submission.extra_params or {}).get("bfcl_concurrency_grid")
             if grid and module_name == "bfcl_v4":
                 if any(c > settings.MAX_ALLOWED_CONCURRENCY for c in grid):
@@ -1573,16 +1505,18 @@ def _run_module_loop(
             # persistence and evaluation happen before acquiring this short lock.
             if not _owns_attempt(session, submission):
                 return
-            if (submission.status == SubmissionStatus.CANCELED and module_name == "bfcl_v4"
-                    and getattr(params, "concurrency_grid", None)):
-                from app.core.cancellation import canceled_scan_metrics
-                result.metrics = canceled_scan_metrics(result.metrics)
-                result.error = "BFCL scan canceled"
-                result.score, result.passed = 0.0, False
+            canceled = submission.status == SubmissionStatus.CANCELED
+            if canceled:
+                result.error = "Canceled"
+                result.score, result.passed, result.reported_point_id = 0.0, False, None
+                if module_name == "bfcl_v4" and getattr(params, "concurrency_grid", None):
+                    from app.core.cancellation import canceled_scan_metrics
+                    result.metrics = canceled_scan_metrics(result.metrics)
+                    result.error = "BFCL scan canceled"
             if only:
                 result.score = result.passed = result.reported_point_id = None
             _complete_run(session, run, result, metric_configs, structured=binding is not None,
-                          measurement_only=only)
+                          measurement_only=only, canceled=canceled)
             logger.info(
                 "Submission %d module %s done — passed=%s score=%s",
                 submission.id, module_name, result.passed, result.score,
@@ -1783,10 +1717,11 @@ def _fail_submission(session, submission, error: str) -> None:
     if getattr(submission, "_claimed_attempt", None) is not None:
         if not _owns_attempt(session, submission) or submission.status == SubmissionStatus.CANCELED:
             return
-    submission.status = SubmissionStatus.FAILED
-    submission.error = error
-    submission.finished_at = datetime.utcnow()
+    from app.db.models import SubmissionRun
+    runs = session.query(SubmissionRun).filter_by(submission_id=submission.id).all()
+    fail_submission(submission, runs, error)
     session.commit()
+    clear_queue_marker(submission.id)
 
 
 def _persist_bfcl_artifacts(result, submission_id, run_id):
@@ -1805,11 +1740,13 @@ def _persist_bfcl_artifacts(result, submission_id, run_id):
 
 def _complete_run(
     session, run, result: ModuleResult, metric_configs: list | None = None, *, structured=False,
-    measurement_only=False,
+    measurement_only=False, canceled=False,
 ) -> None:
     from app.db.models import ModuleRunStatus
     measured = result.measurement if structured else None
-    failed = bool(result.error) and (run.module_name == "bfcl_v4" or structured)
+    failed = canceled or (bool(result.error) and (
+        run.module_name == "bfcl_v4" or structured or measurement_only
+    ))
     if measured is not None:
         store_measurement(run, result)
     else:

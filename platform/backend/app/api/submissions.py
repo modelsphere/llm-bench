@@ -992,6 +992,7 @@ async def download_submission_logs(
 @router.get("/{submission_id}/logs")
 async def submission_logs(
     submission_id: int,
+    request: Request,
     token: str | None = None,
 ):
     """
@@ -1025,7 +1026,7 @@ async def submission_logs(
             effective_user = await resolve_user_from_token(token, session)
 
         if effective_user is None:
-            header_token = await oauth2_scheme_local(None)
+            header_token = await oauth2_scheme_local(request)
             if header_token:
                 effective_user = await resolve_user_from_token(header_token, session)
 

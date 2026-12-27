@@ -509,3 +509,89 @@ def test_old_attempt_stops_generating_traffic_after_takeover():
         stop.set()
         watcher.join(timeout=3)
         _cleanup_submission(sub_id)
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_dispatch_cannot_recreate_or_claim_another_producers_marker(
+    redis_sync, monkeypatch, replacement,
+):
+    from app.queue import jobs
+
+    sid = uuid.uuid4().int % 10_000 + 900_000
+    key = jobs._queue_marker_key(sid)
+
+    def fast_worker(submission_id):
+        assert submission_id == sid and redis_sync.ttl(key) > 0
+        jobs.clear_queue_marker(sid)
+        if replacement:
+            redis_sync.set(key, b"other", ex=60)
+
+    monkeypatch.setattr(jobs.run_submission, "send", fast_worker)
+    try:
+        jobs.enqueue_submission(sid)
+        if replacement:
+            assert redis_sync.get(key) == b"other" and redis_sync.ttl(key) > 0
+        else:
+            assert not redis_sync.exists(key)
+    finally:
+        redis_sync.delete(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exhausted", [False, True])
+async def test_heartbeat_loss_only_emits_done_after_exhaustion(async_pool, exhausted):
+    from app.core.attempts import SUBMISSION_MAX_ATTEMPTS
+    from app.core.reaper import _reap_once
+    from app.db.models import ModuleRunStatus, SubmissionRun
+
+    with get_sync_session() as session:
+        sid = _make_orphaned_queued(session)
+        sub = session.get(Submission, sid)
+        sub.status = SubmissionStatus.RUNNING
+        sub.started_at = sub.created_at
+        sub.run_attempts = SUBMISSION_MAX_ATTEMPTS if exhausted else 1
+        run = SubmissionRun(
+            submission_id=sid, module_name=MODULE_NAME, params_json={},
+            status=ModuleRunStatus.RUNNING, started_at=sub.created_at,
+        )
+        session.add(run)
+        session.commit()
+        rid = run.id
+
+    events = []
+
+    class HeartbeatLost:
+        async def exists(self, key):
+            return key != heartbeat_key(sid)
+
+        async def publish(self, _, payload):
+            events.append(json.loads(payload)["event"])
+
+    try:
+        previous_misses = set()
+        assert await _reap_once(HeartbeatLost(), previous_misses) == 0
+        assert previous_misses and not events
+        # A Redis restart can lose the heartbeat for one scan before refresh.
+        recovered = HeartbeatLost()
+        async def restored(_):
+            return True
+        recovered.exists = restored
+        assert await _reap_once(recovered, previous_misses) == 0
+        assert not previous_misses
+        assert await _reap_once(HeartbeatLost(), previous_misses) == 0
+        assert await _reap_once(HeartbeatLost(), previous_misses) == 1
+        with get_sync_session() as session:
+            sub = session.get(Submission, sid)
+            run = session.get(SubmissionRun, rid)
+            if exhausted:
+                assert sub.status == SubmissionStatus.FAILED and sub.finished_at
+                assert run.status == ModuleRunStatus.FAILED
+                assert events == ["run_complete", "done"]
+            else:
+                assert sub.status == SubmissionStatus.QUEUED and sub.finished_at is None
+                assert run.status == ModuleRunStatus.PENDING and not events
+    finally:
+        with get_sync_session() as session:
+            session.query(SubmissionRun).filter_by(id=rid).delete()
+            session.commit()
+        _cleanup_submission(sid)

@@ -666,6 +666,8 @@ _async_engine = create_async_engine(
     pool_recycle=300,
     connect_args={
         "server_settings": {
+            # Naive created_at defaults must agree with worker/API UTC timestamps.
+            "timezone": "UTC",
             "tcp_keepalives_idle": "60",
             "tcp_keepalives_interval": "30",
             "tcp_keepalives_count": "3",
@@ -711,6 +713,7 @@ _sync_engine = create_engine(
     pool_size=2,
     max_overflow=5,
     connect_args={
+        "options": "-c timezone=UTC",
         "keepalives": 1,
         "keepalives_idle": 60,
         "keepalives_interval": 30,

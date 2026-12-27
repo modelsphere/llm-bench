@@ -356,6 +356,22 @@ restarting the pod that holds the evidence:
 kubectl -n llm-bench exec deploy/llm-bench-worker -- sh -c 'for p in $(pgrep -f dramatiq); do py-spy dump --pid $p; done'
 ```
 
-A run whose worker dies is not lost silently: workers heartbeat each running
-submission to Redis, and the backend's reaper marks one FAILED once its
-heartbeat stops.
+A worker refreshes its Redis heartbeat every 20 seconds. For attempts older
+than 90 seconds, the API checks for two consecutive misses 30 seconds apart.
+A crashed submission can move from `running` back to `queued`. Poll the same
+submission ID. Its next attempt starts with the original frozen inputs and
+empty result fields. A final `failed` status requires an explicit resubmission.
+
+Keep `SUBMISSION_MAX_ATTEMPTS` consistent on API and worker processes. It
+defaults to 3 total starts per submission. Both the API reaper and the worker
+enforce this limit. Deploy both together and drain old workers so they cannot
+apply the previous retry policy to new terminal results. The upgrade needs no
+schema change. API and worker connections use UTC for new timestamps, leaving
+the database default and existing timestamps unchanged.
+
+A `202` response means PostgreSQL accepted the submission. If dispatch is
+interrupted, allow 90 seconds plus the next 30-second sweep for recovery after
+Redis becomes reachable. A retry after a Python exception reserves up to 120
+seconds for broker redelivery. For a longer wait, check worker capacity,
+broker connectivity and the API reaper logs before resubmitting. A live queue
+marker can also indicate a legitimate worker backlog.

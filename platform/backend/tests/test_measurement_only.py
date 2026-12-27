@@ -216,24 +216,24 @@ def test_heartbeat_loss_is_an_execution_error(monkeypatch, only):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
     from app.core import reaper
+    from app.core.attempts import SUBMISSION_MAX_ATTEMPTS
+    from app.db.models import ModuleRunStatus
 
     sub = SimpleNamespace(
         id=1,
-        run_attempts=1,
+        run_attempts=SUBMISSION_MAX_ATTEMPTS,
         status="running",
         started_at=datetime.utcnow() - timedelta(hours=1),
         execution_snapshot_json={"measurement_manifest": {"measurement_only": True}}
         if only
         else {},
     )
-    run = SimpleNamespace(id=2, module_name="agentic")
+    run = SimpleNamespace(id=2, module_name="agentic", status=ModuleRunStatus.RUNNING)
     factory = MagicMock()
     session = factory.return_value.__aenter__.return_value
     session.refresh = AsyncMock()
-    session.execute.side_effect = [
-        SimpleNamespace(scalars=lambda: [sub]),
-        SimpleNamespace(scalars=lambda: [run]),
-    ]
+    session.execute.return_value = SimpleNamespace(scalars=lambda: [sub])
+    session.scalars.return_value = [run]
     monkeypatch.setattr(reaper, "_async_session_factory", factory)
     redis = AsyncMock()
     redis.exists.return_value = False

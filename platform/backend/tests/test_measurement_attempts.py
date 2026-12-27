@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.api import submissions
+from app.core.attempts import worker_crashed
 from app.db import models
 from app.queue import jobs
 from app.schemas.benchmarks import SubmissionCreate
@@ -123,7 +124,17 @@ def test_late_worker_cannot_overwrite_new_attempt(monkeypatch, tmp_path, only):
             ordinal = len(calls) + 1
             calls.append(ordinal)
             if ordinal == 2:
-                # The initial worker is still doing inference. Deliver to an independent worker.
+                # A duplicate delivery cannot displace an active owner. Simulate
+                # heartbeat loss before dispatching the replacement worker.
+                jobs._run_submission_body(receipt.id, retry_attempt=1)
+                assert calls == [1, 2]
+                with factory() as recovery:
+                    row = recovery.get(models.Submission, receipt.id, with_for_update=True)
+                    runs = recovery.query(models.SubmissionRun).filter_by(submission_id=row.id).all()
+                    worker_crashed(row, runs, "Lost heartbeat")
+                    recovery.commit()
+                    assert row.status == models.SubmissionStatus.QUEUED
+                    assert all(run.measurement_json is None for run in runs)
                 jobs._run_submission_body(receipt.id, retry_attempt=1)
             raw = aggregate(tmp_path)
             raw["worker_output"] = ordinal

@@ -1,19 +1,9 @@
-"""Reaper: detect crashed workers by missing Redis heartbeats and mark
-submissions FAILED. Runs as an asyncio background task started from the
-FastAPI lifespan.
+"""Reconcile durable submissions with transient Redis worker and queue state.
 
-How it works:
-  - Workers maintain a Redis key `worker:submission:<id>` with TTL while
-    processing a submission (see app/queue/heartbeat.py).
-  - If a worker process crashes (segfault, OOM-kill, SIGKILL), the key
-    expires within HEARTBEAT_TTL_SECONDS and the submission is left
-    stuck in RUNNING.
-  - This task scans RUNNING submissions every REAP_INTERVAL_SECONDS,
-    cross-checks the heartbeat key, and marks orphaned submissions FAILED.
-
-GRACE_SECONDS adds slack: a freshly-enqueued submission may not yet have
-its heartbeat written. We only flag submissions whose started_at is older
-than GRACE_SECONDS AND have no heartbeat.
+Workers heartbeat throughout an attempt. On heartbeat loss a locked check
+protects later owners, cancellation and already completed submissions.
+A retryable crash returns to QUEUED so the queue sweep also recovers a lost
+broker redelivery. Only exhaustion produces terminal failure events.
 """
 from __future__ import annotations
 
@@ -24,10 +14,9 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
+from app.core.attempts import worker_crashed
 from app.core.config import settings
-from app.core.measurements import measurement_only
 from app.db.models import (
-    ModuleRunStatus,
     Submission,
     SubmissionRun,
     SubmissionStatus,
@@ -52,8 +41,9 @@ def _to_naive_utc(dt: datetime | None) -> datetime | None:
     return dt
 
 
-async def _reap_once(redis_client) -> int:
-    """One pass. Returns number of submissions reaped."""
+async def _reap_once(redis_client, previous_misses=None) -> int:
+    """The recurring scan waits one refresh interval after an initial miss."""
+    misses = set()
     now = datetime.utcnow()
     cutoff = now - timedelta(seconds=GRACE_SECONDS)
     reaped = 0
@@ -77,11 +67,20 @@ async def _reap_once(redis_client) -> int:
             try:
                 exists = await redis_client.exists(key)
             except Exception:
+                if previous_misses is not None:
+                    previous_misses.clear()
                 logger.warning("reaper: redis EXISTS failed; skipping cycle")
                 return reaped
 
             if exists:
                 continue  # worker is alive and heart-beating
+
+            # A Redis restart clears all heartbeats. Give a healthy owner
+            # one scan interval to restore its key before revoking its claim.
+            identity = (sub.id, sub.run_attempts, started)
+            if previous_misses is not None and identity not in previous_misses:
+                misses.add(identity)
+                continue
 
             # The Redis round trip is outside our lock. A worker (or a second
             # reaper) may already have finished, canceled or restarted this job.
@@ -93,29 +92,18 @@ async def _reap_once(redis_client) -> int:
                 await session.commit()
                 continue
 
-            logger.warning(
-                "Detected crashed worker for submission %d (started_at=%s) — marking FAILED",
-                sub.id, started,
+            runs = await session.scalars(
+                select(SubmissionRun).where(SubmissionRun.submission_id == sub.id)
             )
-            sub.status = SubmissionStatus.FAILED
-            sub.error = "Worker process crashed unexpectedly (no heartbeat)"
-            sub.finished_at = now
-            # Mark any RUNNING runs FAILED too
-            runs_res = await session.execute(
-                select(SubmissionRun).where(
-                    SubmissionRun.submission_id == sub.id,
-                    SubmissionRun.status == ModuleRunStatus.RUNNING,
-                )
+            stuck_runs = worker_crashed(
+                sub, list(runs), "Worker process crashed unexpectedly (no heartbeat)"
             )
-            stuck_runs = list(runs_res.scalars())
-            for run in stuck_runs:
-                run.status = ModuleRunStatus.FAILED
-                run.passed = None if measurement_only(sub) else False
-                run.score = None
-                run.error = "Worker process crashed unexpectedly"
-                run.finished_at = now
-
             await session.commit()
+            reaped += 1
+            logger.warning("Missing heartbeat for submission %d attempt %d, now %s",
+                           sub.id, attempt, sub.status.value)
+            if sub.status == SubmissionStatus.QUEUED:
+                continue
 
             # Publish SSE events so any open UI tab updates immediately
             channel = f"submission:{sub.id}:logs"
@@ -124,11 +112,11 @@ async def _reap_once(redis_client) -> int:
                     "event": "run_complete",
                     "run_id": run.id,
                     "module_name": run.module_name,
-                    "status": "failed",
+                    "status": run.status.value,
                     "score": None,
                     "passed": run.passed,
                     "metrics": None,
-                    "error": "Worker process crashed unexpectedly",
+                    "error": run.error,
                 }
                 try:
                     await redis_client.publish(channel, json.dumps(payload, default=str))
@@ -142,8 +130,9 @@ async def _reap_once(redis_client) -> int:
             except Exception:
                 logger.warning("reaper: failed to publish done event for submission %d", sub.id)
 
-            reaped += 1
-
+    if previous_misses is not None:
+        previous_misses.clear()
+        previous_misses.update(misses)
     return reaped
 
 
@@ -162,7 +151,8 @@ async def _recover_orphaned_queued(redis_client) -> int:
     is never wrongly re-dispatched, and a freshly-enqueued job (marker set with
     its message) is skipped — so this never double-dispatches a healthy job.
     """
-    from app.queue.jobs import QUEUE_MARKER_PREFIX, run_submission
+    from app.queue.jobs import QUEUE_MARKER_PREFIX, run_submission, CONFIRM_DISPATCH, DROP_CLAIM
+    from uuid import uuid4
 
     now = datetime.utcnow()
     cutoff = now - timedelta(seconds=GRACE_SECONDS)
@@ -203,7 +193,8 @@ async def _recover_orphaned_queued(redis_client) -> int:
         try:
             # A replica can die before send. Only make the marker permanent
             # after the broker accepted the message.
-            claimed = await redis_client.set(key, b"1", nx=True, ex=GRACE_SECONDS)
+            token = uuid4().hex
+            claimed = await redis_client.set(key, token, nx=True, ex=GRACE_SECONDS)
         except Exception:
             logger.warning("reaper: redis SET NX failed during queue recovery; skipping cycle")
             return recovered
@@ -216,26 +207,26 @@ async def _recover_orphaned_queued(redis_client) -> int:
             async with _async_session_factory() as session:
                 status = await session.scalar(select(Submission.status).where(Submission.id == sub_id))
             if status != SubmissionStatus.QUEUED:
-                await redis_client.delete(key)
+                await redis_client.eval(DROP_CLAIM, 1, key, token)
                 continue
             logger.warning(
                 "Submission %d stuck QUEUED with no Dramatiq message (Redis lost it) — re-enqueuing",
                 sub_id,
             )
-            run_submission.send(sub_id)
+            await asyncio.to_thread(run_submission.send, sub_id)
             recovered += 1
         except Exception:
             logger.exception("reaper: failed to re-enqueue orphaned submission %d", sub_id)
             # Release the claim, or the marker we just set would look like a
             # live message and this submission would sit QUEUED forever.
             try:
-                await redis_client.delete(key)
+                await redis_client.eval(DROP_CLAIM, 1, key, token)
             except Exception:
                 logger.warning("reaper: failed to release claim for submission %d", sub_id)
         else:
             try:
                 # PERSIST is a no-op if the worker already removed the marker.
-                await redis_client.persist(key)
+                await redis_client.eval(CONFIRM_DISPATCH, 1, key, token)
             except Exception:
                 logger.warning("reaper: failed to persist queue marker for submission %d", sub_id)
 
@@ -246,12 +237,13 @@ async def _reaper_loop(stop_event: asyncio.Event) -> None:
     import redis.asyncio as redis_lib
     redis_client = redis_lib.from_url(settings.REDIS_URL)
     logger.info("Reaper started (interval=%ds, grace=%ds)", REAP_INTERVAL_SECONDS, GRACE_SECONDS)
+    previous_misses = set()
     try:
         while not stop_event.is_set():
             try:
-                n = await _reap_once(redis_client)
+                n = await _reap_once(redis_client, previous_misses)
                 if n:
-                    logger.warning("Reaper marked %d submission(s) FAILED due to worker crash", n)
+                    logger.warning("Reaper reconciled %d crashed submission(s)", n)
             except Exception:
                 logger.exception("Reaper cycle failed; will retry")
             try:

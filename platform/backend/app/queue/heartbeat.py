@@ -4,7 +4,7 @@ A worker process writes a Redis key `worker:submission:<id>` with a TTL of
 HEARTBEAT_TTL_SECONDS when it picks up a run_submission task, and re-writes it
 every HEARTBEAT_INTERVAL_SECONDS from a daemon thread. If the worker process
 dies abruptly (segfault, OOM-kill, signal), the key expires and the backend
-reaper marks the submission FAILED with a "Worker process crashed" error.
+reaper reconciles the attempt against the durable retry budget.
 
 The middleware also logs worker-process boot/shutdown so ops can see
 auto-restarts in pod stdout.
@@ -151,8 +151,10 @@ class HeartbeatMiddleware(Middleware):
         key = heartbeat_key(submission_id)
         while not stop_event.wait(timeout=HEARTBEAT_INTERVAL_SECONDS):
             try:
-                if not self._get_redis().eval(_REFRESH, 1, key, payload, HEARTBEAT_TTL_SECONDS):
-                    return  # Redis was reset and a newer worker owns the key.
+                # A duplicate can briefly hold a new key after a Redis wipe
+                # before the DB rejects its claim. Keep checking while our
+                # attempt is active, without touching another owner's key.
+                self._get_redis().eval(_REFRESH, 1, key, payload, HEARTBEAT_TTL_SECONDS)
             except Exception:
                 logger.warning("heartbeat: refresh failed for submission %d", submission_id)
 

@@ -106,6 +106,8 @@ def test_repeated_modules_worker_and_redelivery_ignore_live_definition(monkeypat
 
     monkeypatch.setattr(jobs, "_run_modules", execute)
     jobs._run_submission_body(sub.id)
+    from app.core.attempts import worker_crashed
+    worker_crashed(sub, runs, "Lost heartbeat")
     jobs._run_submission_body(sub.id, retry_attempt=1)
     assert len(seen) == 2 and seen[0] == seen[1]
     assert [row[0] for row in seen[0]] == [51, 52, 53]

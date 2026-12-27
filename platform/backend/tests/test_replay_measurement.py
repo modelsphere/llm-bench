@@ -204,8 +204,9 @@ def test_worker_api_and_archive(monkeypatch, tmp_path):
     assert run["measurement"]["points"][0]["axes"] == {"concurrency": 8}
     assert run["concurrency_override"]["effective"] == 8
     assert "params_enc" not in json.dumps(detail)
+    from app.core.attempts import reset_attempt
+    reset_attempt(sub, sub.runs)
     sub.run_attempts = 2
-    jobs._reset_submission_for_retry(session, sub)
     assert sub.runs[0].measurement_json is None
     assert sub.prior_attempts_json[0]["runs"][0]["measurement"] == run["measurement"]
     assert not jobs._owns_attempt(session, sub)
