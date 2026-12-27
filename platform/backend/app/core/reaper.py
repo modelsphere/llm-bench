@@ -43,6 +43,8 @@ def _to_naive_utc(dt: datetime | None) -> datetime | None:
 
 async def _reap_once(redis_client, previous_misses=None) -> int:
     """The recurring scan waits one refresh interval after an initial miss."""
+    from app.queue.jobs import DROP_CLAIM, _queue_marker_key
+
     misses = set()
     now = datetime.utcnow()
     cutoff = now - timedelta(seconds=GRACE_SECONDS)
@@ -82,6 +84,17 @@ async def _reap_once(redis_client, previous_misses=None) -> int:
                 misses.add(identity)
                 continue
 
+            # The worker may have died between its RUNNING commit and marker
+            # deletion. Read the token before locking so the normal case
+            # requires no Redis I/O under the lock.
+            marker_key = _queue_marker_key(sub.id)
+            try:
+                abandoned_marker = await redis_client.get(marker_key)
+            except Exception:
+                logger.warning("reaper: failed to read queue marker for %d", sub.id)
+                misses.add(identity)
+                continue
+
             # The Redis round trip is outside our lock. A worker (or a second
             # reaper) may already have finished, canceled or restarted this job.
             # Lock only this attempt, and keep the lock through its run updates.
@@ -91,6 +104,21 @@ async def _reap_once(redis_client, previous_misses=None) -> int:
                     or _to_naive_utc(sub.started_at or sub.created_at) != started):
                 await session.commit()
                 continue
+
+            if abandoned_marker is not None:
+                # Remove it BEFORE committing QUEUED. Otherwise a reaper
+                # crash between commit and deletion strands the job again.
+                # Bound the exceptional lock hold and retry on the next scan.
+                try:
+                    await asyncio.wait_for(
+                        redis_client.eval(DROP_CLAIM, 1, marker_key, abandoned_marker),
+                        timeout=2,
+                    )
+                except Exception:
+                    logger.warning("reaper: failed to remove stale marker for %d", sub.id)
+                    await session.commit()  # Release the lock without changing the attempt.
+                    misses.add(identity)
+                    continue
 
             runs = await session.scalars(
                 select(SubmissionRun).where(SubmissionRun.submission_id == sub.id)

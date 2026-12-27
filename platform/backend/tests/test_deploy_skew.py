@@ -363,6 +363,9 @@ async def test_missing_heartbeat_is_not_applied_to_a_later_state(async_pool, aft
         session.commit()
 
     class RacingRedis:
+        async def get(self, key):
+            return None
+
         async def exists(self, key):
             if key != heartbeat_key(sub_id):
                 return True
@@ -530,6 +533,8 @@ def test_dispatch_cannot_recreate_or_claim_another_producers_marker(
     try:
         jobs.enqueue_submission(sid)
         if replacement:
+            # A late reaper also carries the previous marker token.
+            assert redis_sync.eval(jobs.DROP_CLAIM, 1, key, b"previous") == 0
             assert redis_sync.get(key) == b"other" and redis_sync.ttl(key) > 0
         else:
             assert not redis_sync.exists(key)
@@ -539,7 +544,7 @@ def test_dispatch_cannot_recreate_or_claim_another_producers_marker(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exhausted", [False, True])
-async def test_heartbeat_loss_only_emits_done_after_exhaustion(async_pool, exhausted):
+async def test_heartbeat_loss_only_emits_done_after_exhaustion(async_pool, redis_sync, exhausted):
     from app.core.attempts import SUBMISSION_MAX_ATTEMPTS
     from app.core.reaper import _reap_once
     from app.db.models import ModuleRunStatus, SubmissionRun
@@ -558,9 +563,19 @@ async def test_heartbeat_loss_only_emits_done_after_exhaustion(async_pool, exhau
         session.commit()
         rid = run.id
 
+    from app.queue.jobs import _queue_marker_key
+
     events = []
+    marker = _queue_marker_key(sid)
+    redis_sync.set(marker, b"left-before-claim-cleanup")
 
     class HeartbeatLost:
+        async def get(self, key):
+            return redis_sync.get(key)
+
+        async def eval(self, *args):
+            return redis_sync.eval(*args)
+
         async def exists(self, key):
             return key != heartbeat_key(sid)
 
@@ -572,14 +587,26 @@ async def test_heartbeat_loss_only_emits_done_after_exhaustion(async_pool, exhau
         assert await _reap_once(HeartbeatLost(), previous_misses) == 0
         assert previous_misses and not events
         # A Redis restart can lose the heartbeat for one scan before refresh.
-        recovered = HeartbeatLost()
-        async def restored(_):
-            return True
-        recovered.exists = restored
+        class HeartbeatRestored(HeartbeatLost):
+            async def exists(self, key):
+                return True
+
+        recovered = HeartbeatRestored()
         assert await _reap_once(recovered, previous_misses) == 0
         assert not previous_misses
         assert await _reap_once(HeartbeatLost(), previous_misses) == 0
+        assert redis_sync.exists(marker)
+
+        class ClearUnavailable(HeartbeatLost):
+            async def eval(self, *args):
+                raise ConnectionError("transient marker outage")
+
+        assert await _reap_once(ClearUnavailable(), previous_misses) == 0
+        with get_sync_session() as session:
+            assert session.get(Submission, sid).status == SubmissionStatus.RUNNING
+        assert redis_sync.exists(marker)
         assert await _reap_once(HeartbeatLost(), previous_misses) == 1
+        assert not redis_sync.exists(marker)
         with get_sync_session() as session:
             sub = session.get(Submission, sid)
             run = session.get(SubmissionRun, rid)
@@ -591,6 +618,7 @@ async def test_heartbeat_loss_only_emits_done_after_exhaustion(async_pool, exhau
                 assert sub.status == SubmissionStatus.QUEUED and sub.finished_at is None
                 assert run.status == ModuleRunStatus.PENDING and not events
     finally:
+        redis_sync.delete(marker)
         with get_sync_session() as session:
             session.query(SubmissionRun).filter_by(id=rid).delete()
             session.commit()
