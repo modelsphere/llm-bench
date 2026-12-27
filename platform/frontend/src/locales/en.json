@@ -162,6 +162,14 @@
     "replayDatasets": "Replay Datasets"
   },
   "auth": {
+    "validation": {
+      "generic": "Check the form and try again.",
+      "email": "Enter a valid email address and check the domain name.",
+      "username": "Use 3 to 100 characters for your username.",
+      "keyName": "Use 1 to 100 characters for the API key name.",
+      "passwordLength": "Use 8 to 128 characters for your password.",
+      "password": "Check your password and try again."
+    },
     "profileUnavailable": "Your profile could not be loaded. You are still signed in.",
     "login": {
       "title": "Sign in",
@@ -197,7 +205,6 @@
       "missingToken": "This reset link is missing its token. Ask your administrator for a fresh link.",
       "newPassword": "New password",
       "confirmPassword": "Confirm password",
-      "min8": "At least 8 characters.",
       "update": "Update password",
       "updating": "Updating...",
       "done": "Your password has been updated. Sign in with the new password.",
@@ -211,7 +218,6 @@
       "current": "Current password",
       "new": "New password",
       "confirmNew": "Confirm new password",
-      "min8": "At least 8 characters.",
       "update": "Update password",
       "updating": "Updating…",
       "mismatch": "New passwords do not match",

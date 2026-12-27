@@ -162,6 +162,14 @@
     "replayDatasets": "回放数据集"
   },
   "auth": {
+    "validation": {
+      "generic": "请检查填写的内容后重试。",
+      "email": "请输入有效的邮箱地址，并检查邮箱域名是否正确。",
+      "username": "用户名长度应为 3 至 100 个字符。",
+      "keyName": "API 密钥名称长度应为 1 至 100 个字符。",
+      "passwordLength": "密码长度应为 8 至 128 个字符。",
+      "password": "请检查密码后重试。"
+    },
     "profileUnavailable": "暂时无法加载账号信息，登录状态已保留。",
     "login": {
       "title": "登录",
@@ -197,7 +205,6 @@
       "missingToken": "此重置链接缺少令牌，请联系管理员获取新的链接。",
       "newPassword": "新密码",
       "confirmPassword": "确认密码",
-      "min8": "至少 8 个字符。",
       "update": "更新密码",
       "updating": "更新中…",
       "done": "密码已更新，请使用新密码登录。",
@@ -211,7 +218,6 @@
       "current": "当前密码",
       "new": "新密码",
       "confirmNew": "确认新密码",
-      "min8": "至少 8 个字符。",
       "update": "更新密码",
       "updating": "更新中…",
       "mismatch": "两次输入的新密码不一致",

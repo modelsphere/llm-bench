@@ -6,7 +6,7 @@
       </div>
 
       <form class="space-y-6" @submit.prevent="handleRegister">
-        <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+        <div v-if="error" role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
           {{ error }}
         </div>
 
@@ -45,6 +45,7 @@
             minlength="8"
             class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
           />
+          <p class="mt-1 text-xs text-gray-500">{{ $t('auth.validation.passwordLength') }}</p>
         </div>
 
         <button
@@ -67,6 +68,7 @@
 </template>
 
 <script setup lang="ts">
+import { authError } from '@/utils/errors'
 import { computed, ref } from 'vue'
 import { returnPath } from '@/utils/auth'
 import { useRouter, useRoute } from 'vue-router'
@@ -92,7 +94,7 @@ async function handleRegister() {
     await auth.register(email.value, username.value, password.value)
     router.replace(redirect.value ?? '/benchmarks')
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('auth.register.failed')
+    error.value = authError(e, t, t('auth.register.failed'))
   } finally {
     loading.value = false
   }

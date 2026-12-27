@@ -305,12 +305,40 @@ async def metrics_middleware(request: Request, call_next):
     return response
 
 
+_AUTH_ENDPOINTS = frozenset(route.endpoint for route in auth_router.routes)
+
+
+def _auth_validation_detail(error: dict) -> dict:
+    # A missing field can attach the entire request (passwords and reset tokens)
+    # to "input". Even validator messages and context can include submitted text.
+    # Auth models are flat. Keep the field and type for clients, never raw values.
+    loc = error.get("loc", ())[:2]
+    kind = error["type"]
+    field = loc[1] if len(loc) == 2 else None
+    if kind == "missing":
+        message = "Field required"
+    elif field == "email":
+        message = "Enter a valid email address"
+    elif field == "username":
+        message = "Username must contain 3 to 100 characters"
+    elif field in ("password", "new_password") and kind in ("string_too_short", "string_too_long"):
+        message = "Password must contain 8 to 128 characters"
+    else:
+        message = "Invalid value"
+    return {"loc": loc, "type": kind, "msg": message}
+
+
 @app.exception_handler(RequestValidationError)
 async def request_validation_error(request: Request, exc: RequestValidationError):
     # Missing outer fields can cause FastAPI to echo a whole module, including
     # params_json with judge credentials. The preview is a public projection.
     if request.scope.get("endpoint") is preview_metric_catalog:
         return JSONResponse(status_code=422, content={"detail": "Invalid metric preview request"})
+    if request.scope.get("endpoint") in _AUTH_ENDPOINTS:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": [_auth_validation_detail(error) for error in exc.errors()]},
+        )
     return await request_validation_exception_handler(request, exc)
 
 

@@ -9,7 +9,7 @@
       </div>
 
       <form class="space-y-6" @submit.prevent="handleLogin">
-        <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+        <div v-if="error" role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
           {{ error }}
         </div>
 
@@ -62,6 +62,7 @@
 </template>
 
 <script setup lang="ts">
+import { authError } from '@/utils/errors'
 import { computed, ref } from 'vue'
 import { returnPath } from '@/utils/auth'
 import { useRouter, useRoute } from 'vue-router'
@@ -86,7 +87,7 @@ async function handleLogin() {
     await auth.login(email.value, password.value)
     router.replace(redirect.value ?? '/benchmarks')
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('auth.login.failed')
+    error.value = authError(e, t, t('auth.login.failed'))
   } finally {
     loading.value = false
   }

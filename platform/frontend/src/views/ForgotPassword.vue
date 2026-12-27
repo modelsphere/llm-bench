@@ -16,7 +16,7 @@
       </div>
 
       <form v-else class="space-y-6" @submit.prevent="handleSubmit">
-        <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+        <div v-if="error" role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
           {{ error }}
         </div>
 
@@ -54,6 +54,7 @@
 </template>
 
 <script setup lang="ts">
+import { authError } from '@/utils/errors'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { passwordResetApi } from '@/api/client'
@@ -74,7 +75,7 @@ async function handleSubmit() {
     await passwordResetApi.requestReset(email.value)
     submitted.value = true
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('auth.forgot.failed')
+    error.value = authError(e, t, t('auth.forgot.failed'))
   } finally {
     loading.value = false
   }

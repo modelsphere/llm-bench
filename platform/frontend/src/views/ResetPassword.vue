@@ -33,7 +33,7 @@
         <p v-if="auth.isAuthenticated" class="bg-amber-50 p-3 text-sm text-amber-950">
           {{ $t('auth.reset.signedIn') }}
         </p>
-        <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+        <div v-if="error" role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
           {{ error }}
         </div>
 
@@ -47,7 +47,7 @@
             minlength="8"
             class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
           />
-          <p class="mt-1 text-xs text-gray-500">{{ $t('auth.reset.min8') }}</p>
+          <p class="mt-1 text-xs text-gray-500">{{ $t('auth.validation.passwordLength') }}</p>
         </div>
 
         <div>
@@ -74,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import { authError } from '@/utils/errors'
 import { ref, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -106,7 +107,7 @@ async function handleSubmit() {
     done.value = true
   } catch (e: any) {
     if (e.response?.status === 400) invalid.value = true
-    else error.value = e.response?.data?.detail || t('auth.reset.failed')
+    else error.value = authError(e, t, t('auth.reset.failed'))
   } finally {
     loading.value = false
     if (done.value || invalid.value) {

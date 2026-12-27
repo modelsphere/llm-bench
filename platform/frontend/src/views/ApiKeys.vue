@@ -10,7 +10,7 @@
         </p>
       </div>
 
-      <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+      <div v-if="error" role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
         {{ error }}
       </div>
 
@@ -97,6 +97,7 @@
 </template>
 
 <script setup lang="ts">
+import { authError } from '@/utils/errors'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { apiKeysApi, type ApiKey, type ApiKeyCreated } from '@/api/client'
@@ -120,7 +121,7 @@ async function load() {
   try {
     keys.value = (await apiKeysApi.list()).data
   } catch (e: any) {
-    listError.value = e.response?.data?.detail || t('apiKeys.loadFailed')
+    listError.value = authError(e, t, t('apiKeys.loadFailed'))
   } finally {
     loading.value = false
   }
@@ -136,7 +137,7 @@ async function create() {
     newName.value = ''
     await load()
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('apiKeys.createFailed')
+    error.value = authError(e, t, t('apiKeys.createFailed'))
   } finally {
     creating.value = false
   }
@@ -157,7 +158,7 @@ async function revoke(k: ApiKey) {
     if (created.value && created.value.id === k.id) created.value = null
     await load()
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('apiKeys.revokeFailed')
+    error.value = authError(e, t, t('apiKeys.revokeFailed'))
   }
 }
 

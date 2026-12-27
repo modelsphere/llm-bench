@@ -40,10 +40,4 @@ export function parseBfclGrid(input: string): number[] | null {
   return grid
 }
 
-// Never show FastAPI's raw validation objects; their input may contain secrets.
-export function errorDetail(error: unknown, fallback: string) {
-  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  if (typeof detail === 'string') return detail || fallback
-  if (!Array.isArray(detail)) return fallback
-  return detail.map(d => typeof d?.msg === 'string' ? d.msg : '').filter(Boolean).join(' · ') || fallback
-}
+export { errorDetail } from './errors.ts'

@@ -6,6 +6,7 @@ import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { returnPath } from '../src/utils/auth.ts'
+import { authError } from '../src/utils/errors.ts'
 
 const storage = new Map()
 const profile = { id: 7, email: 'reader@example.com', username: 'reader', role: 'user' }
@@ -196,4 +197,36 @@ test('a request cannot pick up a token installed after the call', async () => {
   const result = await request.catch(error => error.code)
   assert.notEqual(dispatchedAs, 'Bearer replacement')
   assert.equal(result, 'ERR_CANCELED')
+})
+
+test('credential forms translate safe field names even when older servers echo submitted data', async () => {
+  const { i18n } = await server.ssrLoadModule('/src/i18n.ts')
+  const { t } = i18n.global
+  const response = detail => ({ response: { status: 422, data: { detail } } })
+  const issue = (name, type) => ({
+    type, loc: ['body', name], input: { password: 'secret' }, msg: 'rejected secret',
+    ctx: { reason: 'secret' },
+  })
+  for (const lang of ['zh-CN', 'en']) {
+    i18n.global.locale.value = lang
+    const result = authError(response([
+      issue('email', 'value_error'), issue('username', 'missing'),
+      issue('new_password', 'string_too_long'), issue('password', 'string_too_short'),
+    ]), t, 'failed')
+    assert.match(result, lang === 'zh-CN' ? /邮箱地址/ : /email address/)
+    assert.match(result, /3.*100/)
+    assert.match(result, /8.*128/)
+    assert.doesNotMatch(result, /secret|value_error|input|object Object/)
+    for (const detail of ['secret', { msg: 'secret' }, [issue('secret', 'secret')], [null]]) {
+      assert.equal(authError(response(detail), t, 'failed'), t('auth.validation.generic'))
+    }
+  }
+})
+
+test('auth forms keep normal HTTP error text and use a fallback for transport failures', () => {
+  for (const status of [400, 401, 403, 409, 429]) {
+    const error = { response: { status, data: { detail: 'actionable feedback' } } }
+    assert.equal(authError(error, s => s, 'failed'), 'actionable feedback')
+  }
+  assert.equal(authError(new Error('offline'), s => s, 'failed'), 'failed')
 })
