@@ -1,13 +1,54 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  coordinates, guideDiagnostics, highlights, measurementSummary, nativeBfclLevel, progressFraction,
-  readingValue, searchTargets, verifiedWeights,
+  canceledRun, coordinates, guideDiagnostics, highlights, measurementEntries, measurementSummary,
+  nativeBfclLevel, progressFraction, readingValue, searchTargets, verifiedWeights,
 } from '../src/utils/measurements.ts'
 
 const probe = { id: 1, axes: { concurrency: 8 }, phase: 'probe', status: 'completed', readings: [] }
 const confirmed = { ...probe, id: 3, phase: 'confirm' }
 const failed = { ...confirmed, id: 2, status: 'failed', reason: 'worker_error' }
+
+test('cancellation invalidates BFCL scans and interrupted runs, preserving earlier results', () => {
+  const point = { id: 1, axes: { case_concurrency: 1 }, status: 'completed', readings: [] }
+  const scan = {
+    id: 17, module_name: 'bfcl_v4', status: 'failed', native_report: { reported_point_id: 1 },
+    metrics_json: { sweep_canceled: 1, c1: { valid: 1, eligible: 1, total_tpm: 3600 } },
+    measurement: { version: 1, points: [point] },
+  }
+  const row = measurementSummary(scan, [{ run_id: 17, grid: { axis: 'case_concurrency', levels: [1, 3] } }])
+  const canceled = canceledRun('canceled', scan)
+  assert.equal(canceled, true)
+  assert.deepEqual(measurementEntries(scan, row, canceled), [
+    { point, guide: undefined, reported: false, native: undefined },
+  ])
+  assert.equal(canceledRun('failed', scan), false)
+  assert.equal(canceledRun('canceled', { status: 'failed', error: 'Canceled' }), true)
+  assert.equal(canceledRun('canceled', {
+    status: 'failed', measurement: { extension: { stop_reason: 'canceled' } },
+  }), true)
+  assert.equal(canceledRun('canceled', { status: 'skipped', error: 'Canceled' }), false)
+  assert.equal(canceledRun('canceled', { status: 'failed', error: 'worker_error' }), false)
+  assert.equal(canceledRun('canceled', { status: 'done', passed: true }), false)
+})
+
+test('GuideLLM grid measurements can finish with truncated samples independently of auto search', () => {
+  const points = [1, 4].map((concurrency, i) => ({
+    id: i + 1, phase: 'measure', status: 'completed', axes: { concurrency }, readings: [],
+  }))
+  const run = {
+    id: 17, module_name: 'perf_guidellm_sweep', measurement: { version: 1, points },
+    point_diagnostics: { 1: { measured_requests: 18 }, 2: { measured_requests: 1, truncated: true } },
+  }
+  const row = measurementSummary(run, [{ run_id: 17, grid: { axis: 'concurrency', levels: [1, 4] } }])
+  assert.equal(row.auto, false)
+  assert.equal(row.completedLevels, 2)
+  const entries = measurementEntries(run, row, true)
+  assert.equal(entries[0].guide.truncated, false)
+  assert.deepEqual(entries[1].guide, {
+    truncated: true, durationOnly: false, values: [{ key: 'measured_requests', value: 1 }],
+  })
+})
 
 test('same concurrency may be probed, fail confirmation, then confirm on retry', () => {
   const points = [probe, failed, confirmed]

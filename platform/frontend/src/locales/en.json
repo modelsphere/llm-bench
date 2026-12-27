@@ -67,6 +67,9 @@
       "warmup_fraction": "Warmup fraction {value}",
       "cooldown_fraction": "Cooldown fraction {value}"
     },
+    "canceled": "Canceled submissions have no overall score. Readings from interrupted runs are for diagnostics only.",
+    "bfclAnswerTtft": "Answer TTFT",
+    "bfclTiming": "The standard ttft (raw first_token_*_ms) measures time to the first generated token, including reasoning. bfcl.answer_ttft (raw ttft_*_ms) measures time to the first answer text or tool call.",
     "bfclSelection": "The native report prefers levels that meet its rules, then higher total_tpm, then lower concurrency. If none qualify, the reported level is diagnostic only.",
     "bfclLevel": {
       "missing": "Missing required metrics for native scoring",

@@ -67,6 +67,9 @@
       "warmup_fraction": "预热占比 {value}",
       "cooldown_fraction": "冷却占比 {value}"
     },
+    "canceled": "提交已取消，不计总分。中断模块的读数仅供诊断。",
+    "bfclAnswerTtft": "回答 TTFT",
+    "bfclTiming": "标准读数 ttft 计时到首个生成 token，包含推理内容，对应原始 first_token_*_ms。bfcl.answer_ttft 计时到首次回答文本或工具调用，对应原始 ttft_*_ms。",
     "bfclSelection": "原生报告优先选择通过原生规则的档位，再比较 total_tpm，数值相同时选择较低并发。若无合格档位，报告档位仅供诊断。",
     "bfclLevel": {
       "missing": "原生计分缺少必需指标",
@@ -154,10 +157,10 @@
       "queued": "排队中",
       "running": "运行中",
       "done": "已完成",
-      "failed": "Failed",
+      "failed": "失败",
       "canceled": "已取消",
       "pending": "等待中",
-      "skipped": "Skipped"
+      "skipped": "已跳过"
     },
     "passed": "通过",
     "notPassed": "未通过"

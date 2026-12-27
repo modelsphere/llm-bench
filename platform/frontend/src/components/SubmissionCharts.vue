@@ -21,11 +21,11 @@
         <div v-for="c in latencyCharts" :key="c.module" class="border border-gray-200 rounded-lg overflow-hidden">
           <button
             type="button"
-            class="w-full flex items-center gap-3 px-3 py-2 text-left hover:bg-gray-50"
+            class="w-full flex flex-wrap items-center gap-3 px-3 py-2 text-left hover:bg-gray-50"
             @click="toggle(c.module)"
           >
             <span class="text-sm font-medium text-gray-700 shrink-0">{{ c.module }}</span>
-            <span class="flex items-center gap-3 ml-auto text-xs text-gray-500">
+            <span class="flex flex-wrap items-center gap-3 ml-auto text-xs text-gray-500">
               <span v-for="s in c.summary" :key="s.label" class="whitespace-nowrap">
                 <span class="text-gray-400">{{ s.label }}</span> {{ s.text }}
               </span>
@@ -58,6 +58,7 @@
 
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -83,6 +84,7 @@ interface RunData {
   weight?: number
 }
 
+const { t } = useI18n()
 const props = defineProps<{
   runs: RunData[]
   /** Overall submission score (Σ score×weight / Σ weight), drawn in the doughnut center. */
@@ -242,7 +244,9 @@ const latencyCharts = computed(() => {
     // Families this module reports at least one aggregation for.
     const fams = FAMILIES.filter(f =>
       AGGS.some(a => typeof m[metricKey(f.key, a.key)] === 'number')
-    )
+    ).map(f => r.module_name === 'bfcl_v4' && f.key === 'ttft'
+      ? { ...f, label: t('evidence.bfclAnswerTtft') }
+      : f)
     if (!fams.length) continue
 
     // One chart per family — separate charts keep each metric on its own

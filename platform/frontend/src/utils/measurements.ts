@@ -43,6 +43,15 @@ export interface MeasurementBinding {
   auto_max_concurrency?: number | null
 }
 
+// The worker stores an interrupted run as failed. Earlier failures and
+// completed modules keep their original status when a submission is canceled.
+export function canceledRun(status: SubmissionDetail['status'], run: SubmissionRun) {
+  return status === 'canceled' && run.status === 'failed' && (
+    run.error === 'Canceled' || run.measurement?.extension?.stop_reason === 'canceled' ||
+    (run.module_name === 'bfcl_v4' && run.metrics_json?.sweep_canceled === 1)
+  )
+}
+
 // Join by run ID. A module can occur twice in one benchmark, and a retry may
 // repeat an axis value. The API's array order and point IDs are authoritative.
 export function measurementSummary(run: SubmissionRun, bindings: MeasurementBinding[] = []) {
@@ -114,6 +123,19 @@ export function nativeBfclLevel(run: SubmissionRun, point: MeasurementPoint, onl
     state: level.eligible ? 'eligible' : 'ineligible',
     totalTpm: Number.isFinite(level.total_tpm) ? level.total_tpm : null,
   }
+}
+
+// Samples are diagnostic for every GuideLLM point, including grid levels.
+// Only display native selections and eligibility for runs that were scored.
+export function measurementEntries(
+  run: SubmissionRun, summary: ReturnType<typeof measurementSummary>, hideNative: boolean,
+) {
+  return summary.points.map(point => ({
+    point,
+    guide: guideDiagnostics(run, point),
+    reported: !hideNative && point.id === summary.reported?.id,
+    native: summary.grid ? nativeBfclLevel(run, point, hideNative) : undefined,
+  }))
 }
 
 // A short comparison row is only a view of recorded readings. Never backfill

@@ -54,6 +54,7 @@
             </td>
             <td class="px-4 py-3 text-sm font-medium">
               <span v-if="s.measurement_only" class="text-indigo-700 text-xs">{{ $t('evidence.only') }}</span>
+              <span v-else-if="s.status === 'canceled'" class="text-gray-400">—</span>
               <span v-else :class="s.score_total !== null ? 'text-indigo-600' : 'text-gray-400'">
                 {{ s.score_total !== null ? s.score_total.toFixed(4) : '—' }}
                 <span v-if="s.status === 'done' && s.passed != null" class="block text-xs" :class="s.passed ? 'text-green-700' : 'text-red-700'">

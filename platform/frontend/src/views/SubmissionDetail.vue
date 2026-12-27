@@ -59,16 +59,17 @@
           </div>
         </div>
 
-        <p v-if="submission.measurement_only" class="text-sm text-indigo-800 bg-indigo-50 rounded px-3 py-2 mb-4">
-          <strong>{{ t('evidence.only') }}</strong> · {{ t('evidence.noScore') }}
+        <p v-if="submission.measurement_only || submission.status === 'canceled'" class="text-sm text-indigo-800 bg-indigo-50 rounded px-3 py-2 mb-4">
+          <strong v-if="submission.measurement_only">{{ t('evidence.only') }} · </strong>
+          {{ t(submission.status === 'canceled' ? 'evidence.canceled' : 'evidence.noScore') }}
         </p>
         <ul v-if="warnings.length" class="mb-4 bg-amber-50 text-amber-950 rounded px-3 py-2 text-sm space-y-1" data-testid="evidence-warnings">
           <li v-for="warning in warnings" :key="warning.id" class="break-words">
             <a :href="'#run-' + warning.id" class="underline">{{ warning.label }}</a> · {{ warning.message }}
           </li>
         </ul>
-        <div class="grid gap-4" :class="submission.measurement_only ? 'md:grid-cols-2' : 'md:grid-cols-3'">
-          <MetricCard v-if="!submission.measurement_only" :label="$t('evidence.nativeScore')" :value="submission.score_total" :passed="submission.status === 'done' || submission.status === 'failed' ? submission.passed : null" />
+        <div class="grid gap-4" :class="showNativeScore ? 'md:grid-cols-3' : 'md:grid-cols-2'">
+          <MetricCard v-if="showNativeScore" :label="$t('evidence.nativeScore')" :value="submission.score_total" :passed="submission.status === 'done' || submission.status === 'failed' ? submission.passed : null" />
           <MetricCard :label="$t('subDetail.benchmark')" :value="submission.benchmark_id ? `#${submission.benchmark_id}` : submission.module_name || '—'" :passed="null" />
           <div class="bg-white rounded-lg border border-gray-200 p-4 shadow-sm">
             <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -193,8 +194,8 @@
             <div class="flex flex-wrap items-center gap-3 break-all">
               <h3 class="text-sm font-semibold text-gray-900" :class="{ 'opacity-60': run.weight === 0 }">{{ run.label ?? run.module_name }}</h3>
               <span class="text-xs text-gray-500">{{ t('evidence.runId', { id: run.id }) }}</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium" :class="statusClass(run.status)">
-                {{ run.status === 'pending' && !active ? t('moduleView.notStarted') : $t(`common.status.${run.status}`) }}
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium" :class="statusClass(run.canceled ? 'canceled' : run.status)">
+                {{ run.status === 'pending' && !active ? t('moduleView.notStarted') : $t(`common.status.${run.canceled ? 'canceled' : run.status}`) }}
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-4">
@@ -217,7 +218,7 @@
                 </div>
                 <div class="text-[10px] text-gray-400 mt-0.5 truncate">{{ runBarMessage(run) }}</div>
               </div>
-              <MetricCard v-if="!submission.measurement_only" :label="$t('evidence.nativeScore')" :value="run.score" :passed="run.passed" class="min-w-[110px]" />
+              <MetricCard v-if="!submission.measurement_only && !run.canceled" :label="$t('evidence.nativeScore')" :value="run.score" :passed="run.passed" class="min-w-[110px]" />
               <div
                 v-if="run.started_at"
                 @click="toggleDurationUnit(run.id)"
@@ -248,7 +249,7 @@
           </div>
 
           <div v-if="run.status === 'skipped'" class="px-4 py-2 text-sm text-amber-700 bg-amber-50 border-b border-amber-100">{{ run.error || $t('subDetail.skippedDefault') }}</div>
-          <div v-else-if="run.error && run.error !== submission.error" class="px-4 py-2 text-sm text-red-600 bg-red-50 border-b border-red-100">{{ run.error }}</div>
+          <div v-else-if="!run.canceled && run.error && run.error !== submission.error" class="px-4 py-2 text-sm text-red-600 bg-red-50 border-b border-red-100">{{ run.error }}</div>
 
           <details v-if="(isOwner || isAdmin) && Object.keys(run.params_json || {}).length" class="px-4 py-2 text-sm text-gray-700">
             <summary class="cursor-pointer">{{ t('moduleView.stored') }}</summary>
@@ -257,13 +258,13 @@
           </details>
           <MeasurementPoints
             v-if="run.measurement || run.historical_evidence || (submission.measurement_only && ['failed','done'].includes(run.status))"
-            :run="run" :manifest="submission.measurement_manifest" :measurement-only="submission.measurement_only"
+            :run="run" :canceled="run.canceled" :manifest="submission.measurement_manifest" :measurement-only="submission.measurement_only"
           />
 
           <!-- Score breakdown (when metric_configs available) -->
           <div v-if="!submission.measurement_only && run.metrics_json && run.metric_configs_json?.length" class="p-4 space-y-4 overflow-x-auto">
             <!-- Score terms -->
-            <div v-if="scoreTerms(run).length">
+            <div v-if="!run.canceled && scoreTerms(run).length">
               <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{{ $t('subDetail.scoreBreakdown') }}</p>
               <table class="w-full text-xs border-collapse">
                 <thead>
@@ -308,7 +309,7 @@
             </div>
 
             <!-- Redlines -->
-            <div v-if="redlineTerms(run).length">
+            <div v-if="!run.canceled && redlineTerms(run).length">
               <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{{ $t('subDetail.redlineChecks') }}</p>
               <table class="w-full text-xs border-collapse">
                 <thead>
@@ -404,7 +405,7 @@ import { currentSession } from '@/stores/session'
 import HelpTip from '@/components/HelpTip.vue'
 import ModuleParameters from '@/components/ModuleParameters.vue'
 import MeasurementPoints from '@/components/MeasurementPoints.vue'
-import { measurementSummary, progressFraction, verifiedWeights } from '@/utils/measurements'
+import { canceledRun, measurementSummary, progressFraction, verifiedWeights } from '@/utils/measurements'
 import { formatDate, formatEndDate, submissionDate } from '@/utils/submissionTime'
 import MetricCard from '@/components/MetricCard.vue'
 import SubmissionCharts from '@/components/SubmissionCharts.vue'
@@ -464,14 +465,17 @@ const sseUrl = computed(() => {
   return `${import.meta.env.VITE_API_URL || '/api'}/submissions/${id.value}/logs${token ? `?token=${token}` : ''}`
 })
 
+const showNativeScore = computed(() => !submission.value?.measurement_only && submission.value?.status !== 'canceled')
+
 const runsWithMetrics = computed(() => {
-  const runs = submission.value?.runs
-  if (!runs) return []
+  if (!submission.value) return []
+  const { runs, status } = submission.value
   // Disambiguate duplicate module names (e.g. two functional_acceptance runs)
   // so the run list, pass/fail glance, and charts all label them distinctly.
   const labels = disambiguateNames(runs.map(r => r.module_name))
   return runs.map((run, i) => ({
     ...run,
+    canceled: canceledRun(status, run),
     weight: moduleWeights.value[run.id],
     label: run.instance || labels[i],
   }))
@@ -480,7 +484,7 @@ const runsWithMetrics = computed(() => {
 const warnings = computed(() => {
   const result: { id: number; label: string; message: string }[] = []
   for (const run of runsWithMetrics.value) {
-    if (!['done', 'failed'].includes(run.status)) continue
+    if (run.canceled || !['done', 'failed'].includes(run.status)) continue
     const row = measurementSummary(run, submission.value?.measurement_manifest?.bindings)
     const add = (message: string) => result.push({ id: run.id, label: run.label, message })
     if (row.auto && !row.final && row.points.length) {
