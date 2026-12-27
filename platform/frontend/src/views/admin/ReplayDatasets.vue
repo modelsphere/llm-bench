@@ -6,7 +6,7 @@
         <p class="text-sm text-gray-500 mt-1">{{ $t('replayDs.subtitle') }}</p>
       </div>
       <div class="space-x-4">
-        <button class="text-sm text-gray-500 hover:text-gray-700" :disabled="loading" @click="load">
+        <button class="text-sm text-gray-500 hover:text-gray-700" :disabled="loading" @click="load()">
           {{ $t('adminSubs.refresh') }}
         </button>
         <button
@@ -21,6 +21,7 @@
     <div v-if="error" class="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
       {{ error }}
     </div>
+    <p v-if="profilesError" role="alert" class="mb-4 text-sm text-red-700">{{ profilesError }}</p>
     <div
       v-if="!collectorConfigured && !loading"
       class="mb-4 bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded text-sm"
@@ -30,7 +31,7 @@
 
     <div v-if="loading" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</div>
 
-    <div v-else-if="profiles.length === 0" class="text-center py-12 text-gray-400">
+    <div v-else-if="!profilesError && profiles.length === 0" class="text-center py-12 text-gray-400">
       {{ $t('replayDs.empty') }}
     </div>
 
@@ -73,7 +74,7 @@
             </span>
             <button
               class="text-xs font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
-              :disabled="busyId === p.id || !collectorConfigured"
+              :disabled="!canRebuild(p)"
               @click="rebuild(p)"
             >
               {{ $t('replayDs.rebuild') }}
@@ -91,6 +92,16 @@
               {{ $t('common.delete') }}
             </button>
           </div>
+        </div>
+
+        <!-- A failed rebuild can leave an earlier build in service. -->
+        <div v-if="p.last_build" role="status" class="px-4 pb-3 text-xs break-words">
+          <span class="text-gray-500 mr-2">{{ $t('replayDs.latestAttempt', { id: p.last_build.id }) }}</span>
+          <span :class="statusClass(p.last_build.status)">
+            {{ $t(`replayDs.buildState.${p.last_build.status}`) }}
+            <span v-if="p.last_build.error">{{ p.last_build.error }}</span>
+            <span v-else-if="isBuilding(p)">{{ p.last_build.progress }}</span>
+          </span>
         </div>
 
         <!-- Current build -->
@@ -181,7 +192,8 @@
 
         <!-- Build history -->
         <div v-if="expandedId === p.id" class="border-t border-gray-100 px-4 py-3">
-          <div v-if="buildsLoading" class="text-sm text-gray-500">{{ $t('common.loading') }}</div>
+          <div v-if="buildsError" role="alert" class="text-sm text-red-700">{{ buildsError }}</div>
+          <div v-else-if="buildsLoading" class="text-sm text-gray-500">{{ $t('common.loading') }}</div>
           <table v-else-if="builds.length" class="min-w-full text-xs">
             <thead class="text-gray-500">
               <tr>
@@ -196,9 +208,9 @@
             </thead>
             <tbody class="divide-y divide-gray-100">
               <tr v-for="b in builds" :key="b.id">
-                <td class="py-1 pr-4 font-mono">{{ b.build_id || '—' }}</td>
+                <td class="py-1 pr-4 font-mono">{{ b.build_id || `#${b.id}` }}</td>
                 <td class="py-1 pr-4">
-                  <span :class="statusClass(b.status)">{{ b.status }}</span>
+                  <span :class="statusClass(b.status)">{{ $t(`replayDs.buildState.${b.status}`) }}</span>
                 </td>
                 <td class="py-1 pr-4">{{ b.records?.toLocaleString() ?? '—' }}</td>
                 <td class="py-1 pr-4">{{ shortRange(b.window_start, b.window_end) }}</td>
@@ -209,7 +221,7 @@
                 <td class="py-1">
                   <div class="flex items-center gap-3">
                     <button
-                      v-if="b.status === 'ready' && b.build_id"
+                      v-if="b.status === 'ready' && b.build_id && b.downloadable && b.sha256"
                       class="font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
                       :disabled="busyId === p.id || !collectorConfigured"
                       :title="collectorConfigured ? '' : $t('replayDs.noCollector')"
@@ -698,6 +710,9 @@ import LoadReading from '@/components/LoadReading.vue'
 const { t } = useI18n()
 
 const profiles = ref<ReplayDatasetProfile[]>([])
+const profilesError = ref('')
+let profilesPoll: ReturnType<typeof setTimeout> | undefined
+let profilesRequest = 0
 const collectorConfigured = ref(true)
 const loading = ref(true)
 const error = ref('')
@@ -790,6 +805,8 @@ function closeImport() {
 const expandedId = ref<number | null>(null)
 const builds = ref<ReplayDatasetBuild[]>([])
 const buildsLoading = ref(false)
+const buildsError = ref('')
+let buildsRequest = 0
 
 const editing = ref<any | null>(null)
 const saving = ref(false)
@@ -871,17 +888,45 @@ function blankProfile() {
   }
 }
 
-async function load() {
-  loading.value = true
-  error.value = ''
+function isBuilding(p: ReplayDatasetProfile) {
+  return p.last_build?.status === 'pending' || p.last_build?.status === 'running'
+}
+
+function canRebuild(p: ReplayDatasetProfile) {
+  return p.enabled && collectorConfigured.value && !profilesError.value &&
+    busyId.value === null && !isBuilding(p)
+}
+
+async function load(background = false) {
+  const request = ++profilesRequest
+  clearTimeout(profilesPoll)
+  if (!background) {
+    loading.value = true
+    error.value = ''
+  }
   try {
     const { data } = await replayDatasetsApi.listProfiles()
+    if (request !== profilesRequest) return
+    profilesError.value = ''
     profiles.value = data.profiles
     collectorConfigured.value = data.collector_configured
+    const id = expandedId.value
+    if (id !== null) {
+      if (profiles.value.some(p => p.id === id)) await loadBuilds(id)
+      else expandedId.value = null
+    }
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('replayDs.loadFailed')
+    if (request === profilesRequest) {
+      profilesError.value = e.response?.data?.detail || t('replayDs.loadFailed')
+    }
   } finally {
-    loading.value = false
+    if (request === profilesRequest) {
+      loading.value = false
+      // Follow active attempts with reads only. A retry is always explicit.
+      if (!unmounted && profiles.value.some(isBuilding)) {
+        profilesPoll = setTimeout(() => load(true), 10000)
+      }
+    }
   }
 }
 
@@ -932,13 +977,16 @@ async function remove(p: ReplayDatasetProfile) {
 }
 
 async function rebuild(p: ReplayDatasetProfile) {
+  if (!canRebuild(p)) return
   busyId.value = p.id
   error.value = ''
   try {
     await replayDatasetsApi.triggerBuild(p.id)
-    if (expandedId.value === p.id) await loadBuilds(p.id)
+    await load(true)
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('replayDs.rebuildFailed')
+    // Another admin or the scheduler may have started a build first.
+    if (e.response?.status === 409) await load(true)
+    else error.value = e.response?.data?.detail || t('replayDs.rebuildFailed')
   } finally {
     busyId.value = null
   }
@@ -947,19 +995,22 @@ async function rebuild(p: ReplayDatasetProfile) {
 async function toggleBuilds(p: ReplayDatasetProfile) {
   if (expandedId.value === p.id) { expandedId.value = null; return }
   expandedId.value = p.id
+  builds.value = []
   await loadBuilds(p.id)
 }
 
 async function loadBuilds(id: number) {
-  buildsLoading.value = true
-  builds.value = []
+  const request = ++buildsRequest
+  const current = () => request === buildsRequest && id === expandedId.value
+  buildsLoading.value = !builds.value.length
+  buildsError.value = ''
   try {
     const { data } = await replayDatasetsApi.listBuilds(id)
-    builds.value = data.builds
+    if (current()) builds.value = data.builds
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('replayDs.loadFailed')
+    if (current()) buildsError.value = e.response?.data?.detail || t('replayDs.loadFailed')
   } finally {
-    buildsLoading.value = false
+    if (current()) buildsLoading.value = false
   }
 }
 
@@ -1119,5 +1170,9 @@ function shortRange(a?: string | null, b?: string | null) {
 
 let unmounted = false
 onMounted(() => { load(); loadFrozen() })
-onUnmounted(() => { unmounted = true; clearTimeout(frozenPoll) })
+onUnmounted(() => {
+  unmounted = true
+  clearTimeout(profilesPoll)
+  clearTimeout(frozenPoll)
+})
 </script>

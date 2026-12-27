@@ -240,6 +240,12 @@ common ones are deliberate refusals: fewer than `min_records` collected, too
 few input-length buckets, or not enough free space on the datasets volume. A
 failed build leaves the previous one serving.
 
+The admin page shows **Latest attempt** separately from **Current build**.
+While a build is queued or running, it refreshes the status and open history
+every ten seconds. After a failure, check the message, adjust the profile if
+needed and choose **Rebuild now** to retry. Manual-only profiles must stay
+enabled for this action.
+
 ## 5. Read what the benchmark will now replay
 
 ```bash
@@ -476,8 +482,9 @@ Set the replay module's params in the benchmark (admin API or the editor):
   rebuild it. Leave it at 48 if you would rather be told the data is old.
 - Saving is rejected with a 400 if `dataset_profile` names a profile that does
   not exist.
-- The profile must have published **at least one build** before a submission
-  runs, or the run fails with "has no published build to replay".
+- The profile needs a published build with a build ID and content digest.
+  Otherwise submission returns HTTP 409 with “has no verifiable build”
+  before queueing any work.
 - `steady_state_only: true` (off by default) measures throughput over the
   part of the run where every concurrency slot is busy: from the start of the
   `concurrency`-th request to the start of the last. At the end of a run fewer
@@ -728,9 +735,9 @@ curl -sS -L -OJ \
   build history, uses that form so the browser streams a multi-hundred-MB file
   straight to disk.
 - A build row outlives its file: retention prunes `builds/` while the history
-  stays. A pruned build answers **404** and the UI greys the link out — the
-  build list reports this per row as `downloadable`. Freeze a build if you need
-  it to stay downloadable forever.
+  stays. A pruned build answers **404**. In **History**, the UI shows **pruned**
+  and hides Download and Freeze for that row (`downloadable: false`). Freeze a
+  build before cleanup if you need to keep its file.
 - A build that is not `ready` answers **409**.
 
 ---

@@ -89,3 +89,55 @@ test('replacing an import resets provenance while preserving an explicit destina
   assert.equal(editor.importing.source_profile, 'second')
   assert.equal(editor.importing.source_build_id, '20261222T104551Z')
 })
+
+test('refresh follows a queued attempt through failure and permits explicit retry', async t => {
+  const profile = { id: 1, enabled: true, schedule_interval_hours: 0, current: { build_id: 'good' } }
+  const editor = await mount(t, [profile])
+  const trigger = t.mock.method(api, 'triggerBuild', async () => {
+    profile.last_build = { id: 8, status: 'pending' }
+    return { data: { build_row_id: 8 } }
+  })
+  t.mock.method(api, 'listBuilds', async () => ({
+    data: { builds: profile.last_build ? [profile.last_build] : [] },
+  }))
+  assert.equal(editor.canRebuild({ ...profile, enabled: false }), false)
+  await editor.toggleBuilds(profile)
+  await editor.rebuild(profile)
+  assert.equal(editor.builds[0].status, 'pending')
+  assert.equal(editor.canRebuild(editor.profiles[0]), false)
+  await editor.rebuild(editor.profiles[0])
+  profile.last_build = { id: 8, status: 'failed', error: 'No records' }
+  await editor.load()
+  assert.equal(editor.builds[0].error, 'No records')
+  assert.equal(editor.profiles[0].current.build_id, 'good')
+  assert.equal(editor.canRebuild(editor.profiles[0]), true)
+  assert.equal(trigger.mock.callCount(), 1)
+})
+
+test('a build conflict refreshes the active attempt without retrying the POST', async t => {
+  const editor = await mount(t, [{ id: 1, enabled: true }])
+  const trigger = t.mock.method(api, 'triggerBuild', async () => {
+    api.listProfiles.mock.mockImplementationOnce(async () => ({ data: {
+      profiles: [{ id: 1, enabled: true, last_build: { id: 3, status: 'running' } }],
+      collector_configured: true,
+    } }))
+    throw { response: { status: 409, data: { detail: 'Already building' } } }
+  })
+  await editor.rebuild(editor.profiles[0])
+  assert.equal(editor.error, '')
+  assert.equal(editor.profiles[0].last_build.status, 'running')
+  assert.equal(editor.canRebuild(editor.profiles[0]), false)
+  assert.equal(trigger.mock.callCount(), 1)
+})
+
+test('a late history response cannot overwrite a different profile', async t => {
+  const editor = await mount(t)
+  const pending = Promise.withResolvers()
+  t.mock.method(api, 'listBuilds', id => id === 1 ? pending.promise : { data: { builds: [{ id: 22 }] } })
+  const first = editor.toggleBuilds({ id: 1 })
+  await editor.toggleBuilds({ id: 2 })
+  pending.resolve({ data: { builds: [{ id: 11 }] } })
+  await first
+  assert.equal(editor.expandedId, 2)
+  assert.deepEqual(editor.builds, [{ id: 22 }])
+})
