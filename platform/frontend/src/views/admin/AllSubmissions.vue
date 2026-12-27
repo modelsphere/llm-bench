@@ -20,7 +20,7 @@
     <div v-else-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded">{{ error }}</div>
     <div v-else-if="rows.length === 0" class="text-center py-12 text-gray-500">{{ $t('mySubs.empty') }}</div>
 
-    <div v-else class="bg-white rounded-lg border border-gray-200 shadow-sm overflow-hidden">
+    <div v-else class="bg-white rounded-lg border border-gray-200 shadow-sm overflow-x-auto">
       <table class="min-w-full divide-y divide-gray-200">
         <thead class="bg-gray-50">
           <tr>
@@ -55,7 +55,8 @@
               </span>
             </td>
             <td class="px-4 py-3 text-sm font-medium">
-              <span :class="s.score_total !== null ? 'text-indigo-600' : 'text-gray-400'">
+              <span v-if="s.measurement_only" class="text-indigo-700 text-xs">{{ $t('evidence.only') }}</span>
+              <span v-else :class="s.score_total !== null ? 'text-indigo-600' : 'text-gray-400'">
                 {{ s.score_total !== null ? s.score_total.toFixed(4) : '—' }}
               </span>
             </td>

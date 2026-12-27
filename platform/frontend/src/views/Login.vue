@@ -82,8 +82,8 @@ async function handleLogin() {
   error.value = ''
   try {
     await auth.login(email.value, password.value)
-    const redirect = (route.query.redirect as string) || '/benchmarks'
-    router.push(redirect)
+    const redirect = route.query.redirect
+    router.replace(typeof redirect === 'string' && /^\/(?![\/\\])/.test(redirect) ? redirect : '/benchmarks')
   } catch (e: any) {
     error.value = e.response?.data?.detail || t('auth.login.failed')
   } finally {

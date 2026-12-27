@@ -5,13 +5,12 @@
     <div v-if="hasComposition">
       <h3 class="text-sm font-medium text-gray-700 mb-2">{{ $t('charts.scoreComposition') }}</h3>
       <p class="text-xs text-gray-400 mb-2">
-        Each slice is a module's weighted contribution
-        (score × weight) to the overall score. Hover for details.
+        {{ $t('evidence.composition') }}
       </p>
       <Doughnut :data="scoreData" :options="scoreOptions" :plugins="[centerTextPlugin]" class="max-h-72" />
     </div>
     <div v-else class="text-sm text-gray-400">
-      No scored modules yet — nothing to compose.
+      {{ $t('evidence.noComposition') }}
     </div>
 
     <!-- Latency: one collapsible section per module; each metric family
@@ -116,7 +115,7 @@ const contributions = computed(() =>
 const totalContribution = computed(() =>
   contributions.value.reduce((s, v) => s + v, 0)
 )
-const hasComposition = computed(() => totalContribution.value > 0)
+const hasComposition = computed(() => props.runs.every(r => r.weight != null) && totalContribution.value > 0)
 
 const scoreData = computed(() => ({
   labels: props.runs.map(r => r.label ?? r.module_name),

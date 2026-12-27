@@ -8,70 +8,64 @@ export const useSubmissionsStore = defineStore('submissions', () => {
   const currentSubmission = ref<SubmissionDetail | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
-  const pollTimer = ref<ReturnType<typeof setTimeout> | null>(null)
-  const isPolling = ref(false)
+  let generation = 0
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
 
   async function fetchMine() {
+    stopPolling()
+    const ticket = generation
     loading.value = true
     error.value = null
     try {
       const { data } = await submissionsApi.listMine()
-      mySubmissions.value = data
+      if (ticket === generation) mySubmissions.value = data
     } catch (e: any) {
-      error.value = e.response?.data?.detail || i18n.global.t('storeErrors.submissions')
+      if (ticket === generation) error.value = e.response?.data?.detail || i18n.global.t('storeErrors.submissions')
     } finally {
-      loading.value = false
+      if (ticket === generation) loading.value = false
     }
   }
 
-  async function fetchOne(id: number) {
+  function stopPolling() {
+    generation++
+    clearTimeout(pollTimer)
     loading.value = false
-    error.value = null
-    try {
-      const { data } = await submissionsApi.get(id)
-      currentSubmission.value = data
-      return data
-    } catch (e: any) {
-      error.value = e.response?.data?.detail || i18n.global.t('storeErrors.submission')
-      return null
-    }
   }
 
   function startPolling(id: number, intervalMs = 3000) {
     stopPolling()
-    isPolling.value = true
-    fetchOne(id)
+    const ticket = generation
+    if (currentSubmission.value?.id !== id) currentSubmission.value = null
+    loading.value = !currentSubmission.value
+    error.value = null
 
     const tick = async () => {
-      if (!isPolling.value) return
-      const data = await fetchOne(id)
-      if (!isPolling.value) return
-      if (data && ['done', 'failed', 'canceled'].includes(data.status)) {
-        stopPolling()
-        return
+      try {
+        const { data } = await submissionsApi.get(id)
+        if (ticket !== generation) return
+        currentSubmission.value = data
+        error.value = null
+        if (!['running', 'queued'].includes(data.status)) return
+      } catch (e: any) {
+        if (ticket !== generation) return
+        const status = e.response?.status
+        const detail = e.response?.data?.detail
+        error.value = typeof detail === 'string' ? detail : i18n.global.t('storeErrors.submission')
+        if ([401, 403, 404, 422].includes(status)) currentSubmission.value = null
+        if (!currentSubmission.value) return
+      } finally {
+        if (ticket === generation) loading.value = false
       }
-      pollTimer.value = setTimeout(tick, intervalMs)
+      pollTimer = setTimeout(tick, intervalMs)
     }
-
-    pollTimer.value = setTimeout(tick, intervalMs)
-  }
-
-  function stopPolling() {
-    isPolling.value = false
-    if (pollTimer.value !== null) {
-      clearTimeout(pollTimer.value)
-      pollTimer.value = null
-    }
+    void tick()
   }
 
   async function cancel(id: number) {
+    const ticket = generation
     await submissionsApi.cancel(id)
-    await fetchOne(id)
+    if (ticket === generation) startPolling(id)
   }
 
-  async function refresh(id: number) {
-    await fetchOne(id)
-  }
-
-  return { mySubmissions, currentSubmission, loading, error, fetchMine, fetchOne, startPolling, stopPolling, cancel, refresh }
+  return { mySubmissions, currentSubmission, loading, error, fetchMine, startPolling, stopPolling, cancel }
 })

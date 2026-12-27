@@ -1,3 +1,4 @@
+import type { Measurement, HistoricalEvidence, MeasurementBinding } from '@/utils/measurements'
 import axios from 'axios'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
@@ -30,7 +31,10 @@ api.interceptors.response.use(
     if (err.response?.status === 401 && !isLoginAttempt) {
       localStorage.removeItem('token')
       localStorage.removeItem('user')
-      window.location.href = '/login'
+      const { pathname, search, hash } = window.location
+      if (pathname !== '/login') {
+        window.location.replace('/login?redirect=' + encodeURIComponent(pathname + search + hash))
+      }
     }
     return Promise.reject(err)
   },
@@ -142,6 +146,11 @@ export interface Benchmark {
 }
 
 export interface Submission {
+  measurement_only: boolean
+  benchmark_digest: string | null
+  execution_digest: string | null
+  measurement_digest: string | null
+  run_attempts: number
   id: number
   user_id: number
   // Owner's username — populated only by the admin "all submissions" listing.
@@ -181,6 +190,7 @@ export interface Submission {
 // Submission-level knobs bag (backend SubmissionExtraParams). Set at most one
 // of the two concurrency override mechanisms — the backend 422s when both are set.
 export interface SubmissionExtraParams {
+  bfcl_concurrency_grid?: number[] | null
   concurrency_override?: number | null
   module_concurrency_overrides?: Record<string, number> | null
 }
@@ -209,6 +219,11 @@ export interface PreflightResult {
 }
 
 export interface SubmissionRun {
+  instance: string | null
+  benchmark_module_id: number | null
+  native_report?: { reported_point_id: number } | null
+  measurement: Measurement | null
+  historical_evidence: HistoricalEvidence | null
   id: number
   module_name: string
   params_json: Record<string, any>
@@ -233,6 +248,11 @@ export interface SubmissionRun {
 }
 
 export interface SubmissionDetail extends Submission {
+  attempt: number | null
+  measurement_manifest: {
+    catalog: MetricCatalog
+    bindings: MeasurementBinding[]
+  } | null
   runs: SubmissionRun[]
   benchmark_slug: string | null
   benchmark_name: string | null

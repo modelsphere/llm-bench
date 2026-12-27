@@ -13,7 +13,7 @@
       <router-link to="/benchmarks" class="text-indigo-600 hover:text-indigo-500 ml-1">{{ $t('mySubs.browse') }}</router-link>
     </div>
 
-    <div v-else class="bg-white rounded-lg border border-gray-200 shadow-sm overflow-hidden">
+    <div v-else class="bg-white rounded-lg border border-gray-200 shadow-sm overflow-x-auto">
       <table class="min-w-full divide-y divide-gray-200">
         <thead class="bg-gray-50">
           <tr>
@@ -49,14 +49,15 @@
               </span>
             </td>
             <td class="px-4 py-3 text-sm font-medium">
-              <span :class="s.score_total !== null ? 'text-indigo-600' : 'text-gray-400'">
+              <span v-if="s.measurement_only" class="text-indigo-700 text-xs">{{ $t('evidence.only') }}</span>
+              <span v-else :class="s.score_total !== null ? 'text-indigo-600' : 'text-gray-400'">
                 {{ s.score_total !== null ? s.score_total.toFixed(4) : '—' }}
               </span>
             </td>
             <td class="px-4 py-3 text-sm text-gray-500">{{ formatDate(s.created_at) }}</td>
             <td class="px-4 py-3 text-sm">
               <router-link :to="`/submissions/${s.id}`" class="text-indigo-600 hover:text-indigo-500">
-                View →
+                {{ $t('evidence.view') }} →
               </router-link>
             </td>
           </tr>

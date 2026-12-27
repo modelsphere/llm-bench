@@ -1,0 +1,88 @@
+<template>
+  <section class="p-4 text-sm space-y-2 border-b border-gray-100" data-testid="measurement-points">
+    <h4 class="font-semibold text-gray-900">{{ t('evidence.points') }}</h4>
+    <template v-if="summary.points.length">
+      <p v-if="summary.auto" class="rounded px-3 py-2"
+         :class="summary.final ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'">
+        {{ summary.final ? t('evidence.confirmed', { id: summary.final.id, axes: coordinates(summary.final.axes) }) : t('evidence.unconfirmed') }}
+        <span v-if="summary.extension?.stop_reason"> · {{ reason(summary.extension.stop_reason) }}</span>
+      </p>
+      <p v-if="summary.grid" class="text-gray-700">
+        {{ t('evidence.requested') }} · {{ summary.grid.axis }} = {{ summary.grid.levels.join(', ') }}
+        <span v-if="summary.unrecorded.length" class="text-amber-800">
+          · {{ t('evidence.unrecorded', { levels: summary.unrecorded.join(', ') }) }}
+        </span>
+      </p>
+      <p class="text-gray-500 text-xs">{{ t('evidence.expand') }}</p>
+      <details v-for="point in summary.points" :key="point.id" class="rounded border border-gray-200">
+        <summary class="px-3 py-2 cursor-pointer hover:bg-gray-50">
+          <span class="font-medium text-gray-800">#{{ point.id }} · {{ t('evidence.phase.' + point.phase) }}</span>
+          <span class="ml-2 font-mono text-xs break-all">{{ coordinates(point.axes) }}</span>
+          <span class="ml-2 text-xs font-medium" :class="point.status === 'completed' ? 'text-emerald-700' : 'text-red-700'">
+            {{ t('evidence.status.' + point.status) }}
+            <template v-if="point.reason && point.reason !== point.status"> · {{ reason(point.reason) }}</template>
+          </span>
+          <span v-if="point.id === summary.final?.id" class="ml-2 text-xs font-medium text-emerald-700">{{ t('evidence.final') }}</span>
+          <span v-if="point.id === run.native_report?.reported_point_id" class="ml-2 text-xs font-medium text-indigo-700">{{ t('evidence.reported') }}</span>
+          <span v-if="missing(point)" class="ml-2 text-xs text-amber-800">{{ t('evidence.missing', { count: missing(point) }) }}</span>
+          <span v-if="point.readings.length" class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
+            <span v-for="(r, i) in highlights(point.readings)" :key="i" class="break-all">
+              {{ refLabel(r) }}
+              <strong class="text-gray-800">{{ value(r, true) }}</strong>
+            </span>
+          </span>
+        </summary>
+        <ReadingTable v-if="point.readings.length" :rows="point.readings" :definitions="definitions" :ref-label="refLabel" :value="value" />
+        <p v-else class="px-3 pb-2 text-gray-500 text-xs">{{ t('evidence.noReadings') }}</p>
+      </details>
+    </template>
+    <template v-else-if="summary.historical">
+      <p class="text-amber-900 bg-amber-50 rounded px-3 py-2">
+        {{ t('evidence.historical') }}
+        <span v-if="summary.historical.reported_concurrency != null">
+          {{ t('evidence.historicalReported', { level: summary.historical.reported_concurrency }) }}
+        </span>
+        <span v-if="summary.historical.confirmation === 'unknown'">{{ t('evidence.unknownConfirmation') }}</span>
+      </p>
+      <details v-for="(point, index) in summary.historical.points" :key="index" class="rounded border border-gray-200">
+        <summary class="cursor-pointer px-3 py-2 text-gray-800 hover:bg-gray-50">
+          {{ point.concurrency == null ? t('evidence.unknownAxis') : 'concurrency=' + point.concurrency }}
+          · {{ t('evidence.readingCount', { count: point.readings.length }) }}
+        </summary>
+        <ReadingTable :rows="point.readings" :definitions="definitions" :ref-label="refLabel" :value="value" />
+      </details>
+      <p v-if="summary.historical.unmapped.length" class="break-words text-xs text-gray-600">
+        {{ t('evidence.unmapped') }} · {{ summary.historical.unmapped.join(', ') }}
+      </p>
+    </template>
+    <p v-else-if="run.measurement || run.historical_evidence" class="text-amber-800">{{ t('evidence.unsupported') }}</p>
+    <p v-else class="text-gray-600">{{ t('evidence.noPoints') }}</p>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { SubmissionDetail, SubmissionRun } from '@/api/client'
+import { coordinates, highlights, measurementSummary, readingValue, type Reading, type MeasurementPoint } from '@/utils/measurements'
+import ReadingTable from './ReadingTable.vue'
+
+const props = defineProps<{ run: SubmissionRun; manifest: SubmissionDetail['measurement_manifest'] }>()
+const { t, te } = useI18n()
+const summary = computed(() => measurementSummary(props.run, props.manifest?.bindings))
+const definitions = computed(() => new Map(props.manifest?.catalog?.definitions.map(d => [d.id, d])))
+function reason(code: string) {
+  const key = 'evidence.reasons.' + code
+  return te(key) ? t(key) : code
+}
+function missing(point: MeasurementPoint) {
+  return point.readings.filter(r => r.value == null).length
+}
+function refLabel(r: Reading) {
+  return [r.id, r.stat, coordinates(r.dimensions)].filter(Boolean).join(' · ')
+}
+function value(r: Reading, compact = false) {
+  if (r.value == null && r.reason) return reason(r.reason)
+  return readingValue(r.value, definitions.value.get(r.id)?.unit, compact)
+}
+</script>
