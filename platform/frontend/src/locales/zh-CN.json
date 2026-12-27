@@ -162,6 +162,7 @@
     "replayDatasets": "回放数据集"
   },
   "auth": {
+    "profileUnavailable": "暂时无法加载账号信息，登录状态已保留。",
     "login": {
       "title": "登录",
       "signIn": "登录",

@@ -37,6 +37,10 @@ exports as sensitive because they may carry module credentials.
 
 ## Submit an endpoint
 
+Open a saved submission link and sign in or create an account to return to
+that page. If your profile cannot load, choose **Retry** in the account
+notice. You do not need to register again.
+
 Use **Submit your model** and supply a URL reachable from the worker, the
 served model name and any credential. **Test connection** checks the current
 inputs. Changing the model, URL or key invalidates the check. On the review

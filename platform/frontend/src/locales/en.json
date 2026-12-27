@@ -162,6 +162,7 @@
     "replayDatasets": "Replay Datasets"
   },
   "auth": {
+    "profileUnavailable": "Your profile could not be loaded. You are still signed in.",
     "login": {
       "title": "Sign in",
       "signIn": "Sign in",

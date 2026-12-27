@@ -5,8 +5,9 @@
     </div>
 
     <div v-if="store.loading" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</div>
-    <div v-else-if="store.error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded">
+    <div v-else-if="store.error" role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded">
       {{ store.error }}
+      <button type="button" class="underline ml-2" @click="store.fetchMine()">{{ $t('common.retry') }}</button>
     </div>
     <div v-else-if="store.mySubmissions.length === 0" class="text-center py-12 text-gray-500">
       {{ $t('mySubs.empty') }}

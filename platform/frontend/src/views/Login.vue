@@ -53,7 +53,7 @@
 
       <p class="text-center text-sm text-gray-600">
         {{ $t('auth.login.noAccount') }}
-        <router-link to="/register" class="font-medium text-indigo-600 hover:text-indigo-500">
+        <router-link :to="{ name: 'register', query: { redirect } }" class="font-medium text-indigo-600 hover:text-indigo-500">
           {{ $t('auth.login.registerHere') }}
         </router-link>
       </p>
@@ -62,13 +62,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { returnPath } from '@/utils/auth'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useI18n } from 'vue-i18n'
 
 const router = useRouter()
 const route = useRoute()
+const redirect = computed(() => returnPath(route.query.redirect))
 const auth = useAuthStore()
 const { t } = useI18n()
 
@@ -82,8 +84,7 @@ async function handleLogin() {
   error.value = ''
   try {
     await auth.login(email.value, password.value)
-    const redirect = route.query.redirect
-    router.replace(typeof redirect === 'string' && /^\/(?![\/\\])/.test(redirect) ? redirect : '/benchmarks')
+    router.replace(redirect.value ?? '/benchmarks')
   } catch (e: any) {
     error.value = e.response?.data?.detail || t('auth.login.failed')
   } finally {

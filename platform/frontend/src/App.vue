@@ -100,6 +100,11 @@
     <div v-if="adminMenuOpen || userMenuOpen" class="fixed inset-0 z-30" @click="closeMenus"></div>
 
     <main>
+      <p v-if="auth.isAuthenticated && auth.profileUnavailable" role="alert"
+         class="mx-auto max-w-7xl px-4 py-3 bg-amber-50 text-amber-950 text-sm">
+        {{ $t('auth.profileUnavailable') }}
+        <button type="button" class="underline ml-2" @click="auth.fetchMe()">{{ $t('common.retry') }}</button>
+      </p>
       <!-- Recreate benchmark forms when the slug changes so endpoint credentials
            and confirmed parameters never carry into another definition. -->
       <router-view :key="($route.params.slug ?? $route.params.name) as string | undefined" />
