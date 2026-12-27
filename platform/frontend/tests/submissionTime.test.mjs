@@ -12,6 +12,8 @@ test('offset-free timestamps from LLMBench are UTC and explicit offsets remain a
       assert.equal(submissionDate(time).toISOString(), expected)
       assert.equal(submissionDate(time).getDate(), 28)
     }
+    // A key can be used immediately. Creation is offset-free and last use is offset-aware.
+    assert.equal(formatDate('2026-12-27T17:50:11'), formatDate('2026-12-27T17:50:11+00:00'))
     assert.equal(formatDate('invalid'), '—')
     const localMidnight = '2026-12-27T16:00:00'
     assert.equal(formatEndDate(localMidnight, '2026-12-27T15:59:00'), formatDate(localMidnight))

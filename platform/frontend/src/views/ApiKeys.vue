@@ -1,6 +1,6 @@
 <template>
   <div class="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-    <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-8 space-y-6">
+    <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4 sm:p-8 space-y-6">
       <div>
         <h1 class="text-xl font-bold text-gray-900">{{ $t('nav.apiKeys') }}</h1>
         <p class="text-sm text-gray-500 mt-1">
@@ -20,7 +20,7 @@
           {{ $t('apiKeys.createdOnce') }}
         </p>
         <div class="flex items-center gap-2">
-          <code class="flex-1 break-all bg-white border border-green-200 rounded px-3 py-2 text-sm text-gray-800">{{ created.key }}</code>
+          <code class="min-w-0 flex-1 break-all select-all bg-white border border-green-200 rounded px-3 py-2 text-sm text-gray-800">{{ created.key }}</code>
           <button
             type="button"
             class="shrink-0 px-3 py-2 text-sm font-medium rounded-md bg-green-600 text-white hover:bg-green-700"
@@ -29,11 +29,12 @@
             {{ copied ? $t('users.copied') : $t('users.copy') }}
           </button>
         </div>
+        <p v-if="copyFailed" role="alert" class="text-sm text-amber-900">{{ $t('apiKeys.copyFailed') }}</p>
       </div>
 
       <!-- Create form -->
-      <form class="flex items-end gap-3" @submit.prevent="create">
-        <div class="flex-1">
+      <form class="flex flex-wrap items-end gap-3" @submit.prevent="create">
+        <div class="min-w-0 flex-1 basis-40">
           <label for="keyname" class="block text-sm font-medium text-gray-700">{{ $t('apiKeys.newKeyName') }}</label>
           <input
             id="keyname"
@@ -58,37 +59,39 @@
     <!-- Existing keys -->
     <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
       <div v-if="loading" class="p-8 text-center text-sm text-gray-400">{{ $t('common.loading') }}</div>
-      <div v-else-if="keys.length === 0" class="p-8 text-center text-sm text-gray-400">
-        No API keys yet.
+      <div v-else-if="listError" role="alert" class="p-4 text-sm text-red-700">
+        {{ listError }}
+        <button type="button" class="underline ml-2" @click="load">{{ $t('common.retry') }}</button>
       </div>
-      <table v-else class="min-w-full divide-y divide-gray-200">
-        <thead class="bg-gray-50">
-          <tr>
-            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">{{ $t('adminBench.name') }}</th>
-            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">{{ $t('apiKeys.key') }}</th>
-            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">{{ $t('apiKeys.created') }}</th>
-            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">{{ $t('apiKeys.lastUsed') }}</th>
-            <th class="px-6 py-3"></th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-gray-100">
-          <tr v-for="k in keys" :key="k.id">
-            <td class="px-6 py-3 text-sm text-gray-900">{{ k.name }}</td>
-            <td class="px-6 py-3 text-sm text-gray-500"><code>{{ k.key_prefix }}…</code></td>
-            <td class="px-6 py-3 text-sm text-gray-500">{{ fmt(k.created_at) }}</td>
-            <td class="px-6 py-3 text-sm text-gray-500">{{ k.last_used_at ? fmt(k.last_used_at) : $t('apiKeys.never') }}</td>
-            <td class="px-6 py-3 text-right">
-              <button
-                type="button"
-                class="text-sm text-red-600 hover:text-red-800"
-                @click="revoke(k)"
-              >
-                {{ $t('apiKeys.revoke') }}
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-else-if="!keys.length" class="p-8 text-center text-sm text-gray-500">{{ $t('apiKeys.empty') }}</div>
+      <ul v-else class="divide-y divide-gray-200 text-sm">
+        <li v-for="k in keys" :key="k.id" class="px-4 sm:px-6 py-4">
+          <div class="flex justify-between items-start gap-4">
+            <div :id="'key-' + k.id" class="min-w-0">
+              <p class="font-medium text-gray-900 break-all">{{ k.name }}</p>
+              <code class="text-gray-500 text-xs">{{ k.key_prefix }}…</code>
+            </div>
+            <button
+              type="button"
+              :aria-describedby="'key-' + k.id"
+              class="shrink-0 py-2 px-3 border border-red-200 rounded-md text-red-700 hover:bg-red-50"
+              @click="revoke(k)"
+            >
+              {{ $t('apiKeys.revoke') }}
+            </button>
+          </div>
+          <dl class="mt-3 grid sm:grid-cols-2 gap-2">
+            <div>
+              <dt class="text-xs text-gray-500">{{ $t('apiKeys.created') }}</dt>
+              <dd>{{ formatDate(k.created_at) }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-gray-500">{{ $t('apiKeys.lastUsed') }}</dt>
+              <dd>{{ k.last_used_at ? formatDate(k.last_used_at) : $t('apiKeys.never') }}</dd>
+            </div>
+          </dl>
+        </li>
+      </ul>
     </div>
   </div>
 </template>
@@ -98,6 +101,7 @@ import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { apiKeysApi, type ApiKey, type ApiKeyCreated } from '@/api/client'
 import { copyToClipboard } from '@/utils/clipboard'
+import { formatDate } from '@/utils/submissionTime'
 
 const { t } = useI18n()
 const keys = ref<ApiKey[]>([])
@@ -107,17 +111,16 @@ const newName = ref('')
 const creating = ref(false)
 const created = ref<ApiKeyCreated | null>(null)
 const copied = ref(false)
-
-function fmt(iso: string) {
-  return new Date(iso).toLocaleString()
-}
+const copyFailed = ref(false)
+const listError = ref('')
 
 async function load() {
+  listError.value = ''
   loading.value = true
   try {
     keys.value = (await apiKeysApi.list()).data
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('apiKeys.loadFailed')
+    listError.value = e.response?.data?.detail || t('apiKeys.loadFailed')
   } finally {
     loading.value = false
   }
@@ -127,6 +130,7 @@ async function create() {
   error.value = ''
   creating.value = true
   copied.value = false
+  copyFailed.value = false
   try {
     created.value = (await apiKeysApi.create(newName.value.trim())).data
     newName.value = ''
@@ -141,10 +145,11 @@ async function create() {
 async function copyKey() {
   if (!created.value) return
   copied.value = await copyToClipboard(created.value.key)
+  copyFailed.value = !copied.value
 }
 
 async function revoke(k: ApiKey) {
-  if (!confirm(t('apiKeys.revokeConfirm', { name: k.name }))) return
+  if (!confirm(t('apiKeys.revokeConfirm', { name: k.name, prefix: k.key_prefix }))) return
   error.value = ''
   try {
     await apiKeysApi.revoke(k.id)

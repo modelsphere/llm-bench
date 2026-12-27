@@ -792,6 +792,8 @@
     "total_tpm_card_norm": "Total (input + output) tokens per minute, normalized to 8 cards: raw total TPM × 8 ÷ total card count (from the Hardware section; assumed 8 if not provided). A 4-card endpoint's value is doubled, so differently-sized deployments compare fairly."
   },
   "apiKeys": {
+    "empty": "No API keys yet.",
+    "copyFailed": "Copy failed. Select the key and copy it manually before leaving this page.",
     "subtitle1": "Use a key in place of your login token to call the API:",
     "subtitle2": "Keys don't expire — revoke them here if leaked.",
     "createdOnce": "Key created. Copy it now — you won't be able to see it again.",
@@ -804,7 +806,7 @@
     "revoke": "Revoke",
     "loadFailed": "Failed to load API keys",
     "createFailed": "Failed to create API key",
-    "revokeConfirm": "Revoke \"{name}\"? Any client using it will stop working immediately.",
+    "revokeConfirm": "Revoke \"{name}\" ({prefix}…)? Clients using this key will stop working immediately.",
     "revokeFailed": "Failed to revoke API key"
   },
   "charts": {

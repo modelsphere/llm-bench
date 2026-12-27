@@ -792,6 +792,8 @@
     "total_tpm_card_norm": "每分钟总 token 数（输入 + 输出，8 卡归一化）：原始总 TPM × 8 ÷ 总卡数（取自硬件信息；未填写时按 8 卡计）。例如 4 卡端点的数值会翻倍，便于不同规模部署间公平对比。"
   },
   "apiKeys": {
+    "empty": "尚无 API 密钥。",
+    "copyFailed": "复制失败。请在离开本页前选中密钥并手动复制。",
     "subtitle1": "调用 API 时可用密钥代替登录令牌：",
     "subtitle2": "密钥不会过期——如有泄露请在此吊销。",
     "createdOnce": "密钥已创建。请立即复制——之后将无法再次查看。",
@@ -804,7 +806,7 @@
     "revoke": "吊销",
     "loadFailed": "API 密钥加载失败",
     "createFailed": "创建 API 密钥失败",
-    "revokeConfirm": "吊销「{name}」？使用该密钥的客户端将立即失效。",
+    "revokeConfirm": "确定吊销「{name}」（{prefix}…）？使用此密钥的客户端将立即失效。",
     "revokeFailed": "吊销 API 密钥失败"
   },
   "charts": {

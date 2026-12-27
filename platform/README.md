@@ -129,7 +129,7 @@ The platform exposes a REST API for queries and submissions. All endpoints retur
 ### Authentication
 
 - `POST /auth/register` — Register a new user (`username` ≥ 3 chars, `password` ≥ 8 chars). Returns `201`.
-  A conflict on either field returns `409`. If you already have an account,
+  A duplicate email or username returns `409`. If you already have an account,
   sign in with its email or request a password reset.
   ```json
   { "email": "user@example.com", "username": "user", "password": "secret123" }
@@ -145,6 +145,13 @@ The platform exposes a REST API for queries and submissions. All endpoints retur
 - `GET /auth/me` — Get current user. Requires `Authorization: Bearer <token>`.
   Response: `{ "id": 1, "email": "...", "username": "...", "role": "user" }`
 - `POST /auth/change-password` — The signed-in user changes their own password. Body `{ "current_password": "...", "new_password": "..." }` (new password ≥ 8 chars). Verifies the current password and returns a fresh session token on success.
+
+#### Manage personal API keys
+
+Open the account menu and select **API keys**. Copy a new key before leaving
+the page. Later visits show only its prefix. Match that prefix in the **Revoke**
+confirmation, especially if several clients share a key name. Changing your
+password leaves personal API keys active. Revoke compromised keys separately.
 
 #### Recover a user account
 
