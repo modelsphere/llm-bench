@@ -66,14 +66,21 @@ outcome uncertain. Check **My Submissions** before submitting again.
 | Submission header | Queue and execution status, model, source link and any error. Expand **Execution details** for the hashes and worker attempt. |
 | Module run | A separate run ID identifies each occurrence of a module. Expand **Stored run parameters** as the owner or admin. For fixed overrides, check the effective value in the notice and the point axes. |
 | Measurement points | Points stay in execution order. Expand one for exact values, statistic, dimensions and units. A leading ≈ marks a rounded summary. A missing reading has a reason. A metric outside the declared capabilities has no row. |
-| GuideLLM Auto | A probe can be repeated at the same concurrency. Only a labeled final confirmation establishes the confirmed point. Check the stop reason if none exists, including after a successful intermediate confirmation. Native report selection is separate. A search SLO change calls for a new measurement. |
+| GuideLLM Auto | A probe can be repeated at the same concurrency. Even a converged search can finish at the lowest concurrency with readings outside the search SLO. Check the final confirmation against the stored thresholds. Without a final confirmation, the native report can fall back to a probe. Check the stop reason. A search SLO change calls for a new measurement. |
 | BFCL | Compare `case_concurrency` with the requested grid. A timed-out point, a canceled point and a level with no recorded point are distinct. A missing observation is not a zero. Use `ttft` for first generated token and `bfcl.answer_ttft` for first answer token. |
 | Historical evidence | Mapped values show original keys. Unknown confirmation, unrecorded concurrency and unmapped fields stay explicit. The original metrics and verdict remain available. |
 
 While queued or running, the detail page refreshes automatically. Owners and
 admins can cancel and download the log so far after its first flush. If a run
 is canceled before it starts, there may be no log. Worker redelivery can
-increase the attempt number. After a failure or cancellation, **New submission**
+increase the attempt number. Progress resets when the submission returns to
+the queue. The page shows the current attempt. Logs may include earlier
+attempts, separated by markers. Size limits can truncate older lines.
+Submission times use the browser’s time zone. Timestamps without a stated
+offset are interpreted as UTC. The original offset of an incorrectly stored
+historical timestamp cannot be inferred.
+
+After a failure or cancellation, **New submission**
 opens a fresh form for the current definition. Re-enter the URL and credentials.
 The original submission remains available. **Retry** on a load error only
 reloads the page data.

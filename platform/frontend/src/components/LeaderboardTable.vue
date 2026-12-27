@@ -90,7 +90,7 @@
             <span v-else class="text-gray-400 text-xs">—</span>
           </td>
           <td class="px-4 py-3 text-sm text-gray-500">
-            {{ row.created_at ? new Date(row.created_at).toLocaleString() : '—' }}
+            {{ row.created_at ? formatDate(row.created_at) : '—' }}
           </td>
           <td class="px-4 py-3 text-sm">
             <router-link
@@ -123,6 +123,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDate, submissionDate } from '@/utils/submissionTime'
 import type { LeaderboardRow, LeaderboardModule } from '@/api/client'
 
 const { t } = useI18n()
@@ -146,7 +147,8 @@ function toggleSort(key: 'score' | 'time') {
 const displayRows = computed(() => {
   const rows = [...props.rows]
   if (sortKey.value === 'time') {
-    rows.sort((a, b) => new Date(a.created_at ?? 0).getTime() - new Date(b.created_at ?? 0).getTime())
+    const timestamp = (row: LeaderboardRow) => row.created_at ? submissionDate(row.created_at).getTime() : 0
+    rows.sort((a, b) => timestamp(a) - timestamp(b))
     if (sortDir.value === 'desc') rows.reverse()
   } else if (sortDir.value === 'asc') {
     rows.reverse()

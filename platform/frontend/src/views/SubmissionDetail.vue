@@ -62,8 +62,13 @@
         <p v-if="submission.measurement_only" class="text-sm text-indigo-800 bg-indigo-50 rounded px-3 py-2 mb-4">
           <strong>{{ t('evidence.only') }}</strong> · {{ t('evidence.noScore') }}
         </p>
+        <ul v-if="warnings.length" class="mb-4 bg-amber-50 text-amber-950 rounded px-3 py-2 text-sm space-y-1" data-testid="evidence-warnings">
+          <li v-for="warning in warnings" :key="warning.id" class="break-words">
+            <a :href="'#run-' + warning.id" class="underline">{{ warning.label }}</a> · {{ warning.message }}
+          </li>
+        </ul>
         <div class="grid gap-4" :class="submission.measurement_only ? 'md:grid-cols-2' : 'md:grid-cols-3'">
-          <MetricCard v-if="!submission.measurement_only" :label="$t('subDetail.totalScore')" :value="submission.score_total" :passed="submission.status === 'done' || submission.status === 'failed' ? submission.passed : null" />
+          <MetricCard v-if="!submission.measurement_only" :label="$t('evidence.nativeScore')" :value="submission.score_total" :passed="submission.status === 'done' || submission.status === 'failed' ? submission.passed : null" />
           <MetricCard :label="$t('subDetail.benchmark')" :value="submission.benchmark_id ? `#${submission.benchmark_id}` : submission.module_name || '—'" :passed="null" />
           <div class="bg-white rounded-lg border border-gray-200 p-4 shadow-sm">
             <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -79,7 +84,7 @@
           </div>
         </div>
 
-        <details v-if="identities.length" class="text-xs mt-3 text-gray-600">
+        <details v-if="identities.length || submission.run_attempts" class="text-xs mt-3 text-gray-600">
           <summary class="cursor-pointer text-indigo-700">
             {{ t('evidence.identity') }}
             <span v-if="submission.benchmark_config_hash"> · {{ submission.benchmark_config_hash }}</span>
@@ -107,7 +112,12 @@
           </div>
         </div>
 
-        <p v-if="submission.status === 'queued'" class="mt-3 text-gray-600 text-sm">{{ t('evidence.queued') }}</p>
+        <p v-if="submission.status === 'queued'" class="mt-3 text-sm" :class="submission.run_attempts ? 'text-amber-800' : 'text-gray-600'">
+          {{ submission.run_attempts ? t('evidence.retryQueued', { count: submission.run_attempts }) : t('evidence.queued') }}
+        </p>
+        <p v-else-if="submission.run_attempts > 1" class="mt-3 text-sm text-slate-700">
+          {{ t('evidence.currentAttempt', { count: submission.run_attempts }) }}
+        </p>
         <div v-if="submission.error" class="mt-4 bg-red-50 border border-red-200 rounded-md p-3">
           <p class="text-sm text-red-700 break-words">{{ submission.error }}</p>
         </div>
@@ -177,7 +187,7 @@
 
       <!-- Per-module runs -->
       <div v-if="submission.runs.length > 0" class="space-y-4">
-        <div v-for="run in runsWithMetrics" :key="run.id" class="bg-white rounded-lg border border-gray-200 shadow-sm">
+        <div v-for="run in runsWithMetrics" :key="submission.run_attempts + '/' + run.id" :id="'run-' + run.id" class="bg-white rounded-lg border border-gray-200 shadow-sm">
           <!-- Run header -->
           <div class="flex flex-wrap gap-3 items-center justify-between px-4 py-3 border-b border-gray-100">
             <div class="flex flex-wrap items-center gap-3 break-all">
@@ -189,14 +199,15 @@
             <div class="flex flex-wrap items-center gap-4">
               <div v-if="active && run.status === 'running'" class="flex-1 w-48">
                 <div class="w-full bg-gray-100 rounded-full h-1.5">
-                  <div
+                  <div v-if="moduleProgress[run.id]"
                     class="h-1.5 rounded-full transition-all duration-500 bg-blue-500"
-                    :style="{ width: `${Math.round(runBarFraction(run) * 100)}%` }"
+                    :style="{ width: `${Math.round(moduleProgress[run.id].fraction * 100)}%` }"
                   ></div>
+                  <div v-else class="h-1.5 w-full rounded-full motion-safe:animate-pulse bg-blue-200"></div>
                 </div>
                 <div class="text-[10px] text-gray-400 mt-0.5 truncate">{{ runBarMessage(run) }}</div>
               </div>
-              <MetricCard v-if="!submission.measurement_only" :label="$t('subDetail.score')" :value="run.score" :passed="run.passed" class="min-w-[110px]" />
+              <MetricCard v-if="!submission.measurement_only" :label="$t('evidence.nativeScore')" :value="run.score" :passed="run.passed" class="min-w-[110px]" />
               <div
                 v-if="run.started_at"
                 @click="toggleDurationUnit(run.id)"
@@ -382,7 +393,8 @@ import { useAuthStore } from '@/stores/auth'
 import HelpTip from '@/components/HelpTip.vue'
 import ModuleParameters from '@/components/ModuleParameters.vue'
 import MeasurementPoints from '@/components/MeasurementPoints.vue'
-import { verifiedWeights } from '@/utils/measurements'
+import { measurementSummary, progressFraction, verifiedWeights } from '@/utils/measurements'
+import { formatDate, formatEndDate, submissionDate } from '@/utils/submissionTime'
 import MetricCard from '@/components/MetricCard.vue'
 import SubmissionCharts from '@/components/SubmissionCharts.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
@@ -431,23 +443,8 @@ const isAdmin = computed(() => auth.isAdmin)
 
 const active = computed(() => submission.value?.status === 'queued' || submission.value?.status === 'running')
 
-const overallProgress = computed(() => {
-  if (!submission.value) return 0
-  if (submission.value.status === 'done') return 1
-  if (submission.value.status === 'failed' || submission.value.status === 'canceled') return 0
-  const runs = submission.value.runs
-  if (runs.length === 0) return submission.value.status === 'queued' ? 0.02 : 0.05
-  let total = 0
-  for (const run of runs) {
-    const prog = moduleProgress.value[run.id]
-    // done/failed/skipped are all terminal — count them as fully complete so a
-    // failed-then-skipped tail doesn't peg the overall bar below 100%.
-    if (run.status === 'done' || run.status === 'failed' || run.status === 'skipped') total += 1
-    else if (prog) total += prog.fraction
-    else if (run.status === 'running') total += 0.05
-  }
-  return total / runs.length
-})
+const overallProgress = computed(() =>
+  submission.value ? progressFraction(submission.value, moduleProgress.value) : 0)
 
 const sseUrl = computed(() => {
   const token = localStorage.getItem('token')
@@ -465,6 +462,25 @@ const runsWithMetrics = computed(() => {
     weight: moduleWeights.value[run.id],
     label: run.instance || labels[i],
   }))
+})
+
+const warnings = computed(() => {
+  const result: { id: number; label: string; message: string }[] = []
+  for (const run of runsWithMetrics.value) {
+    if (!['done', 'failed'].includes(run.status)) continue
+    const row = measurementSummary(run, submission.value?.measurement_manifest?.bindings)
+    const add = (message: string) => result.push({ id: run.id, label: run.label, message })
+    if (row.auto && !row.final && row.points.length) {
+      add(row.reported ? t('evidence.fallback', { id: row.reported.id }) : t('evidence.unconfirmed'))
+    } else if (row.auto && row.reported && row.nativeSlo === false) {
+      add(t('evidence.reportMiss', { id: row.reported.id }))
+    } else if (row.grid && row.completedLevels < row.grid.levels.length) {
+      add(t('evidence.partialGrid', { count: row.completedLevels, total: row.grid.levels.length }))
+    } else if (row.historical?.confirmation === 'unknown') {
+      add(t('evidence.unknownConfirmation'))
+    }
+  }
+  return result
 })
 
 const showCharts = computed(() => !submission.value?.measurement_only &&
@@ -503,8 +519,12 @@ function connectSSE() {
       try {
         const data = JSON.parse(e.data)
         if (data.event === 'connected') return
-        if (data.event === 'progress' && data.run_id != null) {
-          moduleProgress.value[data.run_id] = { fraction: data.fraction, message: data.message }
+        const s = submission.value
+        if (data.event === 'progress' && s?.status === 'running' &&
+            s.runs.some(run => run.status === 'running' && run.id === data.run_id) &&
+            Number.isFinite(data.fraction)) {
+          const fraction = Math.max(0, Math.min(1, data.fraction))
+          moduleProgress.value[data.run_id] = { fraction, message: data.message }
         }
         // Only committed API responses carry the attempt and measurement identity.
         if (data.event === 'done') store.startPolling(id.value)
@@ -529,7 +549,10 @@ watch(id, (newId) => {
 
 watch(() => {
   const s = submission.value
-  return s && ['queued', 'running'].includes(s.status) ? [s.id, s.run_attempts].join('/') : null
+  // A crash can requeue the same attempt number. Leaving the running
+  // state must also clear the progress already received on that stream.
+  return s?.status === 'running' && (isOwner.value || isAdmin.value)
+    ? [s.id, s.run_attempts].join('/') : null
 }, key => {
   disconnectSSE()
   moduleProgress.value = {}
@@ -830,7 +853,7 @@ function passFailTitle(run: { label?: string; module_name: string; status?: stri
 
 function statusClass(status: string) {
   switch (status) {
-    case 'done': return 'bg-green-100 text-green-800'
+    case 'done': return 'bg-slate-100 text-slate-700'
     case 'failed': return 'bg-red-100 text-red-800'
     case 'running': return 'bg-blue-100 text-blue-800'
     case 'queued': return 'bg-gray-100 text-gray-800'
@@ -840,24 +863,9 @@ function statusClass(status: string) {
   }
 }
 
-function formatDate(iso: string) {
-  return new Date(iso).toLocaleString()
-}
-
-// A submission almost always ends on the day it was submitted, and repeating
-// the date twice in one card only crowds it — so drop it when it matches, and
-// keep the full stamp (title tooltip aside) when the run crossed midnight.
-function formatEndDate(iso: string, submittedIso: string) {
-  const end = new Date(iso)
-  if (end.toDateString() === new Date(submittedIso).toDateString()) {
-    return end.toLocaleTimeString()
-  }
-  return end.toLocaleString()
-}
-
 function runDuration(run: SubmissionRun): number | null {
   if (!run.started_at || !run.finished_at) return null
-  const d = Math.round((new Date(run.finished_at).getTime() - new Date(run.started_at).getTime()) / 1000)
+  const d = Math.round((submissionDate(run.finished_at).getTime() - submissionDate(run.started_at).getTime()) / 1000)
   return d >= 0 ? d : null
 }
 
@@ -880,12 +888,6 @@ function formatDuration(totalSeconds: number): string {
   if (h > 0) return `${h}h ${m}m ${s}s`
   if (m > 0) return `${m}m ${s}s`
   return `${s}s`
-}
-
-function runBarFraction(run: SubmissionRun): number {
-  const prog = moduleProgress.value[run.id]
-  if (prog) return prog.fraction
-  return 0.05
 }
 
 function runBarMessage(run: SubmissionRun): string {

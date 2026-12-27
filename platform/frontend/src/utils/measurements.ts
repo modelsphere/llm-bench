@@ -55,11 +55,23 @@ export function measurementSummary(run: SubmissionRun, bindings: MeasurementBind
     p.id === extension?.final_confirmation_point_id &&
     p.status === 'completed' && p.phase === 'confirm'
   )
+  const auto = binding?.auto_max_concurrency != null || extension?.final_confirmation_point_id !== undefined
+  const reported = points.find(p => p.id === run.native_report?.reported_point_id && p.status === 'completed')
+  // A native report can use a probe after a failed confirmation.
+  // Scope the recorded SLO verdict to that exact point. Never compute eligibility here.
+  const flag = auto && reported ? run.metrics_json?.reported_level_meets_slo : undefined
+  const nativeSlo = flag === 1 || flag === true ? true : flag === 0 || flag === false ? false : null
+  const completedLevels = grid?.levels.filter(level =>
+    points.some(p => p.status === 'completed' && p.axes[grid.axis] === level)
+  ).length ?? 0
   return {
     points,
     extension,
     final,
-    auto: binding?.auto_max_concurrency != null || extension?.final_confirmation_point_id !== undefined,
+    auto,
+    reported,
+    nativeSlo,
+    completedLevels,
     grid,
     unrecorded: grid?.levels.filter(level =>
       !points.some(p => p.axes[grid.axis] === level)
@@ -105,4 +117,33 @@ export function verifiedWeights(submission: SubmissionDetail, benchmark: Benchma
     if (mod && mod.module_name === run.module_name) weights[run.id] = mod.weight
   }
   return weights
+}
+
+// Show the final readings beside the inputs used by GuideLLM Auto.
+// The deprecated TTFT cap takes precedence at the configured percentile.
+export function searchTargets(run: SubmissionRun, point?: MeasurementPoint) {
+  if (!point || run.module_name !== 'perf_guidellm_sweep') return []
+  const p = run.params_json ?? {}
+  const cap = p.slo_max_ttft_p99_ms ?? p.slo_max_ttft_ms
+  const targets: { reading: Reading; operator: string; limit: number }[] = []
+  for (const r of point.readings) {
+    if (Object.keys(r.dimensions ?? {}).length) continue
+    if (r.id === 'ttft' && r.stat === p.slo_ttft_percentile && Number.isFinite(cap)) {
+      targets.push({ reading: r, operator: '≤', limit: cap })
+    }
+    if (r.id === 'output_token_rate_per_slot' && !r.stat && Number.isFinite(p.slo_min_request_output_tps)) {
+      targets.push({ reading: r, operator: '≥', limit: p.slo_min_request_output_tps })
+    }
+  }
+  return targets
+}
+
+export function progressFraction(submission: SubmissionDetail, progress: Record<number, { fraction: number }>) {
+  if (submission.status !== 'running' || !submission.runs.length) return 0
+  let total = 0
+  for (const run of submission.runs) {
+    if (['done', 'failed', 'skipped'].includes(run.status)) total += 1
+    else if (run.status === 'running') total += progress[run.id]?.fraction ?? 0
+  }
+  return total / submission.runs.length
 }

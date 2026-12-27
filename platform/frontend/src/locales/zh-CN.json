@@ -41,7 +41,17 @@
     "cards": "每台 {count} 卡",
     "machines": "{count} 台机器",
     "only": "仅测量",
-    "noScore": "LLMBench 只记录测量值，不打分。各档是否测完请看下方测量点。",
+    "noScore": "LLMBench 只记录测量值。“已完成”表示执行结束，是否合格由外部系统判定。",
+    "nativeScore": "原生得分",
+    "reportMiss": "原生报告选用的测量点 #{id} 未达到搜索 SLO。",
+    "reportMet": "原生报告选用的测量点 #{id} 达到了搜索 SLO。",
+    "sloUnchecked": "尚无 SLO 合格判定，请对照阈值核对最终读数。",
+    "searchTargets": "搜索阈值和最终读数",
+    "observed": "实测",
+    "fallback": "没有最终确认点。原生计分回退使用了测量点 #{id}。",
+    "partialGrid": "请求的 {total} 档中有 {count} 档完成测量，其他档位请查看下方详情。",
+    "retryQueued": "第 {count} 次执行中断，正在等待按原配置重试，进度已重置。",
+    "currentAttempt": "当前只展示第 {count} 次执行的结果，日志可能包含早先的执行记录。",
     "points": "测量点",
     "confirmed": "最终确认点为 #{id}（{axes}）",
     "unconfirmed": "没有最终确认点，探测数据不足以确认结果。",
@@ -129,8 +139,8 @@
       "pending": "等待中",
       "skipped": "Skipped"
     },
-    "passed": "Passed",
-    "notPassed": "Failed"
+    "passed": "通过",
+    "notPassed": "未通过"
   },
   "nav": {
     "home": "首页",

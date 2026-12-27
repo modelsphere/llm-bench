@@ -2,11 +2,26 @@
   <section class="p-4 text-sm space-y-2 border-b border-gray-100" data-testid="measurement-points">
     <h4 class="font-semibold text-gray-900">{{ t('evidence.points') }}</h4>
     <template v-if="summary.points.length">
-      <p v-if="summary.auto" class="rounded px-3 py-2"
-         :class="summary.final ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'">
-        {{ summary.final ? t('evidence.confirmed', { id: summary.final.id, axes: coordinates(summary.final.axes) }) : t('evidence.unconfirmed') }}
-        <span v-if="summary.extension?.stop_reason"> · {{ reason(summary.extension.stop_reason) }}</span>
-      </p>
+      <div v-if="summary.auto" class="rounded px-3 py-2 space-y-1"
+           :class="!summary.final || summary.nativeSlo === false ? 'bg-amber-50 text-amber-950' : 'bg-slate-50 text-slate-800'">
+        <p>
+          {{ summary.final ? t('evidence.confirmed', { id: summary.final.id, axes: coordinates(summary.final.axes) }) : t('evidence.unconfirmed') }}
+          <span v-if="summary.extension?.stop_reason"> · {{ reason(summary.extension.stop_reason) }}</span>
+        </p>
+        <p v-if="summary.reported && summary.nativeSlo != null && summary.reported.id === summary.final?.id" class="font-medium">
+          {{ t(summary.nativeSlo ? 'evidence.reportMet' : 'evidence.reportMiss', { id: summary.reported.id }) }}
+        </p>
+        <p v-if="summary.final && (summary.nativeSlo == null || summary.final.id !== summary.reported?.id)">
+          {{ t('evidence.sloUnchecked') }}
+        </p>
+        <div v-if="targets.length" class="pt-1 text-xs">
+          <p class="font-medium">{{ t('evidence.searchTargets') }}</p>
+          <p v-for="{ reading, operator, limit } in targets" :key="reading.id" class="mt-1 break-words">
+            <code>{{ refLabel(reading) }}</code> {{ operator }} {{ readingValue(limit, definitions.get(reading.id)?.unit) }}
+            · {{ t('evidence.observed') }} <strong>{{ value(reading) }}</strong>
+          </p>
+        </div>
+      </div>
       <p v-if="summary.grid" class="text-gray-700">
         {{ t('evidence.requested') }} · {{ summary.grid.axis }} = {{ summary.grid.levels.join(', ') }}
         <span v-if="summary.unrecorded.length" class="text-amber-800">
@@ -18,12 +33,12 @@
         <summary class="px-3 py-2 cursor-pointer hover:bg-gray-50">
           <span class="font-medium text-gray-800">#{{ point.id }} · {{ t('evidence.phase.' + point.phase) }}</span>
           <span class="ml-2 font-mono text-xs break-all">{{ coordinates(point.axes) }}</span>
-          <span class="ml-2 text-xs font-medium" :class="point.status === 'completed' ? 'text-emerald-700' : 'text-red-700'">
+          <span class="ml-2 text-xs font-medium" :class="point.status === 'completed' ? 'text-slate-600' : 'text-red-700'">
             {{ t('evidence.status.' + point.status) }}
             <template v-if="point.reason && point.reason !== point.status"> · {{ reason(point.reason) }}</template>
           </span>
-          <span v-if="point.id === summary.final?.id" class="ml-2 text-xs font-medium text-emerald-700">{{ t('evidence.final') }}</span>
-          <span v-if="point.id === run.native_report?.reported_point_id" class="ml-2 text-xs font-medium text-indigo-700">{{ t('evidence.reported') }}</span>
+          <span v-if="point.id === summary.final?.id" class="ml-2 text-xs font-medium text-slate-700">{{ t('evidence.final') }}</span>
+          <span v-if="point.id === summary.reported?.id" class="ml-2 text-xs font-medium text-indigo-700">{{ t('evidence.reported') }}</span>
           <span v-if="missing(point)" class="ml-2 text-xs text-amber-800">{{ t('evidence.missing', { count: missing(point) }) }}</span>
           <span v-if="point.readings.length" class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
             <span v-for="(r, i) in highlights(point.readings)" :key="i" class="break-all">
@@ -64,12 +79,13 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SubmissionDetail, SubmissionRun } from '@/api/client'
-import { coordinates, highlights, measurementSummary, readingValue, type Reading, type MeasurementPoint } from '@/utils/measurements'
+import { coordinates, highlights, measurementSummary, readingValue, searchTargets, type Reading, type MeasurementPoint } from '@/utils/measurements'
 import ReadingTable from './ReadingTable.vue'
 
 const props = defineProps<{ run: SubmissionRun; manifest: SubmissionDetail['measurement_manifest'] }>()
 const { t, te } = useI18n()
 const summary = computed(() => measurementSummary(props.run, props.manifest?.bindings))
+const targets = computed(() => searchTargets(props.run, summary.value.final))
 const definitions = computed(() => new Map(props.manifest?.catalog?.definitions.map(d => [d.id, d])))
 function reason(code: string) {
   const key = 'evidence.reasons.' + code

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { coordinates, highlights, measurementSummary, readingValue, verifiedWeights } from '../src/utils/measurements.ts'
+import {
+  coordinates, highlights, measurementSummary, progressFraction, readingValue, searchTargets, verifiedWeights,
+} from '../src/utils/measurements.ts'
 
 const probe = { id: 1, axes: { concurrency: 8 }, phase: 'probe', status: 'completed', readings: [] }
 const confirmed = { ...probe, id: 3, phase: 'confirm' }
@@ -11,6 +13,7 @@ test('same concurrency may be probed, fail confirmation, then confirm on retry',
   const extension = { stop_reason: 'converged', final_confirmation_point_id: 3 }
   const result = measurementSummary({ measurement: { version: 1, points, extension } })
   assert.equal(result.final, confirmed)
+  assert.equal(result.nativeSlo, null)
   assert.deepEqual(result.points.map(p => p.id), [1, 2, 3])
 })
 
@@ -38,6 +41,7 @@ test('distinguish a timed out BFCL level from an unrecorded one, by run ID', () 
   ])
   assert.deepEqual(result.unrecorded, [8])
   assert.equal(result.points.length, 2)
+  assert.equal(result.completedLevels, 1)
 })
 
 test('historical evidence never invents a confirmation, axis or unit', () => {
@@ -73,4 +77,62 @@ test('chart weights are matched by definition and module ID, including repeated 
   assert.deepEqual(verifiedWeights(submission, benchmark), { 1: 0.25, 2: 0.75 })
   assert.deepEqual(verifiedWeights(submission, { ...benchmark, config_hash: 'y' }), {})
   assert.deepEqual(verifiedWeights(submission, { ...benchmark, id: 7 }), {})
+})
+
+test('a converged final point can miss the SLO and only the reported point carries a native verdict', () => {
+  const extension = { stop_reason: 'converged', final_confirmation_point_id: 3 }
+  const measurement = { version: 1, points: [probe, failed, confirmed], extension }
+  const summary = (id, flag) => measurementSummary({
+    measurement,
+    native_report: id ? { reported_point_id: id } : null,
+    metrics_json: { reported_level_meets_slo: flag },
+  })
+  assert.equal(summary(3, 0).final, confirmed)
+  assert.equal(summary(3, 0).nativeSlo, false)
+  assert.equal(summary(3, false).nativeSlo, false)
+  assert.equal(summary(3, true).nativeSlo, true)
+  assert.equal(summary(3, '0').nativeSlo, null)
+  assert.equal(summary(3, undefined).nativeSlo, null)
+  assert.equal(summary(null, 1).nativeSlo, null)
+  assert.equal(summary(2, 1).nativeSlo, null)
+  assert.equal(summary(2, 1).reported, undefined)
+  const fallback = measurementSummary({
+    measurement: { ...measurement, extension: { stop_reason: 'round_limit', final_confirmation_point_id: null } },
+    native_report: { reported_point_id: 1 },
+    metrics_json: { reported_level_meets_slo: 1 },
+  })
+  assert.equal(fallback.final, undefined)
+  assert.equal(fallback.reported, probe)
+  assert.equal(fallback.nativeSlo, true)
+})
+
+test('search targets pair exact stored GuideLLM inputs with matching readings only', () => {
+  const ttft = { id: 'ttft', stat: 'p90', value: 999999 }
+  const rate = { id: 'output_token_rate_per_slot', value: null, reason: 'collection_failed' }
+  const point = { ...confirmed, readings: [
+    { ...ttft, stat: 'p99' }, { ...ttft, dimensions: { task: 'a' } }, ttft, rate,
+  ] }
+  const params_json = { slo_ttft_percentile: 'p90', slo_max_ttft_ms: 120000, slo_min_request_output_tps: 0 }
+  const run = { module_name: 'perf_guidellm_sweep', params_json }
+  assert.deepEqual(searchTargets(run, point), [
+    { reading: ttft, operator: '≤', limit: 120000 }, { reading: rate, operator: '≥', limit: 0 },
+  ])
+  assert.deepEqual(searchTargets({
+    ...run, params_json: { ...params_json, slo_max_ttft_p99_ms: 500, slo_min_request_output_tps: null },
+  }, point), [{ reading: ttft, operator: '≤', limit: 500 }])
+  assert.deepEqual(searchTargets(run), [])
+  assert.deepEqual(searchTargets({ ...run, params_json: {} }, point), [])
+  assert.deepEqual(searchTargets({ ...run, module_name: 'bfcl_v4' }, point), [])
+})
+
+test('a requeued attempt cannot retain progress from an interrupted stream', () => {
+  const progress = { 8: { fraction: 0.75 } }
+  const submission = (status, first, second) => ({
+    status, runs: [{ id: 7, status: first }, { id: 8, status: second }],
+  })
+  assert.equal(progressFraction(submission('running', 'done', 'running'), progress), 0.875)
+  assert.equal(progressFraction(submission('queued', 'pending', 'pending'), progress), 0)
+  assert.equal(progressFraction(submission('running', 'running', 'pending'), progress), 0)
+  assert.equal(progressFraction(submission('running', 'failed', 'skipped'), {}), 1)
+  assert.equal(progressFraction({ status: 'running', runs: [] }, progress), 0)
 })

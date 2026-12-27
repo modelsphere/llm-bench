@@ -29,7 +29,7 @@
             <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase whitespace-nowrap">{{ $t('adminSubs.benchOrModule') }}</th>
             <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase whitespace-nowrap">{{ $t('mySubs.model') }}</th>
             <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase whitespace-nowrap">{{ $t('subDetail.status') }}</th>
-            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase whitespace-nowrap">{{ $t('subDetail.score') }}</th>
+            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase whitespace-nowrap">{{ $t('evidence.nativeScore') }}</th>
             <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase whitespace-nowrap">{{ $t('subDetail.submitted') }}</th>
             <th class="px-4 py-3"></th>
           </tr>
@@ -58,6 +58,9 @@
               <span v-if="s.measurement_only" class="text-indigo-700 text-xs">{{ $t('evidence.only') }}</span>
               <span v-else :class="s.score_total !== null ? 'text-indigo-600' : 'text-gray-400'">
                 {{ s.score_total !== null ? s.score_total.toFixed(4) : '—' }}
+                <span v-if="s.status === 'done' && s.passed != null" class="block text-xs" :class="s.passed ? 'text-green-700' : 'text-red-700'">
+                  {{ s.passed ? $t('common.passed') : $t('common.notPassed') }}
+                </span>
               </span>
             </td>
             <td class="px-4 py-3 text-sm text-gray-500 whitespace-nowrap">{{ formatDate(s.created_at) }}</td>
@@ -96,6 +99,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { submissionsApi, type Submission } from '@/api/client'
+import { formatDate } from '@/utils/submissionTime'
 
 // Deliberately NO live polling / SSE here — this is a high-level admin list that
 // could show many rows. It fetches once per page; the per-submission detail page
@@ -152,16 +156,13 @@ function open(id: number) {
 
 function statusClass(status: string) {
   switch (status) {
-    case 'done': return 'bg-green-100 text-green-800'
+    case 'done': return 'bg-slate-100 text-slate-700'
     case 'failed': return 'bg-red-100 text-red-800'
     case 'running': return 'bg-blue-100 text-blue-800'
     case 'queued': return 'bg-gray-100 text-gray-800'
     case 'canceled': return 'bg-gray-200 text-gray-600'
     default: return 'bg-gray-100 text-gray-800'
   }
-}
-function formatDate(iso: string) {
-  return new Date(iso).toLocaleString()
 }
 
 onMounted(load)
