@@ -39,7 +39,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Header, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import JSONB
 
 from bench.replay_test import dataset_feed
 
@@ -266,33 +267,30 @@ class PinLookupFailed(RuntimeError):
 
 
 def protected_build_ids(profile_name: str) -> set[str]:
-    """Build ids that GC must not delete because a submission is still using
-    them. Cheap belt-and-braces on top of the retention age floor: a queued or
-    running replay pinned a concrete path at resolve time, and deleting it
-    mid-run would fail an otherwise healthy benchmark."""
+    """Protect all modules in an active submission, including ones a retry will rerun."""
     from app.db.models import Submission, SubmissionRun, SubmissionStatus
 
-    session = get_sync_session()
+    # A snapshot exists before enqueueing. A module records dataset_resolved only
+    # after it opens the file. Include both sources for legacy and ad-hoc runs.
+    # Extract just the references in Postgres, never the encrypted module inputs.
+    active = Submission.status.in_((SubmissionStatus.QUEUED, SubmissionStatus.RUNNING))
+    snapshots = select(
+        func.jsonb_path_query(
+            Submission.execution_snapshot_json, "$.modules[*].dataset", type_=JSONB
+        ).label("dataset")
+    ).where(active)
+    resolved = (
+        select(SubmissionRun.params_json["dataset_resolved"])
+        .join(Submission, Submission.id == SubmissionRun.submission_id)
+        .where(active)
+    )
+    dataset = snapshots.union_all(resolved).subquery().c.dataset
+    query = select(dataset["build_id"].astext).where(dataset["profile"].astext == profile_name)
     try:
-        rows = session.execute(
-            select(SubmissionRun.params_json)
-            .join(Submission, Submission.id == SubmissionRun.submission_id)
-            .where(Submission.status.in_([SubmissionStatus.QUEUED, SubmissionStatus.RUNNING]))
-        ).all()
-    except Exception as exc:  # noqa: BLE001 - caller decides; see build_dataset
-        logger.warning("[collector] could not read in-flight dataset pins", exc_info=True)
+        with get_sync_session() as session:
+            return {build_id for build_id in session.scalars(query) if build_id}
+    except Exception as exc:
         raise PinLookupFailed(str(exc)) from exc
-    finally:
-        session.close()
-
-    pinned: set[str] = set()
-    for (params,) in rows:
-        resolved = (params or {}).get("dataset_resolved") if isinstance(params, dict) else None
-        if isinstance(resolved, dict) and resolved.get("profile") == profile_name:
-            build_id = resolved.get("build_id")
-            if build_id:
-                pinned.add(str(build_id))
-    return pinned
 
 
 def fail_abandoned_builds() -> list[int]:
@@ -589,18 +587,12 @@ class Collector:
             finally:
                 row_session.close()
 
-            try:
-                protected, allow_prune = protected_build_ids(profile.name), True
-            except PinLookupFailed:
-                protected, allow_prune = set(), False
-
             result = build_dataset(
                 source, profile,
                 feed_root=feed_root(),
                 progress=_progress,
                 should_stop=lambda: self._stop.is_set(),
-                protected_builds=protected,
-                allow_prune=allow_prune,
+                load_protected_builds=lambda: protected_build_ids(profile.name),
             )
             finish_build(build_row_id, result)
             logger.info(

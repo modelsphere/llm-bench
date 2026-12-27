@@ -436,11 +436,12 @@ the previous pointer untouched.
 
 **Bounded everywhere.** The window is split into sub-windows and each is
 reservoir-sampled to a quota (shortfall carried forward), so memory is O(one
-slice) and the network is O(sample), not O(window) — a day of traffic is many GB
-of request bodies. A free-space precondition refuses to start a build that could
-fill the shared datasets volume, and retention keeps the newest N builds while
-never deleting the current one, one pinned by an in-flight submission, or one
-young enough that a run may have just resolved it.
+slice) and the network is O(sample). The collector checks free space before
+starting. After publication it reads queued and running submissions in one
+query, combining snapshot references and per-run provenance. It protects
+these builds in addition to the current and previous pointers, the newest N
+builds and the minimum retention age. Unknown pins cause cleanup to be skipped.
+See [rolling storage](replay-datasets.md#7-submit-and-trace-the-result).
 
 **Staleness warns, it does not block.** A build older than the profile's
 `max_age_hours` still runs; the worker logs a warning, the run records

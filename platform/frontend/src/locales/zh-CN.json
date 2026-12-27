@@ -610,7 +610,7 @@
     "fMaxAgeHint": "更旧的构建仍会运行，但该次运行会被标记为过期。",
     "fKeepBuilds": "保留构建数",
     "fMinRetain": "小于多少小时的构建不删除",
-    "fMinRetainHint": "必须大于最长的回放运行时长，否则可能删除正在被使用的数据集。",
+    "fMinRetainHint": "文件至少保留指定时长。每次发布会将上一版保留一轮。排队或执行中的任务使用的构建也会保留。",
     "loadFailed": "加载采集配置失败",
     "saveFailed": "保存采集配置失败",
     "deleteFailed": "删除采集配置失败",

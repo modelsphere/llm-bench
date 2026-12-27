@@ -610,7 +610,7 @@
     "fMaxAgeHint": "Older builds still run, but the run is flagged stale.",
     "fKeepBuilds": "Keep builds",
     "fMinRetain": "Never delete builds younger than (hours)",
-    "fMinRetainHint": "Must exceed the longest replay run, or retention could delete a dataset out from under one.",
+    "fMinRetainHint": "Keep files for at least this long. The collector also retains the previous build for one cycle and protects builds used by queued or running jobs.",
     "loadFailed": "Failed to load collection profiles",
     "saveFailed": "Failed to save the profile",
     "deleteFailed": "Failed to delete the profile",

@@ -627,6 +627,19 @@ digest from `dataset_resolved` when checking dataset identity. The display
 metric can be abbreviated. `pinned_path` is a temporary hard link that protects
 the running replay. Retention can remove the original `builds/` file later.
 
+**Sizing rolling storage.** After publication the collector checks the
+execution snapshots and recorded module inputs of queued and running jobs.
+These builds remain available even when their minimum age expires. This
+allows a later module or a restarted worker to open the same input. Terminal
+jobs release this protection. Freeze a build to keep it beyond execution.
+
+Each publication also protects the previous pointer for one cycle while
+submissions that read it commit. Even with `keep_builds=1` and
+`min_retain_hours=0`, allow space for the current and previous builds,
+plus staging files and any other active references. Older unreferenced
+files become eligible on the next successful cleanup. If the collector
+cannot determine the protected files, it skips deletion for that cycle.
+
 ## 8. Freeze a build into a static dataset (make a comparison reproducible)
 
 To reuse one build across comparisons, freeze it and use the returned
