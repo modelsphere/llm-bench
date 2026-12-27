@@ -21,6 +21,13 @@ Older workers cannot execute the new measurement-only contract.
 | `005_execution_snapshot` through `008_point_context` | New storage for execution snapshots, catalogs and per-run evidence. Older results and seals retain their original provenance. |
 | `009_measurement_only` | Existing definitions keep native scoring. Create a separate definition for measurement-only use. |
 | `010_history_v1` | One-time conversion of eligible completed runs with original metrics and no measurement. It stores mapped evidence separately, without rerunning benchmarks, rewriting original metrics or changing scores and verdicts. |
+| `011_submission_keys` | Two nullable digests and a partial unique index support retries of keyed benchmark submissions. Existing submissions keep null digests. |
+
+Apply `011_submission_keys` before starting the new API replicas. Budget time
+for the index scan while writes are paused. Keep `PLATFORM_SECRET_KEY`
+consistent across replicas. Rotating this secret can make a retry return
+`409` because the request fingerprint can no longer be verified. Review the
+original submission before scheduling another measurement.
 
 Budget migration time for the history backfill. It reads rows in batches
 of 250 and writes a JSON document for eligible rows. Compare a historical
@@ -37,6 +44,10 @@ changed, review a new definition and seal it. Preserve the original version.
 ### Rollback
 
 Reverting application images leaves the database at its migrated revision.
+Leave `011_submission_keys` in place during an application rollback. A schema
+downgrade to `010_history_v1` preserves submissions and measurements but
+discards the key mappings. Upgrading again cannot recover them. Before such
+a downgrade, stop automated retries and reconcile all outstanding receipts.
 Downgrading `010_history_v1` removes its derived evidence column.
 Downgrading past `009_measurement_only` is blocked when **any** measurement-only
 definition exists, including archived ones. Earlier downgrades can drop

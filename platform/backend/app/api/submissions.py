@@ -1,18 +1,23 @@
-"""Submissions router: POST submit, GET detail/list, GET logs (SSE)."""
+"""Submissions router: POST/PUT submit, GET detail/list, GET logs (SSE)."""
 from __future__ import annotations
 
 import asyncio
 import gzip
 import hashlib
+import hmac
+import json
 import logging
 import os
+import re
 import time
 from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -289,14 +294,115 @@ async def judge_preflight_endpoint(
     return result
 
 
-@router.post("/benchmarks/{slug}/submit", response_model=SubmissionResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.get("/idempotency")
+async def submission_idempotency(response: Response, user: User = Depends(get_current_user)):
+    """Check for keyed benchmark submissions without creating or looking up a job."""
+    response.headers["Cache-Control"] = "no-store"
+    return {"supported": True}
+
+
+# The two methods share a handler but only PUT requires the header. Validate
+# it separately from the body so a 422 never echoes the submitted token.
+_KEY_HEADER = {
+    "name": "Idempotency-Key", "in": "header",
+    "schema": {"type": "string", "pattern": "^[!-~]{1,128}$"},
+}
+
+
+async def _submission_key(request: Request) -> str | None:
+    keys = request.headers.getlist("Idempotency-Key")
+    if request.method == "POST" and not keys:
+        return None
+    if len(keys) != 1 or not re.fullmatch(r"[!-~]{1,128}", keys[0]):
+        raise HTTPException(422, "Provide one Idempotency-Key of 1–128 visible ASCII characters")
+    return keys[0]
+
+
+def _request_identity(user_id: int, key: str, slug: str, body: SubmissionCreate) -> tuple[str, str]:
+    # Look up the same row even if a platform secret is rotated. A MAC mismatch
+    # must fail closed instead of treating the retry as a new GPU measurement.
+    digest = hashlib.sha256(f"submit:{user_id}:{key}".encode()).hexdigest()
+    # Include the endpoint credential and all validated inputs, before applying
+    # mutable server limits. Preserve list order but ignore object key order.
+    payload = json.dumps(
+        ["benchmark-submit-v1", digest, slug, body.model_dump(mode="json", exclude_none=True)],
+        sort_keys=True, separators=(",", ":"),
+    ).encode()
+    return digest, hmac.new(settings.PLATFORM_SECRET_KEY.encode(), payload, "sha256").hexdigest()
+
+
+def _benchmark_receipt(submission: Submission, slug: str) -> SubmissionResponse:
+    """The initial acceptance receipt. GET by ID reports subsequent state changes."""
+    return SubmissionResponse(
+        id=submission.id,
+        user_id=submission.user_id,
+        benchmark_id=submission.benchmark_id,
+        benchmark_slug=slug,
+        benchmark_config_hash=submission.benchmark_config_hash,
+        benchmark_digest=submission.execution_snapshot_json["benchmark_digest"],
+        execution_digest=submission.execution_snapshot_json["execution_digest"],
+        measurement_digest=measurement_digest(submission),
+        module_name=submission.module_name,
+        endpoint_url=submission.endpoint_url,
+        endpoint_model=submission.endpoint_model,
+        status=SubmissionStatus.QUEUED.value,
+        score_total=None,
+        passed=None,
+        error=None,
+        contributor=submission.contributor,
+        measurement_only=measurement_only(submission),
+        extra_params=submission.extra_params,
+        cards_per_machine=submission.cards_per_machine,
+        machine_count=submission.machine_count,
+        card_type=submission.card_type,
+        description_summary=submission.description_summary,
+        description_detail=submission.description_detail,
+        source_url=submission.source_url,
+        created_at=submission.created_at,
+        started_at=None,
+        finished_at=None,
+    )
+
+
+@router.put(
+    "/benchmarks/{slug}/submit", response_model=SubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    openapi_extra={"parameters": [{**_KEY_HEADER, "required": True}]},
+)
+@router.post(
+    "/benchmarks/{slug}/submit", response_model=SubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    openapi_extra={"parameters": [{**_KEY_HEADER, "required": False}]},
+)
 async def submit_benchmark(
     slug: str,
     body: SubmissionCreate,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
+    idempotency_key: Annotated[str | None, Depends(_submission_key)] = None,
 ):
-    """Submit a full benchmark for evaluation. Enqueues a Dramatiq job."""
+    """Submit a benchmark. Idempotency-Key is required on PUT and optional on POST."""
+    key_digest = request_mac = None
+    if idempotency_key is not None:
+        key_digest, request_mac = _request_identity(user.id, idempotency_key, slug, body)
+        # Serialize only identical caller/key pairs, including the first insert.
+        # The subsequent SELECT sees the winner after commit (READ COMMITTED).
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"submission:{key_digest}"},
+        )
+        prior = await session.scalar(select(Submission).where(
+            Submission.user_id == user.id, Submission.idempotency_key_digest == key_digest,
+        ))
+        if prior is not None:
+            if not hmac.compare_digest(prior.idempotency_request_mac or "", request_mac):
+                raise HTTPException(409, "Idempotency-Key already used for a different request")
+            # Do not dispatch again. The normal reaper recovers any lost send
+            # after commit, including a caller disconnect before enqueue.
+            receipt = _benchmark_receipt(prior, slug)
+            await session.commit()  # Release the transaction lock before sending the response.
+            return receipt
+
     await _reject_if_cordoned()
     result = await session.execute(
         select(Benchmark)
@@ -346,6 +452,8 @@ async def submit_benchmark(
     submission = Submission(
         user_id=user_id,
         benchmark_id=benchmark.id,
+        idempotency_key_digest=key_digest,
+        idempotency_request_mac=request_mac,
         module_name=None,
         endpoint_url=body.endpoint_url,
         endpoint_model=body.model,
@@ -384,8 +492,8 @@ async def submit_benchmark(
         freeze_submission(benchmark, submission, runs)
     except SnapshotError as exc:
         raise HTTPException(409, str(exc)) from exc
+    receipt = _benchmark_receipt(submission, slug)
     await session.commit()
-    await session.refresh(submission)
 
     # Enqueue the Dramatiq job
     from app.queue.jobs import enqueue_submission
@@ -398,35 +506,7 @@ async def submit_benchmark(
         submission.id, slug, body.model, body.endpoint_url, user_id,
     )
 
-    return SubmissionResponse(
-        id=submission.id,
-        user_id=submission.user_id,
-        benchmark_id=submission.benchmark_id,
-        benchmark_slug=slug,
-        benchmark_config_hash=submission.benchmark_config_hash,
-        benchmark_digest=submission.execution_snapshot_json["benchmark_digest"],
-        execution_digest=submission.execution_snapshot_json["execution_digest"],
-        measurement_digest=measurement_digest(submission),
-        module_name=submission.module_name,
-        endpoint_url=submission.endpoint_url,
-        endpoint_model=submission.endpoint_model,
-        status=submission.status.value,
-        score_total=submission.score_total,
-        passed=submission.passed,
-        error=submission.error,
-        contributor=submission.contributor,
-        measurement_only=measurement_only(submission),
-        extra_params=submission.extra_params,
-        cards_per_machine=submission.cards_per_machine,
-        machine_count=submission.machine_count,
-        card_type=submission.card_type,
-        description_summary=submission.description_summary,
-        description_detail=submission.description_detail,
-        source_url=submission.source_url,
-        created_at=submission.created_at,
-        started_at=submission.started_at,
-        finished_at=submission.finished_at,
-    )
+    return receipt
 
 
 @router.post("/modules/{name}/submit", response_model=SubmissionResponse, status_code=status.HTTP_202_ACCEPTED)

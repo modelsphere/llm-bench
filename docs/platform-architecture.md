@@ -52,6 +52,7 @@ alembic/versions/
   005–008             Execution snapshots, catalogs, measurements, point context
   009_measurement_only   Per-definition measurement mode
   010_history_v1      Historical evidence conversion
+  011_submission_keys  Per-account benchmark submission retries
 seed.py         Run after migrating: the first admin (from required env —
                 there is no default password), the perf-suite-v1 benchmark
                 (from benchmarks/perf-suite-v1.yaml), and optionally a
@@ -73,7 +74,9 @@ Service accounts manage only their own saved benchmarks.
 | GET | `/benchmarks` | Authenticated | List active benchmarks |
 | GET | `/benchmarks/{slug}` | Authenticated | Benchmark detail |
 | POST | `/submissions/preflight` | Session or service | Check endpoint connectivity |
-| POST | `/submissions/benchmarks/{slug}/submit` | Authenticated | Submit endpoint for benchmark |
+| GET | `/submissions/idempotency` | Authenticated | Check for keyed submission support |
+| PUT | `/submissions/benchmarks/{slug}/submit` | Authenticated | Submit or recover a receipt with a required Idempotency-Key |
+| POST | `/submissions/benchmarks/{slug}/submit` | Authenticated | Submit with an optional Idempotency-Key |
 | POST | `/submissions/modules/{name}/submit` | Authenticated | Run a module with its defaults |
 | GET | `/submissions/me` | Authenticated | User's submission history |
 | GET | `/submissions/{id}` | Authenticated | Submission detail with runs |
@@ -128,6 +131,7 @@ submissions           ← a user's test run
                         that produced the submission; shown on the detail page
   status (queued|running|done|failed|canceled),
   benchmark_config_hash, execution_snapshot_json,
+  idempotency_key_digest, idempotency_request_mac,
   run_attempts, prior_attempts_json,
   score_total, passed, error,
   started_at, finished_at, created_at
@@ -173,7 +177,8 @@ bench.modules.MODULE_REGISTRY
 
 ```
 User submits benchmark
-    → POST /submissions/benchmarks/{slug}/submit
+    → PUT or POST /submissions/benchmarks/{slug}/submit
+    → If keyed, lock the caller/key pair and replay a matching receipt
     → FastAPI: verify definition, mode, pins and request limits
         → create queued Submission and one pending SubmissionRun per instance
         → freeze submission inputs with run IDs, then commit
@@ -260,6 +265,15 @@ Long-running benchmark modules (especially `perf_guidellm`) can OOM, segfault in
 **Heartbeat and recovery.** A worker claims `worker:submission:<id>` in Redis for 60 seconds. Another delivery that finds a live heartbeat goes back to the delay queue for 61 seconds. That preserves the recovery message if the first process has just died. Deferral consumes no database attempt. Every 20 seconds the owner restores its heartbeat after Redis data loss or refreshes its existing key. An older process cannot overwrite or delete a replacement worker’s heartbeat.
 
 Every 30 seconds the backend reaper checks `RUNNING` submissions older than 90 seconds. Two consecutive heartbeat misses give a healthy owner time to restore its key after a Redis restart. The reaper locks the submission and checks its status, attempt number and start time again before revoking ownership. A duplicate delivery that reaches the database while an attempt owns the row leaves that attempt intact.
+
+**Lost submission receipts.** For a keyed submission, PostgreSQL serializes
+requests for the same caller and key with a transaction-scoped advisory lock.
+A partial unique index protects the mapping. LLMBench stores a caller-scoped
+key digest and an HMAC of the validated request, including the slug and
+credential. The transaction commits this identity with the execution snapshot.
+A matching retry returns the acceptance receipt before checking the current
+definition, quota or deployment pause. It skips dispatch. See the
+[AutoTune API guide](api/for-autotune.md#submit-and-follow-one-execution).
 
 **Lost queue messages.** PostgreSQL commits the `QUEUED` row before broker dispatch. The client receives the submission ID even if Redis is temporarily unavailable. Each producer reserves a 90-second `queued:submission:<id>` marker with a unique token. Only that producer can persist the marker after a successful send. A fast worker can remove it immediately after claiming the submission. For old queued rows missing a marker, one API replica claims the marker, checks the row again and submits a replacement message.
 

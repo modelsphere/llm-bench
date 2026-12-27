@@ -67,9 +67,35 @@ Protect exports as secrets when a module has credentials.
 ## Submit and follow one execution
 
 `POST /submissions/preflight` accepts `endpoint_url`, `model` and `api_key`.
-Check `ok` and `checks[]` even on HTTP 200. Submit to
-`POST /submissions/benchmarks/{slug}/submit` with the same inputs and
-`extra_params` populated from the reviewed definition.
+Check `ok` and `checks[]` even on HTTP 200.
+
+For each intended measurement, save a fresh random key and keep the request
+stable across retries and client restarts. Authenticate as the same account.
+
+1. Check `GET /submissions/idempotency`. A supporting server returns
+   `200 {"supported":true}` with `Cache-Control: no-store`. This only checks
+   capability. It never looks up a submission.
+2. Use `PUT /submissions/benchmarks/{slug}/submit` with one
+   `Idempotency-Key` header containing 1–128 visible ASCII characters without
+   spaces. Include the endpoint inputs and `extra_params` from the reviewed
+   definition. Choose a random identifier such as a UUID. Keep credentials
+   out of the key.
+3. If the response is lost, repeat the same PUT with the original key and
+   body. Matching retries return the original `202` receipt, including
+   `status: "queued"` and the frozen digests, even after completion or
+   archival. Read `GET /submissions/{id}` for the current status.
+4. Reusing a key with a different slug or different validated inputs gives
+   `409`. This includes changes to the endpoint credential, BFCL grid, hardware,
+   descriptions and source link. JSON object key order is immaterial. Each
+   account has its own key space. Use a new key for an intentional new run.
+
+`POST` on the same path accepts the same optional key. An unkeyed POST creates
+a separate submission each time. Older servers may ignore the header on POST.
+During a rolling upgrade, a keyed PUT that reaches an old replica can return
+`404` or `405`. Keep the original key and retry PUT once all replicas support
+it. Never fall back to POST after an ambiguous PUT.
+
+### Definition pins
 
 | Field in `extra_params` | Value |
 |---|---|
@@ -94,9 +120,9 @@ and `card_type` for card-normalized legacy throughput. Optional
 |---|---|
 | `202` | Save the submission ID and returned digests. Poll `GET /submissions/{id}`. |
 | `404` or `409` | Check for an inactive definition, a changed pin, an unsealed measurement-only definition, implementation drift or a dataset conflict. Review before submitting again. |
-| `422` | Check the request, allowed concurrency and scan budget. |
+| `422` | Check the key, request, allowed concurrency and scan budget. |
 | `429` or `503` | Wait for available submission quota or the end of a deployment pause. Service accounts are exempt from the per-user quota. |
-| Connection lost | Check `GET /submissions/me` for acceptance before resending. |
+| Connection lost | Repeat a keyed PUT unchanged. For legacy unkeyed POST, inspect `GET /submissions/me` before considering another submission. |
 
 The endpoint and benchmark inputs are recorded before enqueueing. Later
 edits do not replace the saved module parameters. `POST /submissions/{id}/cancel`

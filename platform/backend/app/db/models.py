@@ -329,6 +329,9 @@ class Submission(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    # Both are NULL on legacy / unkeyed requests. No retry token or body is stored.
+    idempotency_key_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    idempotency_request_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     benchmark_id: Mapped[int | None] = mapped_column(ForeignKey("benchmarks.id"), nullable=True, index=True)
     module_name: Mapped[str | None] = mapped_column(ForeignKey("test_modules.name"), nullable=True)
     endpoint_url: Mapped[str] = mapped_column(String(500))
@@ -406,6 +409,10 @@ class Submission(Base):
             "(benchmark_id IS NOT NULL AND module_name IS NULL) OR "
             "(benchmark_id IS NULL AND module_name IS NOT NULL)",
             name="ck_submission_one_of",
+        ),
+        Index(
+            "uq_submissions_user_key", "user_id", "idempotency_key_digest",
+            unique=True, postgresql_where=text("idempotency_key_digest IS NOT NULL"),
         ),
         # Leaderboard hot path: filter benchmark_id+status, order by score_total
         # (migration 015 creates it; declared here too so models/migrations agree).

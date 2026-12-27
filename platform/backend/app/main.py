@@ -27,7 +27,7 @@ from app.api.benchmarks import preview_metric_catalog, router as benchmarks_rout
 from app.api.card_types import router as card_types_router
 from app.api.modules import router as modules_router
 from app.api.replay_datasets import router as replay_datasets_router
-from app.api.submissions import router as submissions_router
+from app.api.submissions import router as submissions_router, submit_benchmark
 from app.api.leaderboard import router as leaderboard_router
 
 REQUEST_COUNT = Counter(
@@ -334,6 +334,11 @@ async def request_validation_error(request: Request, exc: RequestValidationError
     # params_json with judge credentials. The preview is a public projection.
     if request.scope.get("endpoint") is preview_metric_catalog:
         return JSONResponse(status_code=422, content={"detail": "Invalid metric preview request"})
+    if request.scope.get("endpoint") is submit_benchmark:
+        # FastAPI's default "input" can include the whole submission with api_key.
+        return JSONResponse(status_code=422, content={"detail": [
+            {k: error[k] for k in ("loc", "type", "msg")} for error in exc.errors()
+        ]})
     if request.scope.get("endpoint") in _AUTH_ENDPOINTS:
         return JSONResponse(
             status_code=422,
