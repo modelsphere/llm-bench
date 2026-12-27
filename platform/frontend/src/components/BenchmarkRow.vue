@@ -28,7 +28,7 @@
       </span>
     </div>
     <span class="text-xs text-gray-400 shrink-0 whitespace-nowrap">
-      {{ $t('benchList.moduleCount', { n: benchmark.modules.length }) }} · v{{ benchmark.version }}
+      {{ $t('benchList.moduleCount', { n: benchmark.modules.length }) }} · {{ benchmarkVersion(benchmark.version) }}
     </span>
     <button
       v-if="auth.isAdmin"
@@ -49,6 +49,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import CogIcon from '@/components/CogIcon.vue'
 import { useAuthStore } from '@/stores/auth'
+import { benchmarkVersion } from '@/utils/benchmark'
 import { disambiguateNames } from '@/utils/modules'
 import type { Benchmark } from '@/api/client'
 

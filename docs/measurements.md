@@ -61,7 +61,9 @@ screen, verify the benchmark ID, version, hash and any concurrency changes.
 A version conflict blocks submission. Choose **Reload benchmark**, review the
 new definition, then reselect concurrency settings. The form retains endpoint
 inputs during this reload. A connection failure after submission can leave the
-outcome uncertain. Check **My Submissions** before submitting again.
+outcome uncertain. Check **My Submissions** before submitting again. The
+benchmark link opens the current definition. **Submitted config** identifies
+the configuration used for that submission when its hash was recorded.
 
 ## Interpret a result
 

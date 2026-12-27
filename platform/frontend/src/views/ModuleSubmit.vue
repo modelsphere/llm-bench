@@ -79,7 +79,8 @@
               </label>
               <input
                 id="model"
-                v-model="form.model"
+                v-model.trim="form.model"
+                pattern=".*\S.*"
                 type="text"
                 required
                 placeholder="gpt-4o, claude-3-opus, ..."

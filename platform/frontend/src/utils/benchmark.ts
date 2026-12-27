@@ -22,6 +22,13 @@ export function benchmarkPins(benchmark: Benchmark): SubmissionExtraParams {
   }
 }
 
+// Older numeric releases use "1", while newer labels may already include a
+// prefix or a descriptive name. Keep the stored version untouched.
+export function benchmarkVersion(version?: string | null) {
+  const label = String(version ?? '').trim()
+  return /^\d/.test(label) ? 'v' + label : label || '—'
+}
+
 export function acceptsSubmissions(benchmark: Benchmark) {
   return benchmark.status === 'active' && (!benchmark.measurement_only || !!benchmark.sealed_digest)
 }

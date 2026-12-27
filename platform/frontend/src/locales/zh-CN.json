@@ -404,6 +404,7 @@
     "vWeight0": "权重 0（不计分）"
   },
   "mySubs": {
+    "submittedConfig": "提交时配置哈希",
     "empty": "还没有提交。",
     "browse": "浏览评测基准 →",
     "benchmarkId": "评测基准 ID",

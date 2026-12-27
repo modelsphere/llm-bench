@@ -39,6 +39,9 @@
               >{{ s.benchmark_slug }}</router-link>
               <span v-else-if="s.module_name">{{ s.module_name }}</span>
               <span v-else class="text-gray-400">—</span>
+              <div v-if="s.benchmark_config_hash" class="mt-0.5 text-xs font-normal text-gray-500 whitespace-nowrap">
+                {{ $t('mySubs.submittedConfig') }} <code>{{ s.benchmark_config_hash }}</code>
+              </div>
             </td>
             <td class="px-4 py-3 text-sm text-gray-500">
               {{ s.benchmark_id || '—' }}

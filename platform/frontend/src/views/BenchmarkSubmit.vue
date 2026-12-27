@@ -18,7 +18,7 @@
     <div v-else class="bg-white rounded-lg border border-gray-200 shadow-sm p-6">
       <h1 class="text-xl font-bold text-gray-900 mb-1">{{ $t('submit.titleBenchmark', { name: benchmark.name }) }}</h1>
       <p class="text-sm text-gray-500 mb-4">
-        <strong class="text-gray-700">#{{ benchmark.id }} · v{{ benchmark.version }} · {{ benchmark.config_hash }}</strong>
+        <strong class="text-gray-700">#{{ benchmark.id }} · {{ benchmarkVersion(benchmark.version) }} · {{ benchmark.config_hash }}</strong>
         <span v-if="benchmark.measurement_only" class="text-indigo-700"> · {{ t('evidence.only') }}</span>
         <span v-if="benchmark.sealed_digest" :title="benchmark.sealed_digest"> · {{ t('definition.sealed') }}</span>
       </p>
@@ -78,7 +78,8 @@
               </label>
               <input
                 id="model"
-                v-model="form.model"
+                v-model.trim="form.model"
+                pattern=".*\S.*"
                 type="text"
                 required
                 placeholder="gpt-4o, claude-3-opus, ..."
@@ -449,7 +450,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useBenchmarksStore } from '@/stores/benchmarks'
 import { submissionsApi, cardTypesApi, type CardType } from '@/api/client'
-import { acceptsSubmissions, benchmarkPins, errorDetail, parseBfclGrid, standaloneBfcl } from '@/utils/benchmark'
+import { benchmarkVersion, acceptsSubmissions, benchmarkPins, errorDetail, parseBfclGrid, standaloneBfcl } from '@/utils/benchmark'
 import { localizedModuleName } from '@/utils/modules'
 import EndpointPreflight from '@/components/EndpointPreflight.vue'
 import QuotaGuard from '@/components/QuotaGuard.vue'

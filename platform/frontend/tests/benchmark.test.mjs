@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  acceptsSubmissions, benchmarkPins, errorDetail, modulePayload, parseBfclGrid, standaloneBfcl,
+  acceptsSubmissions, benchmarkPins, benchmarkVersion, errorDetail, modulePayload, parseBfclGrid, standaloneBfcl,
 } from '../src/utils/benchmark.ts'
 import { arrayInput, paramText } from '../src/utils/moduleParameters.ts'
 
@@ -84,4 +84,12 @@ test('read-only parameters and validation errors do not echo credentials', () =>
   const detail = [{ msg: 'invalid', input: { api_key: 'example' } }]
   assert.equal(errorDetail({ response: { data: { detail } } }, 'error'), 'invalid')
   assert.equal(errorDetail({}, 'offline'), 'offline')
+})
+
+test('version display preserves existing prefixes, release labels and legacy numbers', () => {
+  assert.equal(benchmarkVersion('1'), 'v1')
+  assert.equal(benchmarkVersion('0.5.0-rc.1'), 'v0.5.0-rc.1')
+  assert.equal(benchmarkVersion('v0.5.0-rc.1'), 'v0.5.0-rc.1')
+  assert.equal(benchmarkVersion('nightly'), 'nightly')
+  assert.equal(benchmarkVersion(null), '—')
 })

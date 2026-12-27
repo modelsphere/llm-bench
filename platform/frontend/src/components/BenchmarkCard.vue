@@ -32,7 +32,7 @@
       </div>
       <p class="text-sm text-gray-500 mb-4 line-clamp-2">{{ benchmark.description }}</p>
       <div class="text-xs text-gray-400 mb-4">
-        {{ $t('benchList.moduleCount', { n: benchmark.modules.length }) }} · v{{ benchmark.version }}
+        {{ $t('benchList.moduleCount', { n: benchmark.modules.length }) }} · {{ benchmarkVersion(benchmark.version) }}
       </div>
       <div v-if="showGroups && benchmark.group_tags?.length" class="flex flex-wrap gap-1 mb-3">
         <span
@@ -70,6 +70,7 @@
 import { computed } from 'vue'
 import CogIcon from '@/components/CogIcon.vue'
 import { useAuthStore } from '@/stores/auth'
+import { benchmarkVersion } from '@/utils/benchmark'
 import { disambiguateNames } from '@/utils/modules'
 import type { Benchmark } from '@/api/client'
 

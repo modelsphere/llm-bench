@@ -24,7 +24,7 @@
               >{{ benchmark.config_hash ?? 'n/a' }}</code>
             </div>
             <span class="text-gray-200 select-none">|</span>
-            <span class="text-xs text-gray-400">v{{ benchmark.version }}</span>
+            <span class="text-xs text-gray-400">{{ benchmarkVersion(benchmark.version) }}</span>
             <span v-if="benchmark.measurement_only" class="text-xs font-semibold text-indigo-700">{{ t('evidence.only') }}</span>
             <span v-if="benchmark.sealed_digest" class="text-xs text-indigo-700" :title="benchmark.sealed_digest">{{ t('definition.sealed') }}</span>
             <span
@@ -206,7 +206,7 @@ import { useI18n } from 'vue-i18n'
 import { useBenchmarksStore } from '@/stores/benchmarks'
 import ModuleParameters from '@/components/ModuleParameters.vue'
 import MetricCatalogPanel from '@/components/MetricCatalogPanel.vue'
-import { acceptsSubmissions } from '@/utils/benchmark'
+import { benchmarkVersion, acceptsSubmissions } from '@/utils/benchmark'
 import { leaderboardApi } from '@/api/client'
 import { disambiguateNames, localizedModuleName } from '@/utils/modules'
 import { groupMetricTerms, GROUPING_MIN } from '@/utils/metricGroups'

@@ -404,6 +404,7 @@
     "vWeight0": "weight 0 (not scored)"
   },
   "mySubs": {
+    "submittedConfig": "Submitted config",
     "empty": "No submissions yet.",
     "browse": "Browse benchmarks →",
     "benchmarkId": "Benchmark ID",
