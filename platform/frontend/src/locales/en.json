@@ -182,23 +182,25 @@
     },
     "forgot": {
       "title": "Forgot password",
-      "hint": "We'll notify an administrator to prepare a reset link.",
+      "hint": "Submit a request for an administrator to review.",
       "request": "Request reset",
       "submitting": "Submitting...",
       "backToSignIn": "Back to sign in",
       "failed": "Request failed. Please try again.",
-      "submitted": "If this email is registered, your request has been filed and is waiting for admin approval — you'll receive a reset link once approved. Contact an administrator if you don't hear back."
+      "submitted": "If the account is eligible, an administrator can now approve your request. Contact your administrator to receive the link. LLMBench does not send email."
     },
     "reset": {
       "title": "Set a new password",
       "subtitle": "Choose a new password for your account.",
+      "signedIn": "The link selects the account to reset. Updating its password signs this browser out of the current session.",
+      "invalidToken": "This link is invalid, expired or already used. Request a new link.",
       "missingToken": "This reset link is missing its token. Ask your administrator for a fresh link.",
       "newPassword": "New password",
       "confirmPassword": "Confirm password",
       "min8": "At least 8 characters.",
       "update": "Update password",
       "updating": "Updating...",
-      "done": "Your password has been updated. Any existing sessions were signed out.",
+      "done": "Your password has been updated. Sign in with the new password.",
       "goToSignIn": "Go to sign in",
       "mismatch": "Passwords do not match.",
       "failed": "Reset failed. The link may have expired — request a new one."

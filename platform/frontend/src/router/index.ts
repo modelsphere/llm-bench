@@ -24,14 +24,14 @@ const router = createRouter({
       path: '/forgot-password',
       name: 'forgot-password',
       component: () => import('@/views/ForgotPassword.vue'),
-      meta: { guest: true },
+      meta: { recovery: true },
     },
     {
       // Landing page for an approved reset link: /reset-password?token=…
       path: '/reset-password',
       name: 'reset-password',
       component: () => import('@/views/ResetPassword.vue'),
-      meta: { guest: true },
+      meta: { recovery: true },
     },
     {
       path: '/benchmarks',

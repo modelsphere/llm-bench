@@ -144,7 +144,16 @@ The platform exposes a REST API for queries and submissions. All endpoints retur
 
 - `GET /auth/me` — Get current user. Requires `Authorization: Bearer <token>`.
   Response: `{ "id": 1, "email": "...", "username": "...", "role": "user" }`
-- `POST /auth/change-password` — The signed-in user changes their own password. Body `{ "current_password": "...", "new_password": "..." }` (new password ≥ 8 chars). Verifies the current password; returns `204` on success.
+- `POST /auth/change-password` — The signed-in user changes their own password. Body `{ "current_password": "...", "new_password": "..." }` (new password ≥ 8 chars). Verifies the current password and returns a fresh session token on success.
+
+#### Recover a user account
+
+Choose **Forgot password?** on the sign-in page and submit your email.
+Contact a super administrator for the single-use link. LLMBench records the
+request without sending email. Open the link even if this browser still has
+an old session. After a successful reset, sign in again. If the link is
+missing, expired or already used, choose **Request reset** to start again.
+For administrator accounts, follow the [operator instructions](../docs/deploying.md).
 
 #### Example: Log in as admin and query a submission
 

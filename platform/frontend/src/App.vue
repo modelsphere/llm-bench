@@ -159,10 +159,11 @@ function toggleUser() {
 // Close menus whenever the route changes (covers clicking a menu link).
 watch(() => route.fullPath, closeMenus)
 
-onMounted(() => {
-  // Re-sync the cached profile (especially role) on every full load, so a
-  // role change made in the backend takes effect without forcing a re-login.
-  if (auth.isAuthenticated) auth.fetchMe()
+onMounted(async () => {
+  // Recovery links work independently of any cached session. A 401 from
+  // refreshing an expired session would redirect away from the reset form.
+  await router.isReady()
+  if (!route.meta.recovery && auth.isAuthenticated) auth.fetchMe()
 })
 
 function confirmLogout() {

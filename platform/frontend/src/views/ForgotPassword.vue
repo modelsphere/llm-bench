@@ -42,7 +42,10 @@
       </form>
 
       <p class="text-center text-sm text-gray-600">
-        <router-link to="/login" class="font-medium text-indigo-600 hover:text-indigo-500">
+        <router-link v-if="auth.isAuthenticated" to="/benchmarks" class="font-medium text-indigo-600 hover:text-indigo-500">
+          {{ $t('nav.benchmarks') }}
+        </router-link>
+        <router-link v-else to="/login" class="font-medium text-indigo-600 hover:text-indigo-500">
           {{ $t('auth.forgot.backToSignIn') }}
         </router-link>
       </p>
@@ -54,22 +57,21 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { passwordResetApi } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
+
+const auth = useAuthStore()
 
 const { t } = useI18n()
 const email = ref('')
 const loading = ref(false)
 const error = ref('')
 const submitted = ref(false)
-const message = ref('')
 
 async function handleSubmit() {
   loading.value = true
   error.value = ''
   try {
-    const { data } = await passwordResetApi.requestReset(email.value)
-    // The backend returns the same generic message regardless of whether the
-    // account exists or is eligible — no enumeration.
-    message.value = data.message
+    await passwordResetApi.requestReset(email.value)
     submitted.value = true
   } catch (e: any) {
     error.value = e.response?.data?.detail || t('auth.forgot.failed')

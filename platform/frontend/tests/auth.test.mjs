@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { after, before, beforeEach, test } from 'node:test'
 import { createPinia } from 'pinia'
 import { createServer } from 'vite'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { returnPath } from '../src/utils/auth.ts'
 
 const storage = new Map()
@@ -74,5 +77,29 @@ test('return paths preserve query and fragment but reject external or ambiguous 
   assert.equal(returnPath(path), path)
   for (const invalid of [null, [path], '', 'https://example.com', '//example.com', '/\\example.com', '/\n/example.com']) {
     assert.equal(returnPath(invalid), undefined)
+  }
+})
+
+test('reset form explains the cached session and offers recovery for incomplete links', async () => {
+  storage.set('locale', 'en')
+  storage.set('token', 'cached-session')
+  const { default: Reset } = await server.ssrLoadModule('/src/views/ResetPassword.vue')
+  const { i18n } = await server.ssrLoadModule('/src/i18n.ts')
+  async function render(path) {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: Reset }],
+    })
+    const app = createSSRApp(Reset).use(createPinia()).use(i18n).use(router)
+    await router.push(path)
+    return renderToString(app)
+  }
+  const html = await render('/reset-password?token=test')
+  assert.match(html, /current session/)
+  assert.match(html, /type="password"/)
+  for (const path of ['/reset-password', '/reset-password?token=a&token=b']) {
+    const invalid = await render(path)
+    assert.match(invalid, /href="\/forgot-password"/)
+    assert.doesNotMatch(invalid, /type="password"/)
   }
 })

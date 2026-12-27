@@ -3,19 +3,12 @@
     <div class="max-w-md w-full space-y-8 p-8 bg-white rounded-xl shadow-sm border border-gray-200">
       <div>
         <h2 class="text-center text-2xl font-bold text-gray-900">{{ $t('auth.reset.title') }}</h2>
-        <p class="mt-2 text-center text-sm text-gray-600">
+        <p v-if="token && !done && !invalid" class="mt-2 text-center text-sm text-gray-600">
           {{ $t('auth.reset.subtitle') }}
         </p>
       </div>
 
-      <div
-        v-if="!token"
-        class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm"
-      >
-        {{ $t('auth.reset.missingToken') }}
-      </div>
-
-      <div v-else-if="done" class="space-y-6">
+      <div v-if="done" class="space-y-6">
         <div class="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded text-sm">
           {{ $t('auth.reset.done') }}
         </div>
@@ -27,7 +20,19 @@
         </router-link>
       </div>
 
+      <div v-else-if="!token || invalid" class="space-y-4">
+        <p role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+          {{ $t(invalid ? 'auth.reset.invalidToken' : 'auth.reset.missingToken') }}
+        </p>
+        <router-link to="/forgot-password" class="block font-medium text-indigo-600 hover:underline">
+          {{ $t('auth.forgot.request') }}
+        </router-link>
+      </div>
+
       <form v-else class="space-y-6" @submit.prevent="handleSubmit">
+        <p v-if="auth.isAuthenticated" class="bg-amber-50 p-3 text-sm text-amber-950">
+          {{ $t('auth.reset.signedIn') }}
+        </p>
         <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
           {{ error }}
         </div>
@@ -70,13 +75,17 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 import { useI18n } from 'vue-i18n'
 import { passwordResetApi } from '@/api/client'
 
 const { t } = useI18n()
 const route = useRoute()
-const token = computed(() => (route.query.token as string) || '')
+const router = useRouter()
+const auth = useAuthStore()
+const token = computed(() => typeof route.query.token === 'string' ? route.query.token.trim() : '')
+const invalid = ref(false)
 
 const newPassword = ref('')
 const confirm = ref('')
@@ -93,11 +102,18 @@ async function handleSubmit() {
   loading.value = true
   try {
     await passwordResetApi.reset(token.value, newPassword.value)
+    auth.logout()
     done.value = true
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('auth.reset.failed')
+    if (e.response?.status === 400) invalid.value = true
+    else error.value = e.response?.data?.detail || t('auth.reset.failed')
   } finally {
     loading.value = false
+    if (done.value || invalid.value) {
+      newPassword.value = ''
+      confirm.value = ''
+      await router.replace({ name: 'reset-password' })
+    }
   }
 }
 </script>
