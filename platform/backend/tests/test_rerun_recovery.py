@@ -427,6 +427,7 @@ def test_resurrection_is_bounded_by_run_attempts(session):
     session.expire_all()
     sub = session.get(Submission, sub_id)
     assert FakeRecoverModule.run_count == 0, "the exhausted submission must not run again"
+    assert sub.run_attempts == SUBMISSION_MAX_ATTEMPTS
     assert sub.status == SubmissionStatus.FAILED
     assert "attempts" in (sub.error or "").lower(), (
         "the give-up reason must say why, not look like a generic crash"
@@ -461,3 +462,224 @@ def test_terminal_submission_does_not_consume_an_attempt(session):
     run_submission(sub_id)  # spurious redelivery
     session.expire_all()
     assert session.get(Submission, sub_id).run_attempts == attempts_after_success
+
+
+def _fresh_submission(session):
+    sid, rid = _make_killed_submission(session, SubmissionStatus.QUEUED)
+    sub = session.get(Submission, sid)
+    run = session.get(SubmissionRun, rid)
+    sub.error = sub.started_at = None
+    run.status = ModuleRunStatus.PENDING
+    run.started_at = run.error = run.metrics_json = run.score = run.passed = None
+    session.commit()
+    return sid, rid, sub.user_id
+
+
+def test_worker_crash_requeues_cleanly_without_exposing_terminal_failure(session, monkeypatch):
+    import gzip
+
+    from app.queue import jobs
+    from app.queue.log_capture import BoundedLogBuffer, _persist
+
+    sid, rid, _ = _fresh_submission(session)
+    sub = session.get(Submission, sid)
+    sub.execution_snapshot_json = {"measurement_manifest": {"measurement_only": True}}
+    session.commit()
+
+    def interrupt(worker, *args):
+        run = worker.get(SubmissionRun, rid)
+        run.status = ModuleRunStatus.RUNNING
+        run.measurement_json = {"points": [{"stale": True}]}
+        worker.commit()
+        raise RuntimeError("controlled worker crash")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(jobs, "_run_modules", interrupt)
+        with pytest.raises(RuntimeError, match="controlled worker crash"):
+            jobs.run_submission(sid)
+
+    session.expire_all()
+    run = session.get(SubmissionRun, rid)
+    assert sub.status == SubmissionStatus.QUEUED
+    assert sub.started_at is sub.finished_at is sub.error is None
+    assert run.status == ModuleRunStatus.PENDING and run.measurement_json is None
+    (prior,) = sub.prior_attempts_json
+    assert prior["attempt"] == 1 and prior["status"] == "failed"
+    assert prior["runs"][0]["measurement"] == {"points": [{"stale": True}]}
+    assert prior["runs"][0]["passed"] is None
+
+    jobs.run_submission(sid)  # Broker redelivery without a retry header.
+    session.expire_all()
+    assert sub.status == SubmissionStatus.DONE and sub.run_attempts == 2
+    assert len(sub.prior_attempts_json) == 1
+    assert run.measurement_json is None and run.passed is None
+    before = sub.worker_log_gz
+    assert b"attempt 2/" in gzip.decompress(before)
+    old = BoundedLogBuffer(attempt=1)
+    old.append("delayed log from the old worker")
+    _persist(sid, old)
+    jobs.run_submission(sid)
+    session.expire_all()
+    assert sub.worker_log_gz == before
+
+
+def test_failed_measurement_cannot_be_revived_by_delivery(session, monkeypatch):
+    from app.queue import jobs
+
+    sid, rid, _ = _fresh_submission(session)
+    sub = session.get(Submission, sid)
+    sub.execution_snapshot_json = {"measurement_manifest": {"measurement_only": True}}
+    session.commit()
+    with monkeypatch.context() as fault:
+        fault.setattr(FakeRecoverModule, "run", lambda *a, **kw: ModuleResult(error="failed"))
+        jobs.run_submission(sid)
+    session.expire_all()
+    assert sub.status == SubmissionStatus.FAILED
+    finished_at = sub.finished_at
+    jobs.run_submission(sid)
+    session.expire_all()
+    assert sub.status == SubmissionStatus.FAILED and sub.finished_at == finished_at
+    assert sub.run_attempts == 1
+    run = session.get(SubmissionRun, rid)
+    assert run.status == ModuleRunStatus.FAILED and run.error == "failed"
+
+
+@pytest.mark.parametrize("only", [True, False])
+def test_cancel_while_non_cooperative_module_returns_success(session, monkeypatch, only):
+    from app.queue import jobs
+
+    sid, rid, uid = _fresh_submission(session)
+    sub = session.get(Submission, sid)
+    if only:
+        sub.execution_snapshot_json = {"measurement_manifest": {"measurement_only": True}}
+        session.commit()
+
+    def late_success(*args, **kwargs):
+        _cancel_from_fresh_session(sid, uid, "cancel-before-return")
+        with get_sync_session() as observer:
+            assert observer.get(SubmissionRun, rid).status == ModuleRunStatus.FAILED
+        return ModuleResult(metrics={"quality": 1.0})
+
+    monkeypatch.setattr(FakeRecoverModule, "run", late_success)
+    jobs.run_submission(sid)
+    session.expire_all()
+    run = session.get(SubmissionRun, rid)
+    assert sub.status == SubmissionStatus.CANCELED
+    assert run.status == ModuleRunStatus.FAILED and run.error == "Canceled"
+    assert run.passed is sub.passed is (None if only else False)
+    assert run.metrics_json == {"quality": 1.0}
+
+
+@pytest.mark.asyncio
+async def test_receipt_survives_broker_outage_and_cancellation_closes_pending_runs(
+    session, monkeypatch,
+):
+    import asyncio
+
+    import httpx
+    from fastapi import FastAPI
+    from sqlalchemy import text
+
+    from app.api import submissions
+    from app.core.auth import create_access_token
+    from app.db.models import _async_session_factory
+    from app.queue import jobs
+
+    seed, _, uid = _fresh_submission(session)
+    await asyncio.to_thread(_cancel_from_fresh_session, seed, uid, "seed")
+    assert session.scalar(text("show timezone")) == "UTC"
+    app = FastAPI()
+    app.include_router(submissions.router)
+    token = create_access_token({"sub": str(uid), "role": "user"})
+
+    def outage(_):
+        raise ConnectionError("broker restarting")
+
+    monkeypatch.setattr(jobs.run_submission, "send", outage)
+    await _async_engine.dispose()
+    try:
+        async with _async_session_factory() as api:
+            assert await api.scalar(text("show timezone")) == "UTC"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            header = {"Authorization": f"Bearer {token}"}
+            receipt = await client.post(
+                f"/submissions/modules/{MODULE_NAME}/submit", headers=header,
+                json={"endpoint_url": "http://unused.local/v1", "model": "test"},
+            )
+            assert receipt.status_code == 202, receipt.text
+            sid = receipt.json()["id"]
+            marker = jobs._queue_marker_key(sid)
+            assert jobs._get_redis().ttl(marker) > 0
+            path = f"/submissions/{sid}"
+            canceled = await client.post(f"{path}/cancel", headers=header)
+            assert canceled.status_code == 200
+            sub = session.get(Submission, sid)
+            assert sub.created_at <= sub.finished_at
+            run = session.query(SubmissionRun).filter_by(submission_id=sid).one()
+            assert run.status == ModuleRunStatus.SKIPPED
+            assert run.finished_at == sub.finished_at and run.passed is None
+            jobs._get_redis().delete(marker)
+    finally:
+        await _async_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_log_stream_authorizes_query_or_header_and_rejects_strangers(session):
+    import asyncio
+
+    import httpx
+    from fastapi import FastAPI
+
+    from app.api import submissions
+    from app.core.auth import create_access_token
+
+    sid, _, uid = _fresh_submission(session)
+    other, _, stranger = _fresh_submission(session)
+    await asyncio.to_thread(_cancel_from_fresh_session, sid, uid, "stream-owner")
+    await asyncio.to_thread(_cancel_from_fresh_session, other, stranger, "stream-other")
+    app = FastAPI()
+    app.include_router(submissions.router)
+    data = {"sub": str(uid), "role": "user"}
+    token = create_access_token(data)
+    expired = create_access_token(data, expires_delta=timedelta(minutes=-5))
+    outsider = create_access_token({"sub": str(stranger), "role": "user"})
+    path = f"/submissions/{sid}/logs"
+    header = {"Authorization": f"Bearer {token}"}
+    await _async_engine.dispose()
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (await client.get(path)).status_code == 401
+            assert (await client.get(path, params={"token": expired})).status_code == 401
+            assert (await client.get(path, params={"token": outsider})).status_code == 403
+            for kwargs in [
+                {"params": {"token": token}},
+                {"headers": header},
+                {"params": {"token": expired}, "headers": header},
+            ]:
+                stream = await client.get(path, **kwargs)
+                assert stream.status_code == 200 and '"status": "canceled"' in stream.text
+    finally:
+        await _async_engine.dispose()
+
+
+def test_cancellation_during_setup_does_not_start_inference(session, monkeypatch):
+    from app.queue import jobs
+
+    sid, rid, uid = _fresh_submission(session)
+    resolve = jobs._resolve_dataset_feed
+
+    def cancel_in_setup(*args, **kwargs):
+        _cancel_from_fresh_session(sid, uid, "cancel-during-setup")
+        return resolve(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "_resolve_dataset_feed", cancel_in_setup)
+    FakeRecoverModule.run_count = 0
+    jobs.run_submission(sid)
+    session.expire_all()
+    assert not FakeRecoverModule.run_count
+    assert session.get(Submission, sid).status == SubmissionStatus.CANCELED
+    assert session.get(SubmissionRun, rid).status == ModuleRunStatus.FAILED

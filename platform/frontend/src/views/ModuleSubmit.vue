@@ -6,7 +6,11 @@
       </router-link>
     </div>
 
-    <div v-if="!moduleDesc" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</div>
+    <p v-if="!moduleDesc && error" role="alert" class="text-red-700 bg-red-50 p-4 rounded">
+      {{ error }}
+      <button type="button" @click="loadModule" class="underline ml-2">{{ t('common.retry') }}</button>
+    </p>
+    <div v-else-if="!moduleDesc" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</div>
 
     <div v-else class="bg-white rounded-lg border border-gray-200 shadow-sm p-6">
       <h1 class="text-xl font-bold text-gray-900 mb-1">
@@ -38,11 +42,14 @@
           <!-- ===== Left column: module params ===== -->
           <div>
             <h3 class="text-sm font-semibold text-gray-900 border-b border-gray-100 pb-2 mb-4">{{ $t('submit.moduleParams') }}</h3>
-            <!-- Module-specific params (editable for ad-hoc runs) -->
-            <ModuleParamForm
-              :schema="moduleDesc.params_schema"
-              v-model="params"
-            />
+            <p class="text-sm text-indigo-900 bg-indigo-50 p-3 mb-3 rounded">
+              {{ t('moduleView.defaults') }}
+              <router-link v-if="auth.isAdmin" :to="{ name: 'benchmark-create', query: { module: name } }" class="underline">
+                {{ t('moduleView.configure') }} →
+              </router-link>
+              <span v-else>{{ t('moduleView.askAdmin') }}</span>
+            </p>
+            <ModuleParameters :params="moduleDesc.default_params" :schema="moduleDesc.params_schema" />
           </div>
 
           <!-- ===== Right column: endpoint + description + options ===== -->
@@ -72,7 +79,8 @@
               </label>
               <input
                 id="model"
-                v-model="form.model"
+                v-model.trim="form.model"
+                pattern=".*\S.*"
                 type="text"
                 required
                 placeholder="gpt-4o, claude-3-opus, ..."
@@ -154,7 +162,7 @@
             </div>
 
             <!-- ===== Extra params (optional) ===== -->
-            <div class="pt-2 border-t border-gray-100">
+            <div v-if="moduleDesc.supports_concurrency_override" class="pt-2 border-t border-gray-100">
               <h3 class="text-sm font-semibold text-gray-900 mt-3">{{ $t('submit.extraParams') }}</h3>
               <div class="mt-3">
                 <div class="flex items-center gap-1.5">
@@ -172,11 +180,8 @@
                   :placeholder="$t('submit.concurrencyModulePlaceholder')"
                   class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
                 />
-                <p v-if="moduleDesc?.supports_concurrency_override" class="mt-1 text-xs text-indigo-600">
+                <p class="mt-1 text-xs text-indigo-600">
                   {{ $t('submit.concurrencyApplies', { name: localizedModuleName(moduleDesc.name, moduleDesc.display_name) }) }}
-                </p>
-                <p v-else class="mt-1 text-xs text-amber-700">
-                  {{ $t('submit.concurrencyNoEffect', { name: moduleDesc ? localizedModuleName(moduleDesc.name, moduleDesc.display_name) : '' }) }}
                 </p>
               </div>
             </div>
@@ -296,6 +301,10 @@
             <dd class="text-gray-900 text-right ml-3 font-mono">{{ maskedApiKey }}</dd>
           </div>
           <div class="flex justify-between px-3 py-2">
+            <dt class="text-gray-500">{{ t('submit.concurrencyOverrideShort') }}</dt>
+            <dd class="text-gray-900 text-right ml-3">{{ form.concurrency_override || t('submit.moduleDefaults') }}</dd>
+          </div>
+          <div class="flex justify-between px-3 py-2">
             <dt class="text-gray-500">{{ $t('submit.descriptionSummary') }}</dt>
             <dd v-if="form.description_summary.trim()" class="text-gray-900 text-right ml-3">{{ form.description_summary.trim() }}</dd>
             <dd v-else class="text-gray-400 text-right ml-3 italic">{{ $t('submit.notSet') }}</dd>
@@ -353,12 +362,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { submissionsApi, cardTypesApi } from '@/api/client'
+import { submissionsApi, cardTypesApi, modulesApi } from '@/api/client'
 import { localizedModuleName } from '@/utils/modules'
-import ModuleParamForm from '@/components/ModuleParamForm.vue'
+import { useAuthStore } from '@/stores/auth'
+import { errorDetail } from '@/utils/benchmark'
+import ModuleParameters from '@/components/ModuleParameters.vue'
 import EndpointPreflight from '@/components/EndpointPreflight.vue'
 import QuotaGuard from '@/components/QuotaGuard.vue'
 import HelpTip from '@/components/HelpTip.vue'
@@ -374,7 +385,9 @@ const router = useRouter()
 
 const name = computed(() => route.params.name as string)
 const moduleDesc = ref<ModuleDescriptor | null>(null)
-const params = ref<Record<string, any>>({})
+const auth = useAuthStore()
+let disposed = false
+onUnmounted(() => { disposed = true })
 const form = ref<{
   endpoint_url: string
   model: string
@@ -418,13 +431,16 @@ function mask(secret: string): string {
   return '••••' + secret.slice(-4)
 }
 
-onMounted(async () => {
+onMounted(loadModule)
+
+async function loadModule() {
+  error.value = ''
   try {
-    const { data } = await import('@/api/client').then(m => m.modulesApi.get(name.value))
+    const { data } = await modulesApi.get(name.value)
     moduleDesc.value = data
-    params.value = { ...data.default_params }
-  } catch {
-    error.value = 'Module not found'
+  } catch (e) {
+    error.value = errorDetail(e, t('moduleView.loadFailed'))
+    return
   }
   try {
     const { data } = await cardTypesApi.list()
@@ -432,14 +448,16 @@ onMounted(async () => {
   } catch {
     cardTypes.value = []
   }
-})
+}
 
 function onSubmitClick() {
   error.value = ''
   showConfirm.value = true
+  window.scrollTo({ top: 0 })
 }
 
 async function handleSubmit() {
+  if (loading.value || success.value || moduleDesc.value?.name !== name.value) return
   loading.value = true
   error.value = ''
   try {
@@ -448,7 +466,7 @@ async function handleSubmit() {
       model: form.value.model,
       api_key: form.value.api_key,
       contributor: form.value.contributor || null,
-      extra_params: form.value.concurrency_override
+      extra_params: moduleDesc.value.supports_concurrency_override && form.value.concurrency_override
         ? { concurrency_override: form.value.concurrency_override }
         : null,
       cards_per_machine: form.value.cards_per_machine || null,
@@ -459,9 +477,10 @@ async function handleSubmit() {
     }
     const { data } = await submissionsApi.submitModule(name.value, payload)
     success.value = true
-    setTimeout(() => router.push(`/submissions/${data.id}`), 1500)
+    if (!disposed) await router.push(`/submissions/${data.id}`)
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('submit.submitFailed')
+    error.value = errorDetail(e, t('submit.submitFailed'))
+    window.scrollTo({ top: 0 })
     // A 429 means the quota filled since the page loaded — re-fetch so the
     // banner appears and the buttons lock.
     if (e.response?.status === 429) {

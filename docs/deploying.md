@@ -104,10 +104,11 @@ roll with `Recreate`. Check this before adding any RWO-backed component.
 storage the final checkpoint has been seen to take ~50 s; the startup probe
 allows 10 minutes so liveness cannot kill it mid-recovery and loop.
 
-**Datasets.** The examples every module defaults to are inside the image. For
-real measurements, put data on the datasets volume (mounted at `/app/dataset`):
-the academic suites with `scripts/fetch_academic_datasets.py` (run it anywhere,
-then copy `dataset/opencompass/data` over), and replay captures as JSONL.
+**Datasets.** Check the module and task set before scheduling real measurements.
+Put required data on the datasets volume mounted at `/app/dataset`.
+For academic suites, run `scripts/fetch_academic_datasets.py` and copy
+`dataset/opencompass/data` to the corresponding path on the volume.
+Provide replay captures in JSONL format.
 
 ## Rolling replay datasets
 
@@ -134,10 +135,10 @@ credentials under `datasetBuilder.auth` (in the secrets file).
 ## Connecting LLM AutoTune
 
 LLM AutoTune benchmarks every configuration it tries through LLMBench. It
-authenticates as a **service account**: a `service`-role user that can create
-and lock the benchmarks it runs (and only those), read and trigger rolling
-dataset builds, and preflight endpoints — never manage users or other people's
-benchmarks.
+authenticates as a **service account**. It can create, preview and seal its
+own definitions, read and trigger rolling dataset builds, freeze samples from
+its own profiles and preflight endpoints. User management is restricted to
+administrators.
 
 1. Generate a key and give it to LLMBench: `secrets.serviceApiKey`
    (`gen-prod-secrets.sh --service-key` does this), or set
@@ -150,7 +151,8 @@ benchmarks.
    `http://llm-bench-backend.llm-bench:8000` from inside the cluster.
 
 The contract AutoTune relies on — routes, metric names, run identity — is in
-[api/for-autotune.md](api/for-autotune.md).
+[api/for-autotune.md](api/for-autotune.md). Verify the deployed API and
+worker using the [measurement workflow](measurements.md).
 
 To rotate the key: set the new value and upgrade (the old key keeps working —
 keys are added, never swapped), move AutoTune to the new value, then delete the
@@ -158,12 +160,16 @@ old key from the service account on the API Keys page.
 
 ## Upgrades
 
+Before introducing execution snapshots and measurement-only definitions,
+follow the [migration and rollback notes](upgrading.md#introducing-execution-snapshots-and-measurements).
+The rolling upgrade procedure below applies to compatible changes.
+
 A `helm upgrade` rolls the worker. Workers **drain**: on SIGTERM a worker stops
 taking new jobs and finishes the one it has, for up to
 `app.worker.drainBudgetSeconds` (12 h), while new pods take new work. There is
 no mid-run resume, so this is what keeps a deploy from killing runs.
 
-Two consequences:
+Plan for the following conditions.
 
 - While a long run drains, its old pod stays `Terminating`, so two worker
   generations coexist. Size for it.
@@ -184,16 +190,34 @@ submissions (HTTP 503) while running ones finish.
 
 ```bash
 kubectl -n llm-bench exec deploy/llm-bench-redis -- redis-cli SET platform:cordon 1
-# wait until nothing is running (admin → All Submissions, or GET /submissions/admin/all)
-helm upgrade llm-bench deploy/helm/llm-bench -n llm-bench -f secrets.prod.yaml
+```
+
+Check all pages of **Admin → All Submissions** for queued and running jobs.
+Wait until both counts are zero. Verify your backup before continuing.
+Use the values and version for your target deployment.
+
+```bash
+helm upgrade llm-bench deploy/helm/llm-bench -n llm-bench -f secrets.prod.yaml --wait
+```
+
+Verify the migration and worker rollout. Keep the cordon in place if any
+check fails. After verification, allow new submissions again.
+
+```bash
 kubectl -n llm-bench exec deploy/llm-bench-redis -- redis-cli DEL platform:cordon
 ```
+
+The cordon blocks new submissions. Existing queue entries can still execute.
+It depends on Redis availability. If Redis restarts or becomes unavailable,
+check the flag again and keep external submitters paused until the rollout
+is complete.
 
 | Change | Plain upgrade, or cordon? |
 |---|---|
 | Frontend only; API handlers; an additive column or table | Plain |
 | A new benchmark module | Plain |
 | Dropping or renaming a column; a new enum value that new code writes | Cordon |
+| Introducing execution snapshots, new measurement producers or an incompatible worker contract | Cordon and drain queued and running submissions |
 | Anything that changes how scores are computed | Cordon — mixing old and new scoring fails silently |
 | A dramatiq major version, a renamed actor, a changed Redis key prefix | Cordon |
 
@@ -205,6 +229,12 @@ only runs once the release is up, so a timeout usually means a component failed
 to start, not a migration.
 
 ## Data safety
+
+Check `SHOW TimeZone;` on the PostgreSQL sessions used by LLMBench. Use UTC
+for the current submission schema. The database supplies a timezone-free
+creation time and workers write timezone-free UTC timestamps. A different
+database time zone can make a cancellation appear earlier than submission.
+Check existing timestamp conventions before changing an older installation.
 
 - The Postgres volume and the chart's Secret carry
   `helm.sh/resource-policy: keep`: `helm uninstall` leaves them.
@@ -238,6 +268,68 @@ kubectl -n llm-bench exec -i deploy/llm-bench-postgres -- pg_restore -U postgres
 kubectl -n llm-bench scale deploy -l 'app.kubernetes.io/component in (backend,worker)' --replicas=1
 ```
 
+**Restore the datasets volume.** The claim holds academic data and the frozen
+replay captures benchmarks replay, and nothing in the chart fills it: a
+restore writes into the claim through a pod that mounts it. Any pod that
+already does will serve — `kubectl -n llm-bench exec -i deploy/llm-bench-worker
+-- tar -C /app/dataset -xf - < datasets.tar` — but during a restore the
+workers are usually scaled to zero, so a throwaway pod of its own is the
+general way:
+
+```bash
+kubectl -n llm-bench apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata: { name: datasets-restore }
+spec:
+  restartPolicy: Never
+  securityContext: { runAsUser: 0 }
+  containers:
+    - name: tar
+      image: busybox:1.36
+      command: [sleep, "86400"]
+      volumeMounts: [{ name: data, mountPath: /app/dataset }]
+  volumes:
+    - name: data
+      persistentVolumeClaim: { claimName: llm-bench-datasets }
+EOF
+kubectl -n llm-bench wait --for=condition=Ready pod/datasets-restore --timeout=10m
+tar -xOf backup.tar datasets.tar.zst | zstd -dc \
+  | kubectl -n llm-bench exec -i datasets-restore -- tar -C /app/dataset -xf -
+kubectl -n llm-bench exec datasets-restore -- find /app/dataset -type f | wc -l
+kubectl -n llm-bench delete pod datasets-restore
+```
+
+Stream it rather than copying the archive into the pod first: these volumes
+run to tens of gigabytes and the pod has no room for both. The claim is
+`ReadWriteMany` where several pods read it, so this works while the rest of
+the release runs; the backend and workers pick up new files without a restart.
+
+## An install that did not finish
+
+`helm install --wait` gives up with `context deadline exceeded` and says
+nothing about what it was waiting for. The release exists but is incomplete,
+and `helm uninstall` may then report `release: not found` or fail in turn.
+The pods hold the answer:
+
+```bash
+kubectl -n llm-bench get pods
+kubectl -n llm-bench logs <pod> -c wait-for-db   # it names the address it tried
+```
+
+A backend or hook Job stuck at `Init:0/1` is waiting for Postgres; its
+`wait-for-db` container says which name and port, and whether that name
+resolves, then gives up after `initContainer.waitForDbSeconds` rather than
+waiting for ever. A name that does not resolve while the database pod is
+running points at the cluster's DNS, not at this release — CoreDNS that has
+lost its connection to the API server keeps serving the records it already
+had, so a Service created after that point resolves nowhere. `kubectl -n
+kube-system logs deploy/coredns` says so, and restarting it fixes it.
+
+Once the cause is fixed, `helm upgrade --install` again: same release, no
+uninstall. Uninstall, and delete the namespace, only to start the data over
+too.
+
 ## Accounts
 
 `user` submits and reads; `admin` manages benchmarks, users and card types;
@@ -264,6 +356,22 @@ restarting the pod that holds the evidence:
 kubectl -n llm-bench exec deploy/llm-bench-worker -- sh -c 'for p in $(pgrep -f dramatiq); do py-spy dump --pid $p; done'
 ```
 
-A run whose worker dies is not lost silently: workers heartbeat each running
-submission to Redis, and the backend's reaper marks one FAILED once its
-heartbeat stops.
+A worker refreshes its Redis heartbeat every 20 seconds. For attempts older
+than 90 seconds, the API checks for two consecutive misses 30 seconds apart.
+A crashed submission can move from `running` back to `queued`. Poll the same
+submission ID. Its next attempt starts with the original frozen inputs and
+empty result fields. A final `failed` status requires an explicit resubmission.
+
+Keep `SUBMISSION_MAX_ATTEMPTS` consistent on API and worker processes. It
+defaults to 3 total starts per submission. Both the API reaper and the worker
+enforce this limit. Deploy both together and drain old workers so they cannot
+apply the previous retry policy to new terminal results. The upgrade needs no
+schema change. API and worker connections use UTC for new timestamps, leaving
+the database default and existing timestamps unchanged.
+
+A `202` response means PostgreSQL accepted the submission. If dispatch is
+interrupted, allow 90 seconds plus the next 30-second sweep for recovery after
+Redis becomes reachable. A retry after a Python exception reserves up to 120
+seconds for broker redelivery. For a longer wait, check worker capacity,
+broker connectivity and the API reaper logs before resubmitting. A live queue
+marker can also indicate a legitimate worker backlog.

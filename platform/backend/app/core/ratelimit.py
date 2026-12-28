@@ -35,6 +35,14 @@ def _get_redis() -> aioredis.Redis:
     return _redis
 
 
+async def close_redis() -> None:
+    """Release the client on its owning ASGI event loop."""
+    global _redis
+    client, _redis = _redis, None
+    if client is not None:
+        await client.aclose()
+
+
 def client_ip(request: Request) -> str:
     xff = request.headers.get("x-forwarded-for")
     if xff:

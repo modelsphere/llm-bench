@@ -473,6 +473,7 @@ class ReplayModule(TestModule):
     metrics_descriptors = [
         MetricDescriptor("uptime",                       "Uptime",                "%",     "Fraction of successful requests",                 higher_is_better=True),
         MetricDescriptor("ttft_p99_ms",                  "TTFT P99",              "ms",    "Time to first token, 99th percentile",            higher_is_better=False),
+        MetricDescriptor("total_time_p90_ms",            "Total Time P90",        "ms",    "End-to-end generation time, 90th percentile",     higher_is_better=False),
         MetricDescriptor("total_time_p99_ms",            "Total Time P99",        "ms",    "End-to-end generation time, 99th percentile",     higher_is_better=False),
         MetricDescriptor("ttft_p50_ms",                  "TTFT P50",              "ms",    "Time to first token, median",                     higher_is_better=False),
         MetricDescriptor("ttft_p90_ms",                  "TTFT P90",              "ms",    "Time to first token, 90th percentile (overall)",  higher_is_better=False),

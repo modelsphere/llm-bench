@@ -1,149 +1,206 @@
-# What LLM AutoTune relies on
+# LLMBench API for LLM AutoTune
 
-[LLM AutoTune](https://github.com/modelsphere/llm-autotune) measures every
-configuration it tries by submitting the running endpoint to an LLMBench
-benchmark. This page is the contract between the two: the routes, fields and
-names AutoTune reads. Changing any of them is a breaking change for AutoTune and
-belongs in the changelog. Anything not listed here is free to change.
+LLMBench freezes the inputs and records the observations for each submission.
+AutoTune selects a point, evaluates thresholds and computes improvement for
+its own workspaces and tracks. See the [web workflow](../measurements.md)
+and [metric schema](../../packages/metric-schema/README.md).
 
-`GET /api/openapi.json` is the authoritative schema; this page says which parts
-of it another platform depends on, and why.
+Paths below are relative to the backend. Through the web gateway, prefix them
+with `/api`. Use `GET /openapi.json` on the backend for request schemas.
+Authenticate with `Authorization: Bearer llmb_…` using a
+[service account](../deploying.md#connecting-llm-autotune). A service key can
+submit, preflight, and manage definitions it created. A personal API key
+cannot preflight. Users can preflight through an interactive session.
 
-## Identity
+## Publish a measurement-only definition
 
-AutoTune authenticates with the API key of a **service account**
-(`Authorization: Bearer llmb_…`), seeded by the deployment — see
-[deploying.md](../deploying.md#connecting-llm-autotune). Login with a password
-is supported (`POST /auth/login`, body `{"email", "password"}`) but not needed.
-
-A service account may:
-
-| | |
-|---|---|
-| submit and read submissions | like any user, without the per-user active-submission cap |
-| create, import, update, lock, export and delete benchmarks | only ones it created (`created_by_user_id` = itself); others answer 403 |
-| list benchmarks in the admin view | sees only its own |
-| read collection profiles and builds, trigger a build | yes |
-| create, update, probe and delete collection profiles | only ones it created (`created_by_user_id` = itself); others answer 403 |
-| try unsaved filters (`POST /replay-datasets/probe`), list the models and backends a store has seen (`POST /replay-datasets/values`) | yes |
-| call `POST /submissions/preflight` with its key | yes (a person's key may not) |
-| freeze or download datasets, manage users or card types | no |
-
-## Routes
-
-| Call | Used for |
-|---|---|
-| `GET /benchmarks` | Which benchmarks exist and which modules each runs (`benchmarks[].slug`, `benchmarks[].modules[].module_name`, `.params_json`). Only **active** benchmarks are listed; a draft or archived one also answers 404 on submit. |
-| `GET /auth/me` | Which account the key belongs to (`id`), to tell AutoTune's own benchmarks from anyone else's. |
-| `GET /benchmarks/{slug}` | One benchmark whatever its status, with `id`, `is_locked` and `created_by_user_id`; `404` when the slug is free. |
-| `POST /benchmarks/admin/benchmarks/import` | Creating AutoTune's own benchmarks from a template — the same YAML `…/{id}/export` writes. |
-| `PUT /benchmarks/admin/benchmarks/{id}/lock` | Locking them, so the configuration a campaign measured against cannot move. The route **toggles**; call it only on an unlocked benchmark. |
-| `POST /submissions/preflight` | Checking an endpoint answers before committing a run. `{"endpoint_url", "model", "api_key"}` → `{ok, checks[]}`. |
-| `POST /submissions/benchmarks/{slug}/submit` | One run. Returns `202` with `id`. |
-| `GET /submissions/{id}` | Polling it. |
-| `POST /submissions/{id}/cancel` | Giving up on it. `409` once it is already terminal. |
-| `GET /replay-datasets/profiles`, `…/profiles/{id}/builds`, `…/builds/{id}` | Pinning a campaign to one rolling-dataset build, and listing datasets with their latest build (`created_by_user_id` tells AutoTune's own from anyone else's). |
-| `POST /replay-datasets/profiles/{id}/build` | Asking for a fresh build. `409` while one is already running. |
-| `POST /replay-datasets/profiles`, `PUT` and `DELETE …/profiles/{id}` | AutoTune's **Datasets** page, which creates VictoriaLogs profiles with `schedule_interval_hours: 0` and rebuilds them itself, so a rebuild never lands under a running campaign. |
-| `POST /replay-datasets/probe`, `POST /replay-datasets/values` | The same page's form: how many requests the filters match, and which models and backends to offer. |
-
-**Busy is not failure.** `429` (active-submission cap — not applied to service
-accounts) and `503` (a cordon during a disruptive upgrade) mean "try again
-later"; a client should retry them, not record a failed run.
-
-## The submit body
+1. Read `GET /auth/me` for the caller ID. Use `GET /benchmarks/{slug}` to
+   inspect an existing definition, including its owner, status and mode.
+   `GET /benchmarks` lists active definitions. A service account sees only its
+   own definitions at `GET /benchmarks/admin/benchmarks`.
+2. Create with `POST /benchmarks/admin/benchmarks`. Save the returned
+   `id` and `config_hash`. This JSON example uses a single BFCL instance.
 
 ```json
 {
-  "endpoint_url": "http://10.0.0.5:30000/v1",
-  "model": "served-model-name",
-  "api_key": "",
-  "cards_per_machine": 4,
-  "machine_count": 1,
-  "card_type": "H100",
-  "description_summary": "tp=4 chunked_prefill_size=8192",
-  "description_detail": "markdown: the full configuration",
-  "source_url": "https://autotune.example.com/runs/1234"
+  "name": "BFCL smoke v1",
+  "slug": "bfcl-smoke-v1",
+  "version": "1",
+  "status": "draft",
+  "group_tags": ["Serving/BFCL"],
+  "measurement_only": true,
+  "modules": [{
+    "module_name": "bfcl_v4",
+    "order_index": 0,
+    "params_json": {"task_set": "bfcl-v4-smoke-v1", "concurrency": 2},
+    "weight": 0,
+    "metric_configs": [],
+    "skip_if_prev_failed": false
+  }]
 }
 ```
 
-- **The hardware fields drive card normalization.** The worker adds
-  `*_tpm_card_norm` metrics — throughput rescaled to the module's baseline card
-  count — using `cards_per_machine × machine_count`. Send the cards the
-  configuration actually occupies (tp × dp × pp), not the size of the box, or
-  configurations of different widths will not compare. Omitted, an endpoint is
-  assumed to be at the baseline already.
-- `source_url` must be `http(s)://…`, at most 500 characters; anything else is
-  a 422.
+3. Preview with `POST /benchmarks/admin/benchmarks/metric-preview` using
+   the saved `measurement_only` and `modules`. Inspect `metric_catalog` and
+   retain `preview_digest`. A measurement-only definition requires a producer
+   for each module, zero weight, no native metric rules and no skip chain.
+4. Call `PUT /benchmarks/admin/benchmarks/{id}/seal` with query parameters
+   `expected_config_hash` and `expected_preview_digest` from those responses.
+   Save the returned `sealed_digest`. A stale preview or definition gives
+   `409`. Read the definition again and review a fresh preview.
+5. Use `PUT /benchmarks/admin/benchmarks/{id}` with `{"status":"active"}`.
+   Metadata updates may include name, description and group tags. Omit
+   `modules` and `version`. Archive obsolete sealed versions. Changing the
+   mode, a sealed module or its version requires a new definition and slug.
 
-## Reading a result
+The older `PUT /benchmarks/admin/benchmarks/{id}/lock` toggles a reversible
+lock. Only a seal creates a permanent definition and freezes the catalog.
+Treat a slug collision (`409`) as a reason to verify ownership and identity.
+A service account cannot adopt another account's definitions.
 
-`GET /submissions/{id}`:
+For a YAML template use `GET /benchmarks/admin/benchmarks/{id}/export` and
+`POST /benchmarks/admin/benchmarks/import` with a multipart `file`.
+The YAML module key is `params`, while the JSON API uses `params_json`.
+The mode is preserved, but the new definition must be previewed and sealed.
+Protect exports as secrets when a module has credentials.
+
+## Submit and follow one execution
+
+`POST /submissions/preflight` accepts `endpoint_url`, `model` and `api_key`.
+Check `ok` and `checks[]` even on HTTP 200.
+
+For each intended measurement, save a fresh random key and keep the request
+stable across retries and client restarts. Authenticate as the same account.
+
+1. Check `GET /submissions/idempotency`. A supporting server returns
+   `200 {"supported":true}` with `Cache-Control: no-store`. This only checks
+   capability. It never looks up a submission.
+2. Use `PUT /submissions/benchmarks/{slug}/submit` with one
+   `Idempotency-Key` header containing 1–128 visible ASCII characters without
+   spaces. Include the endpoint inputs and `extra_params` from the reviewed
+   definition. Choose a random identifier such as a UUID. Keep credentials
+   out of the key.
+3. If the response is lost, repeat the same PUT with the original key and
+   body. Matching retries return the original `202` receipt, including
+   `status: "queued"` and the frozen digests, even after completion or
+   archival. Read `GET /submissions/{id}` for the current status.
+4. Reusing a key with a different slug or different validated inputs gives
+   `409`. This includes changes to the endpoint credential, BFCL grid, hardware,
+   descriptions and source link. JSON object key order is immaterial. Each
+   account has its own key space. Use a new key for an intentional new run.
+
+`POST` on the same path accepts the same optional key. An unkeyed POST creates
+a separate submission each time. Older servers may ignore the header on POST.
+HTTP 503 from the capability endpoint can indicate a pending database
+migration. Pause submission and check `/health` and `alembic current`.
+During a rolling upgrade, a keyed PUT that reaches an old replica can return
+`404` or `405`. Keep the original key and retry PUT once all replicas support
+it. Never fall back to POST after an ambiguous PUT.
+
+### Definition pins
+
+| Field in `extra_params` | Value |
+|---|---|
+| `expected_benchmark_id` | Definition `id` |
+| `expected_benchmark_config_hash` | Short `config_hash` used by native leaderboards |
+| `expected_benchmark_digest` | Full `sealed_digest` for a sealed definition |
+| `expected_measurement_only` | The reviewed boolean mode |
+| `expected_dataset_sha256` | Optional full 64-character digest when pinning a single verifiable build or frozen dataset |
+| `bfcl_concurrency_grid` | Optional array such as `[1,3,8]` for a standalone BFCL benchmark. Use 2–16 strictly increasing integers from 1 to 128 within the server limit and total time budget. Omitting this override keeps the benchmark’s own grid if one is configured. |
+
+Choose at most one concurrency mechanism. A single `concurrency_override` or
+a `module_concurrency_overrides` map keyed by module name can override a fixed
+setting where supported. The latter affects all occurrences with that name.
+A scan cannot take a simultaneous fixed override.
+
+Use the actual hardware allocation in `cards_per_machine`, `machine_count`
+and `card_type` for card-normalized legacy throughput. Optional
+`description_summary`, `description_detail`, `contributor` and an HTTP(S)
+`source_url` (up to 500 characters) help users trace the submission.
+
+| Response | Action |
+|---|---|
+| `202` | Save the submission ID and returned digests. Poll `GET /submissions/{id}`. |
+| `404` or `409` | Check for an inactive definition, a changed pin, an unsealed measurement-only definition, implementation drift or a dataset conflict. Review before submitting again. |
+| `422` | Check the key, request, allowed concurrency and scan budget. |
+| `429` or `503` | Wait for available submission quota or the end of a deployment pause. Service accounts are exempt from the per-user quota. |
+| Connection lost | Repeat a keyed PUT unchanged. For legacy unkeyed POST, inspect `GET /submissions/me` before considering another submission. |
+
+The endpoint and benchmark inputs are recorded before enqueueing. Later
+edits do not replace the saved module parameters. `POST /submissions/{id}/cancel`
+is available to the owner or an admin while queued or running.
+
+## Read the evidence
+
+Read the detail after each attempt. Worker redelivery can change the
+`attempt` value. Treat SSE progress as provisional and avoid merging points
+from different attempts. Submission `status` is one of `queued`, `running`,
+`done`, `failed`, `canceled`.
 
 | Field | Meaning |
 |---|---|
-| `status` | `queued` · `running` · `done` · `failed` · `canceled` |
-| `passed` | `true` only if every module ran and passed. **`null` when no module produced a result** — treat that as a failure, not a pass. |
-| `score_total` | Weighted mean of the module scores. |
-| `runs[]` | One per module of the benchmark, created at submit time. |
-| `runs[].benchmark_module_id` | Which module of the benchmark produced this run. A benchmark may contain the same module twice (two sweeps of different shapes); this is how to tell them apart. Do not rely on the order of `runs`. |
-| `runs[].module_name`, `.status`, `.passed`, `.score`, `.error` | Per module. |
-| `runs[].metrics_json` | Raw metrics; see below. |
-| `runs[].metric_configs_json` | The rules that judged them: `{key, role, min_val, max_val, …}`, `role` ∈ `score` · `redline` · `display`. |
-| `runs[].params_json` | The parameters the module ran with (credentials redacted for non-admins). |
+| `benchmark_digest` | Effective benchmark definition, including implementation identity. |
+| `execution_digest` | Execution snapshot with resolved inputs, run references and overrides. |
+| `measurement_digest` | Digest of the measurement manifest. It can exist before any values are collected. |
+| `measurement_manifest` | Catalog and bindings captured at submission. Format 1 handles fixed points. Format 2 also includes grid or adaptive plans. |
+| `runs[].id` | Run ID for joining to `measurement_manifest.bindings[].run_id`. Use `instance` and `benchmark_module_id` to distinguish repeated modules. |
+| `runs[].params_json` | Stored parameters. Check `concurrency_override.effective` and point axes for overrides. Credentials can be redacted. |
+| `runs[].measurement` | One module measurement for this attempt when recorded. Format 1 holds a `points` array, including a singleton for fixed concurrency. |
+| `runs[].historical_evidence` | One-time mapped evidence from older results, with original keys, unmapped fields and possible unknown confirmation. |
 
-## Names
+For **measurement only**, ignore native scoring fields. `passed` and scores
+are null, `metric_configs_json` is empty and the API omits `native_report`.
+Completion describes the execution. Determine eligibility from the required
+measurements and the evaluator's own rules.
 
-**Modules** a benchmark can contain, as they appear in `module_name`:
-`perf_guidellm`, `perf_guidellm_sweep`, `replay`, `functional_acceptance`,
-`case_truncation`, `opencompass`, `agentic`, `hallucination`,
-`tool_call_success`.
+Within a run, preserve point IDs in execution order, including repeated
+concurrency values. Check `phase`, `status`, `reason` and `axes`. Readings
+use `id`, optional `stat` and `dimensions`. Resolve units from the saved
+catalog. Zero and false are valid. Null with a reason indicates an unavailable
+observation. An unsupported reference falls outside the declared capabilities.
+Use the catalog and the plan validators in the metric schema package.
 
-**Metrics AutoTune reads**, by module:
+- For GuideLLM Auto (`perf_guidellm_sweep`), use
+  `measurement.extension.final_confirmation_point_id` and `stop_reason`.
+  A null ID leaves the search unconfirmed. An intermediate confirmation or a
+  native report can refer to a different point. A confirmed point still needs
+  evaluation against the applicable SLO. Changing the search SLO changes the
+  measurement process and requires another execution. When present,
+  `runs[].point_diagnostics` is keyed by the point ID as a string. Check the
+  recorded seed, request count and truncation flag for that observation.
+- For BFCL, compare `case_concurrency` with the binding's grid. The recorded
+  prefix can include failures or timeouts. A missing tail has no observation.
+  `ttft` can include reasoning, while `bfcl.answer_ttft` tracks answer start.
+  Owners and administrators can fetch a saved archive with
+  `GET /submissions/{id}/runs/{run_id}/artifacts` using their bearer token.
+  A missing archive returns 404. Use the run ID from the submission response.
+- `guidellm.tpot` follows GuideLLM's own convention. Distinct metric IDs can
+  represent different populations or time windows. Convert units only for
+  compatible definitions. Avoid deriving token rates by guessing from a
+  legacy `tps` or `tpm` suffix.
 
-| Module | Keys |
+## Compatibility and datasets
+
+Native benchmarks still support scoring and redlines. Keep their stored
+`score_total`, `passed`, run scores, `metrics_json` and `metric_configs_json`
+for native presentation. A native `reported_point_id` comes from
+`runs[].native_report`. Legacy `metrics_json` can contain nested groups such as
+`c8` and presentation-only `*_tpm_card_norm` values. Use the one-time
+[history conversion](../upgrading.md) for historical evidence.
+
+All dataset routes below use the `/replay-datasets` prefix. A service account
+can manage the profiles it created. See [replay datasets](../replay-datasets.md).
+
+| Operation | Method and path |
 |---|---|
-| `perf_guidellm_sweep` | `input_tps`, `output_tps`, `total_tps_mean`, `request_output_tps`, `ttft_p50_ms` / `_p90_ms` / `_p99_ms`, `itl_p99_ms`, `tpot_p99_ms`, `uptime`, `reported_concurrency`, `reported_level_meets_slo`, `http_status_<code>`, plus a nested group per concurrency level (`c8`: {…}) |
-| `replay` | `input_tpm`, `uncached_input_tpm`, `cached_tpm`, `output_tpm`, `cache_hit_rate`, `ttft_p50_ms` / `_p99_ms`, `total_time_p99_ms`, `uptime`, `error_rate`, `unfinished_rate`, `http_200_count`, `judge_good_acc_rate`, `judge_halluc_clear_rate`, `dataset_id`, `dataset_sha256`; with `steady_state_only` also `steady_state_applied`, `steady_state_window_s`, `steady_state_fraction`, `steady_state_slot_utilization`, `slot_utilization_full_run` and the full run's `*_tpm_full_run` |
-| `functional_acceptance` | `pass_rate`, and one `0/1` metric per check |
-| any throughput module | `input_tpm_card_norm`, `output_tpm_card_norm`, `total_tpm_card_norm`, `cached_tpm_card_norm` — added by the worker, display-only |
+| Preview draft filters or list common models and backends | `POST /probe` or `POST /values` |
+| List or create profiles | `GET /profiles` or `POST /profiles` |
+| Probe a saved profile or request a build | `POST /profiles/{id}/probe` or `POST /profiles/{id}/build` |
+| Look up builds | `GET /profiles/{id}/builds` or `GET /builds/{build_row_id}` |
+| Freeze a ready build of an owned profile | `POST /profiles/{id}/builds/{build_row_id}/freeze` |
+| Retire identified definitions and release a matching sample | `POST /frozen/{name}/release` |
+| Delete an unreferenced sample | `DELETE /frozen/{name}` |
 
-Notes that matter to a client:
-
-- **TTFT percentiles are p50, p90, p99 and mean.** There is no p95.
-- **TTFT is time to the first token of any kind** — for a reasoning model, the
-  first reasoning token, not the first answer token.
-- `http_status_<code>` counts every HTTP response the load generator received,
-  including requests in flight at the edges of the measured window, so it can
-  exceed `measured_requests`.
-- `dataset_id` and `dataset_sha256` identify the exact replay dataset a run
-  used. The hash is the first **16** hex characters of the build's SHA-256; the
-  build API reports all 64. Compare on the shorter.
-- A module run for a rolling profile records the resolved build in
-  `params_json.dataset_resolved`.
-
-## Benchmarks from templates
-
-AutoTune creates the benchmarks it needs by importing a template — a benchmark
-export YAML — with its own slug, name and description, and locks it. The import
-format is exactly what `GET /benchmarks/admin/benchmarks/{id}/export` produces:
-
-```yaml
-slug: autotune-screen-v1
-name: …
-description: …
-version: "1"
-status: active
-group_tags: []
-modules:
-  - module_name: perf_guidellm_sweep
-    order_index: 0
-    weight: 1.0
-    skip_if_prev_failed: false
-    params: { … }            # validated against the module's params schema
-    metric_configs: [ … ]
-```
-
-An import whose slug exists answers 409. Because a service account manages only
-what it created, a 409 on a slug owned by someone else is final — pick another
-slug rather than trying to adopt it.
+Compare full build digests for execution pins. Legacy `dataset_sha256` display
+values may be abbreviated. A release checks the sample's owner, profile,
+build ID and digest. A conflicting reference or identity can return `409`.

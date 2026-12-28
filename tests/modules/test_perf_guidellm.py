@@ -38,6 +38,11 @@ def test_perf_guidellm_guidellm_backend_runs(mock_endpoint, tmp_path):
     assert result.metrics["request_output_tps"] == pytest.approx(
         result.metrics["output_tps"] / 2
     )
+    point, = cls.measurement_provider(params, result).points
+    values = {(r.id, r.stat): r.value for r in point.readings}
+    assert point.axes == {"concurrency": 2}
+    assert values["guidellm.tpot", "mean"] == result.metrics["tpot_mean_ms_c2"]
+    assert values["output_token_rate_per_slot", None] == result.metrics["request_output_tps"]
     # Single-level module keeps its flat legacy per-level keys (no nesting)
     assert "output_tps_mean_c2" in result.metrics
     # ...and also exposes that level under flat, unsuffixed keys, so every stat

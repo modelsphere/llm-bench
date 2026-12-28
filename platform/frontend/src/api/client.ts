@@ -1,4 +1,6 @@
-import axios from 'axios'
+import type { Measurement, HistoricalEvidence, MeasurementBinding } from '@/utils/measurements'
+import axios, { CanceledError, type AxiosRequestConfig } from 'axios'
+import { currentSession, tabToken } from '@/stores/session'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
@@ -7,14 +9,18 @@ export const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
-// Inject JWT token on every request
+// Bind the session at call time. Axios otherwise defers this interceptor
+// to a microtask that can run after a token change.
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token')
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
-  }
+  if (!currentSession()) throw new CanceledError('Session changed')
+  if (tabToken.value) config.headers.Authorization = `Bearer ${tabToken.value}`
   return config
-})
+}, error => { throw error }, { synchronous: true })
+
+function belongsToSession(config: AxiosRequestConfig) {
+  const authorization = tabToken.value ? `Bearer ${tabToken.value}` : undefined
+  return currentSession() && config.headers?.Authorization === authorization
+}
 
 // Redirect to login on 401 — the session (token) is dead or missing.
 //
@@ -24,13 +30,21 @@ api.interceptors.request.use((config) => {
 // like a silent no-op). No other auth endpoint returns a user-facing 401:
 // change-password uses 400 for a wrong current password.
 api.interceptors.response.use(
-  (res) => res,
+  (res) => {
+    if (!belongsToSession(res.config)) throw new CanceledError('Session changed')
+    return res
+  },
   (err) => {
+    // In particular, an old 401 must not sign out the new session.
+    if (err.config && !belongsToSession(err.config)) throw new CanceledError('Session changed')
     const isLoginAttempt = (err.config?.url || '').endsWith('/auth/login')
     if (err.response?.status === 401 && !isLoginAttempt) {
       localStorage.removeItem('token')
       localStorage.removeItem('user')
-      window.location.href = '/login'
+      const { pathname, search, hash } = window.location
+      if (pathname !== '/login') {
+        window.location.replace('/login?redirect=' + encodeURIComponent(pathname + search + hash))
+      }
     }
     return Promise.reject(err)
   },
@@ -106,7 +120,27 @@ export interface BenchmarkModule {
   supports_concurrency_override?: boolean
 }
 
+export type DraftModule = Pick<BenchmarkModule,
+  'module_name' | 'params_json' | 'metric_configs' | 'weight' | 'order_index' | 'skip_if_prev_failed'>
+
+export interface MetricCatalog {
+  version: number
+  definitions: { id: string; name: string; description: string; unit: string }[]
+  instances: {
+    instance: string
+    capabilities: {
+      id: string
+      description: string | null
+      statistics: string[]
+      dimensions: Record<string, (string | number)[]>
+    }[] | null
+  }[]
+}
+
 export interface Benchmark {
+  measurement_only: boolean
+  sealed_digest?: string | null
+  metric_catalog?: MetricCatalog | null
   id: number
   slug: string
   name: string
@@ -123,6 +157,11 @@ export interface Benchmark {
 }
 
 export interface Submission {
+  measurement_only: boolean
+  benchmark_digest: string | null
+  execution_digest: string | null
+  measurement_digest: string | null
+  run_attempts: number
   id: number
   user_id: number
   // Owner's username — populated only by the admin "all submissions" listing.
@@ -162,6 +201,11 @@ export interface Submission {
 // Submission-level knobs bag (backend SubmissionExtraParams). Set at most one
 // of the two concurrency override mechanisms — the backend 422s when both are set.
 export interface SubmissionExtraParams {
+  expected_benchmark_id?: number
+  expected_benchmark_config_hash?: string
+  expected_benchmark_digest?: string
+  expected_measurement_only?: boolean
+  bfcl_concurrency_grid?: number[] | null
   concurrency_override?: number | null
   module_concurrency_overrides?: Record<string, number> | null
 }
@@ -190,6 +234,12 @@ export interface PreflightResult {
 }
 
 export interface SubmissionRun {
+  instance: string | null
+  benchmark_module_id: number | null
+  native_report?: { reported_point_id: number } | null
+  point_diagnostics?: Record<number, Record<string, unknown>> | null
+  measurement: Measurement | null
+  historical_evidence: HistoricalEvidence | null
   id: number
   module_name: string
   params_json: Record<string, any>
@@ -214,6 +264,11 @@ export interface SubmissionRun {
 }
 
 export interface SubmissionDetail extends Submission {
+  attempt: number | null
+  measurement_manifest: {
+    catalog: MetricCatalog
+    bindings: MeasurementBinding[]
+  } | null
   runs: SubmissionRun[]
   benchmark_slug: string | null
   benchmark_name: string | null
@@ -491,6 +546,7 @@ export interface ReplayDatasetProfile {
   display_name: string
   description?: string | null
   enabled: boolean
+  source_type: 'bodylog_files' | 'victorialogs'
   source_url: string
   models: string[]
   statuses: string[]
@@ -526,6 +582,10 @@ export interface ReplayDatasetProfile {
   current?: ReplayDatasetCurrent | null
   last_build?: ReplayDatasetBuild | null
 }
+
+export type ReplayDatasetSource = Pick<ReplayDatasetProfile,
+  'source_type' | 'source_url' | 'models' | 'statuses' | 'forwarded_to' | 'uris' |
+  'exclude_truncated' | 'extra_logsql'>
 
 export type ReplayDatasetProfileInput = Partial<Omit<ReplayDatasetProfile,
   'id' | 'created_at' | 'updated_at' | 'current' | 'last_build'>>
@@ -586,11 +646,11 @@ export const replayDatasetsApi = {
   },
   // Dry-run the filters over a short window so a typo shows up as matched: 0
   // in the editor rather than as an empty dataset hours later.
-  probe(id: number, hours = 1) {
+  probeDraft(source: ReplayDatasetSource, hours = 1) {
     return api.post<{
       matched: number; query: string; sample_fields: string[]
       sample_prompt_tokens?: number | null; error?: string | null
-    }>(`/replay-datasets/profiles/${id}/probe`, { hours })
+    }>('/replay-datasets/probe', { ...source, hours })
   },
   names() {
     return api.get<{ profiles: { name: string; display_name: string }[] }>(
@@ -607,7 +667,8 @@ export const replayDatasetsApi = {
   // buffered into a Blob. That rules out the Authorization header, hence the
   // ?token= the endpoint accepts — the same trade the SSE log stream makes.
   buildDownloadUrl(profileId: number, buildRowId: number) {
-    const token = localStorage.getItem('token') || ''
+    const token = tabToken.value
+    if (!token || !currentSession()) return undefined
     return `${API_BASE}/replay-datasets/profiles/${profileId}/builds/${buildRowId}`
       + `/download?token=${encodeURIComponent(token)}`
   },
@@ -616,13 +677,13 @@ export const replayDatasetsApi = {
       frozen: FrozenDataset[]; importing?: FrozenImport[]; collector_configured: boolean
     }>('/replay-datasets/frozen')
   },
-  removeFrozen(name: string, force = false) {
-    return api.delete(`/replay-datasets/frozen/${encodeURIComponent(name)}`,
-      { params: { force } })
+  removeFrozen(name: string) {
+    return api.delete(`/replay-datasets/frozen/${encodeURIComponent(name)}`)
   },
   // A direct link, for the same reason as buildDownloadUrl.
   frozenDownloadUrl(name: string) {
-    const token = localStorage.getItem('token') || ''
+    const token = tabToken.value
+    if (!token || !currentSession()) return undefined
     return `${API_BASE}/replay-datasets/frozen/${encodeURIComponent(name)}`
       + `/download?token=${encodeURIComponent(token)}`
   },
@@ -689,6 +750,16 @@ export const passwordResetApi = {
 }
 
 export const benchmarksApi = {
+  seal(id: number, hash: string, previewDigest: string) {
+    return api.put<Benchmark>(`/benchmarks/admin/benchmarks/${id}/seal`, null, {
+      params: { expected_config_hash: hash, expected_preview_digest: previewDigest },
+    })
+  },
+  preview(modules: DraftModule[], measurementOnly: boolean) {
+    return api.post<{ metric_catalog: MetricCatalog; preview_digest: string }>(
+      '/benchmarks/admin/benchmarks/metric-preview', { modules, measurement_only: measurementOnly },
+    )
+  },
   list() {
     return api.get<{ benchmarks: Benchmark[] }>('/benchmarks')
   },
@@ -705,11 +776,12 @@ export const benchmarksApi = {
     version?: string
     status?: string
     group_tags?: string[]
-    modules: { module_name: string; params_json: Record<string, any>; metric_configs: MetricConfig[]; weight: number; order_index: number; skip_if_prev_failed?: boolean }[]
+    measurement_only: boolean
+    modules: DraftModule[]
   }) {
     return api.post<Benchmark>('/benchmarks/admin/benchmarks', data)
   },
-  update(id: number, data: Partial<Benchmark> & { modules?: Benchmark['modules'] }) {
+  update(id: number, data: Partial<Pick<Benchmark, 'name' | 'description' | 'version' | 'status' | 'group_tags' | 'measurement_only'>> & { modules?: DraftModule[] }) {
     return api.put<Benchmark>(`/benchmarks/admin/benchmarks/${id}`, data)
   },
   delete(id: number) {
@@ -807,6 +879,9 @@ export const submissionsApi = {
   },
   cancel(id: number) {
     return api.post<Submission>(`/submissions/${id}/cancel`)
+  },
+  downloadBfclArchive(id: number, runId: number) {
+    return api.get<Blob>(`/submissions/${id}/runs/${runId}/artifacts`, { responseType: 'blob' })
   },
   downloadLogs(id: number) {
     return api.get(`/submissions/${id}/logs/download`, { responseType: 'blob' })

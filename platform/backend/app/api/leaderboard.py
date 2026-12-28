@@ -51,17 +51,19 @@ async def get_leaderboard(
     if benchmark.status == BenchmarkStatus.DRAFT and not viewer_is_admin:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Benchmark not found")
 
-    # Load all DONE submissions for this benchmark, ranked by score
-    result = await session.execute(
-        select(Submission)
-        .options(selectinload(Submission.runs), selectinload(Submission.user))
-        .where(
-            Submission.benchmark_id == benchmark.id,
-            Submission.status == SubmissionStatus.DONE,
+    # Measurement-only submissions have no native leaderboard, even when DONE.
+    submissions = []
+    if getattr(benchmark, "measurement_only", False) is not True:
+        result = await session.execute(
+            select(Submission)
+            .options(selectinload(Submission.runs), selectinload(Submission.user))
+            .where(
+                Submission.benchmark_id == benchmark.id,
+                Submission.status == SubmissionStatus.DONE,
+            )
+            .order_by(Submission.score_total.desc().nullslast())
         )
-        .order_by(Submission.score_total.desc().nullslast())
-    )
-    submissions = result.scalars().unique().all()
+        submissions = result.scalars().unique().all()
 
     # Module instances in benchmark order (supports duplicate module names)
     module_instances = [

@@ -8,10 +8,15 @@
 
     <div v-if="store.loading && !submission" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</div>
 
-    <div v-else-if="submission">
+    <div v-if="store.error" role="alert" class="mb-4 bg-red-50 text-red-800 border border-red-200 rounded p-4">
+      {{ store.error }}
+      <button @click="store.startPolling(id)" class="underline ml-2">{{ t('common.retry') }}</button>
+    </div>
+
+    <div v-if="submission">
       <!-- Header -->
       <div class="bg-white rounded-lg border border-gray-200 shadow-sm p-6 mb-6">
-        <div class="flex items-center justify-between mb-4">
+        <div class="flex flex-wrap items-center gap-3 justify-between mb-4 break-words">
           <div>
             <h1 class="text-xl font-bold text-gray-900">{{ $t('subDetail.title', { id: submission.id }) }}</h1>
             <p class="text-sm text-gray-500 mt-1">
@@ -35,7 +40,7 @@
               “{{ submission.description_summary }}”
             </p>
           </div>
-          <div class="flex items-center space-x-3">
+          <div class="flex flex-wrap items-center gap-3">
             <span class="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium" :class="statusClass(submission.status)">
               {{ $t(`common.status.${submission.status}`) }}
             </span>
@@ -54,8 +59,17 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-3 gap-4">
-          <MetricCard :label="$t('subDetail.totalScore')" :value="submission.score_total" :passed="submission.status === 'done' || submission.status === 'failed' ? submission.passed : null" />
+        <p v-if="submission.measurement_only || submission.status === 'canceled'" class="text-sm text-indigo-800 bg-indigo-50 rounded px-3 py-2 mb-4">
+          <strong v-if="submission.measurement_only">{{ t('evidence.only') }} · </strong>
+          {{ t(submission.status === 'canceled' ? 'evidence.canceled' : 'evidence.noScore') }}
+        </p>
+        <ul v-if="warnings.length" class="mb-4 bg-amber-50 text-amber-950 rounded px-3 py-2 text-sm space-y-1" data-testid="evidence-warnings">
+          <li v-for="warning in warnings" :key="warning.id + '/' + warning.message" class="break-words">
+            <a :href="'#run-' + warning.id" class="underline">{{ warning.label }}</a> · {{ warning.message }}
+          </li>
+        </ul>
+        <div class="grid gap-4" :class="showNativeScore ? 'md:grid-cols-3' : 'md:grid-cols-2'">
+          <MetricCard v-if="showNativeScore" :label="$t('evidence.nativeScore')" :value="submission.score_total" :passed="submission.status === 'done' || submission.status === 'failed' ? submission.passed : null" />
           <MetricCard :label="$t('subDetail.benchmark')" :value="submission.benchmark_id ? `#${submission.benchmark_id}` : submission.module_name || '—'" :passed="null" />
           <div class="bg-white rounded-lg border border-gray-200 p-4 shadow-sm">
             <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -71,6 +85,23 @@
           </div>
         </div>
 
+        <details v-if="identities.length || submission.run_attempts" class="text-xs mt-3 text-gray-600">
+          <summary class="cursor-pointer text-indigo-700">
+            {{ t('evidence.identity') }}
+            <span v-if="submission.benchmark_config_hash"> · {{ submission.benchmark_config_hash }}</span>
+            <span v-if="submission.run_attempts"> · {{ t('evidence.attempt', { count: submission.run_attempts }) }}</span>
+          </summary>
+          <dl class="mt-2">
+            <div v-for="[key, digest] in identities" :key="key" class="sm:flex gap-2">
+              <dt class="font-medium sm:w-44">{{ t('evidence.' + key) }}</dt>
+              <dd class="font-mono break-all">{{ digest }}</dd>
+            </div>
+          </dl>
+        </details>
+        <p v-if="submission.extra_params?.bfcl_concurrency_grid && !submission.runs.some(r => r.measurement)" class="mt-3 text-xs text-gray-700">
+          {{ t('evidence.requested') }} · case_concurrency = {{ submission.extra_params.bfcl_concurrency_grid.join(', ') }}
+        </p>
+
         <!-- Overall progress bar -->
         <div v-if="submission.status === 'running' || submission.status === 'queued'" class="mt-4">
           <div class="flex justify-between text-xs text-gray-600 mb-1">
@@ -82,14 +113,20 @@
           </div>
         </div>
 
-        <div v-if="liveEvents.length > 0 && submission.status !== 'done'" class="mt-3 flex items-center gap-2 text-xs text-blue-600">
-          <span class="inline-block w-2 h-2 bg-blue-500 rounded-full animate-pulse"></span>
-          {{ $t('subDetail.liveEvents', { n: liveEvents.length }) }}
+        <p v-if="submission.status === 'queued'" class="mt-3 text-sm" :class="submission.run_attempts ? 'text-amber-800' : 'text-gray-600'">
+          {{ submission.run_attempts ? t('evidence.retryQueued', { count: submission.run_attempts }) : t('evidence.queued') }}
+        </p>
+        <p v-else-if="submission.run_attempts > 1" class="mt-3 text-sm text-slate-700">
+          {{ t('evidence.currentAttempt', { count: submission.run_attempts }) }}
+        </p>
+        <div v-if="submission.error" class="mt-4 bg-red-50 border border-red-200 rounded-md p-3">
+          <p class="text-sm text-red-700 break-words">{{ submission.error }}</p>
         </div>
 
-        <div v-if="submission.error" class="mt-4 bg-red-50 border border-red-200 rounded-md p-3">
-          <p class="text-sm text-red-700">{{ submission.error }}</p>
-        </div>
+        <p v-if="resubmitTo && isOwner && ['failed', 'canceled'].includes(submission.status)" class="mt-4 text-sm text-gray-700">
+          <router-link :to="resubmitTo" class="text-indigo-700 hover:underline">{{ t('evidence.resubmit') }} →</router-link>
+          {{ t('evidence.resubmitHelp') }}
+        </p>
 
         <div v-if="hardwareSummary" class="mt-4 flex flex-wrap items-center gap-2 text-sm">
           <span class="text-gray-500">{{ $t('submit.hardware') }}:</span>
@@ -151,27 +188,37 @@
 
       <!-- Per-module runs -->
       <div v-if="submission.runs.length > 0" class="space-y-4">
-        <div v-for="run in runsWithMetrics" :key="run.id" class="bg-white rounded-lg border border-gray-200 shadow-sm">
+        <div v-for="run in runsWithMetrics" :key="submission.run_attempts + '/' + run.id" :id="'run-' + run.id" class="bg-white rounded-lg border border-gray-200 shadow-sm">
           <!-- Run header -->
-          <div class="flex items-center justify-between px-4 py-3 border-b border-gray-100">
-            <div class="flex items-center gap-3">
+          <div class="flex flex-wrap gap-3 items-center justify-between px-4 py-3 border-b border-gray-100">
+            <div class="flex flex-wrap items-center gap-3 break-all">
               <h3 class="text-sm font-semibold text-gray-900" :class="{ 'opacity-60': run.weight === 0 }">{{ run.label ?? run.module_name }}</h3>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium" :class="statusClass(run.status)">
-                {{ $t(`common.status.${run.status}`) }}
+              <span class="text-xs text-gray-500">{{ t('evidence.runId', { id: run.id }) }}</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium" :class="statusClass(run.canceled ? 'canceled' : run.status)">
+                {{ run.status === 'pending' && !active ? t('moduleView.notStarted') : $t(`common.status.${run.canceled ? 'canceled' : run.status}`) }}
               </span>
             </div>
-            <div class="flex items-center gap-4">
-              <div class="flex-1 w-48">
+            <div class="flex flex-wrap items-center gap-4">
+              <template v-if="(isOwner || isAdmin) && run.module_name === 'bfcl_v4' && run.artifact_path?.endsWith('.tar.gz')">
+                <button class="text-sm text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
+                        :disabled="archiveBusy !== null" @click="downloadArchive(run.id)">
+                  {{ archiveBusy === run.id ? t('subDetail.preparing') : t('evidence.archive') }}
+                </button>
+                <span v-if="archiveError?.id === run.id" role="alert" class="text-xs text-red-700">
+                  {{ t(archiveError.key) }}
+                </span>
+              </template>
+              <div v-if="active && run.status === 'running'" class="flex-1 w-48">
                 <div class="w-full bg-gray-100 rounded-full h-1.5">
-                  <div
-                    class="h-1.5 rounded-full transition-all duration-500"
-                    :class="run.status === 'done' ? 'bg-green-500' : run.status === 'running' ? 'bg-blue-500' : 'bg-gray-300'"
-                    :style="{ width: `${Math.round(runBarFraction(run) * 100)}%` }"
+                  <div v-if="moduleProgress[run.id]"
+                    class="h-1.5 rounded-full transition-all duration-500 bg-blue-500"
+                    :style="{ width: `${Math.round(moduleProgress[run.id].fraction * 100)}%` }"
                   ></div>
+                  <div v-else class="h-1.5 w-full rounded-full motion-safe:animate-pulse bg-blue-200"></div>
                 </div>
                 <div class="text-[10px] text-gray-400 mt-0.5 truncate">{{ runBarMessage(run) }}</div>
               </div>
-              <MetricCard :label="$t('subDetail.score')" :value="run.score" :passed="run.passed" class="min-w-[110px]" />
+              <MetricCard v-if="!submission.measurement_only && !run.canceled" :label="$t('evidence.nativeScore')" :value="run.score" :passed="run.passed" class="min-w-[110px]" />
               <div
                 v-if="run.started_at"
                 @click="toggleDurationUnit(run.id)"
@@ -193,7 +240,7 @@
           <div v-if="run.concurrency_override" class="px-4 py-2 text-xs text-indigo-700 bg-indigo-50 border-b border-indigo-100 flex items-start gap-1.5">
             <span aria-hidden="true">⚡</span>
             <span>
-              <span class="font-semibold">{{ $t('subDetail.ccOverridden') }}</span>{{ $t('subDetail.ccRanAt') }}<span class="font-mono font-semibold">{{ run.concurrency_override.effective }}</span>{{ $t('subDetail.ccConcurrent') }}<span
+              <span class="font-semibold">{{ $t('subDetail.ccOverridden') }}</span> · <span class="font-mono font-semibold">{{ run.concurrency_override.effective }}</span>{{ $t('subDetail.' + concurrencyUnit(run)) }}<span
                 v-if="run.concurrency_override.original != null && run.concurrency_override.original !== run.concurrency_override.effective"
               > ({{ $t('subDetail.ccConfigured') }}<span class="font-mono">{{ run.concurrency_override.original }}</span>)</span><span
                 v-if="run.concurrency_override.effective !== run.concurrency_override.requested"
@@ -202,12 +249,22 @@
           </div>
 
           <div v-if="run.status === 'skipped'" class="px-4 py-2 text-sm text-amber-700 bg-amber-50 border-b border-amber-100">{{ run.error || $t('subDetail.skippedDefault') }}</div>
-          <div v-else-if="run.error" class="px-4 py-2 text-sm text-red-600 bg-red-50 border-b border-red-100">{{ run.error }}</div>
+          <div v-else-if="!run.canceled && run.error && run.error !== submission.error" class="px-4 py-2 text-sm text-red-600 bg-red-50 border-b border-red-100">{{ run.error }}</div>
+
+          <details v-if="(isOwner || isAdmin) && Object.keys(run.params_json || {}).length" class="px-4 py-2 text-sm text-gray-700">
+            <summary class="cursor-pointer">{{ t('moduleView.stored') }}</summary>
+            <p v-if="run.concurrency_override" class="my-1 text-xs">{{ t('moduleView.override') }}</p>
+            <ModuleParameters :params="run.params_json" />
+          </details>
+          <MeasurementPoints
+            v-if="run.measurement || run.historical_evidence || (submission.measurement_only && ['failed','done'].includes(run.status))"
+            :run="run" :canceled="run.canceled" :manifest="submission.measurement_manifest" :measurement-only="submission.measurement_only"
+          />
 
           <!-- Score breakdown (when metric_configs available) -->
-          <div v-if="run.metrics_json && run.metric_configs_json?.length" class="p-4 space-y-4">
+          <div v-if="!submission.measurement_only && run.metrics_json && run.metric_configs_json?.length" class="p-4 space-y-4 overflow-x-auto">
             <!-- Score terms -->
-            <div v-if="scoreTerms(run).length">
+            <div v-if="!run.canceled && scoreTerms(run).length">
               <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{{ $t('subDetail.scoreBreakdown') }}</p>
               <table class="w-full text-xs border-collapse">
                 <thead>
@@ -252,7 +309,7 @@
             </div>
 
             <!-- Redlines -->
-            <div v-if="redlineTerms(run).length">
+            <div v-if="!run.canceled && redlineTerms(run).length">
               <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{{ $t('subDetail.redlineChecks') }}</p>
               <table class="w-full text-xs border-collapse">
                 <thead>
@@ -317,8 +374,8 @@
             </div>
           </div>
 
-          <!-- Fallback: flat metric display when no metric_configs -->
-          <div v-else-if="run.metrics_json" class="px-4 py-3 flex flex-wrap gap-2">
+          <!-- Older unstructured modules -->
+          <div v-else-if="!run.measurement && !run.historical_evidence && run.metrics_json" class="px-4 py-3 flex flex-wrap gap-2">
             <div
               v-for="(val, key) in flattenMetrics(run.metrics_json)"
               :key="key"
@@ -328,6 +385,10 @@
               <span class="ml-1 font-medium text-gray-700">{{ formatMetric(String(key), val) }}</span>
             </div>
           </div>
+          <details v-if="run.historical_evidence && run.metrics_json" class="px-4 pb-3 text-xs text-gray-600">
+            <summary class="cursor-pointer">{{ t('evidence.original') }}</summary>
+            <pre class="mt-2 overflow-x-auto">{{ JSON.stringify(run.metrics_json, null, 2) }}</pre>
+          </details>
         </div>
       </div>
     </div>
@@ -340,7 +401,12 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSubmissionsStore } from '@/stores/submissions'
 import { useAuthStore } from '@/stores/auth'
+import { currentSession } from '@/stores/session'
 import HelpTip from '@/components/HelpTip.vue'
+import ModuleParameters from '@/components/ModuleParameters.vue'
+import MeasurementPoints from '@/components/MeasurementPoints.vue'
+import { canceledRun, concurrencyUnit, measurementSummary, progressFraction, verifiedWeights } from '@/utils/measurements'
+import { formatDate, formatEndDate, submissionDate } from '@/utils/submissionTime'
 import MetricCard from '@/components/MetricCard.vue'
 import SubmissionCharts from '@/components/SubmissionCharts.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
@@ -355,74 +421,92 @@ const store = useSubmissionsStore()
 const auth = useAuthStore()
 const canceling = ref(false)
 const cancelError = ref('')
+const archiveBusy = ref<number | null>(null)
+const archiveError = ref<{ id: number; key: string } | null>(null)
 const downloadingLogs = ref(false)
 const logsError = ref('')
-const liveEvents = ref<Record<string, any>[]>([])
 // Keyed by SubmissionRun.id, NOT module_name: a benchmark may contain the same
 // module more than once, and keying by name would make every duplicate share
 // (and display) the first run's progress bar.
 const moduleProgress = ref<Record<number, { fraction: number; message: string }>>({})
-// module_name -> weight, pulled from the benchmark definition so the score
-// composition chart reflects the real Σ(score×weight)/Σweight makeup.
-const moduleWeights = ref<Record<string, number>>({})
+const moduleWeights = ref<Record<number, number>>({})
 // Keyed by SubmissionRun.id: true while that run's duration is shown as a raw
 // second count instead of the h/m/s breakdown. Clicking the card toggles it.
 const durationsAsSeconds = ref<Record<number, boolean>>({})
 
 const submission = computed(() => store.currentSubmission)
 const id = computed(() => Number(route.params.id))
+const identities = computed(() => {
+  const s = submission.value
+  return Object.entries({
+    benchmark_config_hash: s?.benchmark_config_hash,
+    benchmark_digest: s?.benchmark_digest,
+    execution_digest: s?.execution_digest,
+    measurement_digest: s?.measurement_digest,
+  }).filter(([, digest]) => !!digest)
+})
+const resubmitTo = computed(() => {
+  const s = submission.value
+  if (s?.benchmark_slug) return { name: 'benchmark-submit', params: { slug: s.benchmark_slug } }
+  if (s?.module_name) return { name: 'module-submit', params: { name: s.module_name } }
+  return null
+})
 const isOwner = computed(() => submission.value?.user_id === auth.user?.id)
 // includes super_admin (store.isAdmin treats super_admin as admin-or-above)
 const isAdmin = computed(() => auth.isAdmin)
 
-const overallProgress = computed(() => {
-  if (!submission.value) return 0
-  if (submission.value.status === 'done') return 1
-  if (submission.value.status === 'failed' || submission.value.status === 'canceled') return 0
-  const runs = submission.value.runs
-  if (runs.length === 0) return submission.value.status === 'queued' ? 0.02 : 0.05
-  let total = 0
-  for (const run of runs) {
-    const prog = moduleProgress.value[run.id]
-    // done/failed/skipped are all terminal — count them as fully complete so a
-    // failed-then-skipped tail doesn't peg the overall bar below 100%.
-    if (run.status === 'done' || run.status === 'failed' || run.status === 'skipped') total += 1
-    else if (prog) total += prog.fraction
-    else if (run.status === 'running') total += 0.05
-  }
-  return total / runs.length
-})
+const active = computed(() => submission.value?.status === 'queued' || submission.value?.status === 'running')
+
+const overallProgress = computed(() =>
+  submission.value ? progressFraction(submission.value, moduleProgress.value) : 0)
 
 const sseUrl = computed(() => {
-  const token = localStorage.getItem('token')
+  const token = auth.token
   return `${import.meta.env.VITE_API_URL || '/api'}/submissions/${id.value}/logs${token ? `?token=${token}` : ''}`
 })
 
+const showNativeScore = computed(() => !submission.value?.measurement_only && submission.value?.status !== 'canceled')
+
 const runsWithMetrics = computed(() => {
-  const runs = submission.value?.runs
-  if (!runs) return []
+  if (!submission.value) return []
+  const { runs, status } = submission.value
   // Disambiguate duplicate module names (e.g. two functional_acceptance runs)
   // so the run list, pass/fail glance, and charts all label them distinctly.
   const labels = disambiguateNames(runs.map(r => r.module_name))
-  return runs.map((run, i) => {
-    const weight = moduleWeights.value[run.module_name] ?? 1
-    const label = labels[i]
-    const ev = liveEvents.value.find(e => e.run_id === run.id)
-    if (ev && ev.metrics) {
-      return {
-        ...run,
-        weight,
-        label,
-        score: ev.score ?? run.score,
-        metrics_json: ev.metrics,
-        metric_configs_json: ev.metric_configs ?? run.metric_configs_json,
-      }
-    }
-    return { ...run, weight, label }
-  })
+  return runs.map((run, i) => ({
+    ...run,
+    canceled: canceledRun(status, run),
+    weight: moduleWeights.value[run.id],
+    label: run.instance || labels[i],
+  }))
 })
 
-const showCharts = computed(() => submission.value?.status === 'done' && submission.value.runs.length > 0)
+const warnings = computed(() => {
+  const result: { id: number; label: string; message: string }[] = []
+  for (const run of runsWithMetrics.value) {
+    if (run.canceled || !['done', 'failed'].includes(run.status)) continue
+    const row = measurementSummary(run, submission.value?.measurement_manifest?.bindings)
+    const add = (message: string) => result.push({ id: run.id, label: run.label, message })
+    if (row.collectionIssues.size) {
+      add(t('evidence.collectionWarning', { ids: [...row.collectionIssues.keys()].map(id => '#' + id).join(', ') }))
+    }
+    if (row.auto && !row.final && row.points.length) {
+      add(row.reported ? t('evidence.fallback', { id: row.reported.id }) : t('evidence.unconfirmed'))
+    } else if (row.auto && row.reported && row.nativeSlo === false) {
+      add(t('evidence.reportMiss', { id: row.reported.id }))
+    } else if (row.grid && !run.measurement && !run.historical_evidence) {
+      add(t('evidence.unrecorded', { levels: row.grid.levels.join(', ') }))
+    } else if (row.grid && row.points.length && row.completedLevels < row.grid.levels.length) {
+      add(t('evidence.partialGrid', { count: row.completedLevels, total: row.grid.levels.length }))
+    } else if (row.historical?.confirmation === 'unknown') {
+      add(t('evidence.unknownConfirmation'))
+    }
+  }
+  return result
+})
+
+const showCharts = computed(() => !submission.value?.measurement_only &&
+  submission.value?.status === 'done' && submission.value.runs.length > 0)
 
 // Human-readable one-liner of the hardware section, or '' when none was set.
 const hardwareSummary = computed(() => {
@@ -431,8 +515,8 @@ const hardwareSummary = computed(() => {
   const parts: string[] = []
   // card_type is shown as a badge next to the model id, so it is deliberately
   // left out here rather than repeated.
-  if (s.cards_per_machine != null) parts.push(`${s.cards_per_machine} card(s)/machine`)
-  if (s.machine_count != null) parts.push(`${s.machine_count} machine(s)`)
+  if (s.cards_per_machine != null) parts.push(t('evidence.cards', { count: s.cards_per_machine }))
+  if (s.machine_count != null) parts.push(t('evidence.machines', { count: s.machine_count }))
   return parts.join(' · ')
 })
 
@@ -449,20 +533,28 @@ let eventSource: EventSource | null = null
 
 function connectSSE() {
   disconnectSSE()
+  if (!auth.token || !currentSession()) return
   try {
-    eventSource = new EventSource(sseUrl.value)
-    eventSource.onmessage = (e) => {
+    const source = new EventSource(sseUrl.value)
+    eventSource = source
+    source.onmessage = (e) => {
+      if (source !== eventSource) return
+      if (!currentSession()) return disconnectSSE()
       try {
         const data = JSON.parse(e.data)
         if (data.event === 'connected') return
-        if (data.event === 'run_complete') liveEvents.value.push(data)
-        if (data.event === 'progress' && data.run_id != null) {
-          moduleProgress.value[data.run_id] = { fraction: data.fraction, message: data.message }
+        const s = submission.value
+        if (data.event === 'progress' && s?.status === 'running' &&
+            s.runs.some(run => run.status === 'running' && run.id === data.run_id) &&
+            Number.isFinite(data.fraction)) {
+          const fraction = Math.max(0, Math.min(1, data.fraction))
+          moduleProgress.value[data.run_id] = { fraction, message: data.message }
         }
-        if (data.event === 'done') store.refresh(id.value)
+        // Only committed API responses carry the attempt and measurement identity.
+        if (data.event === 'done') store.startPolling(id.value)
       } catch { /* ignore */ }
     }
-    eventSource.onerror = () => disconnectSSE()
+    source.onerror = () => { if (eventSource === source) disconnectSSE() }
   } catch { /* EventSource not supported */ }
 }
 
@@ -472,63 +564,100 @@ function disconnectSSE() {
 }
 
 watch(id, (newId) => {
-  if (!newId) return
-  liveEvents.value = []
-  moduleProgress.value = {}
+  cancelError.value = ''
+  logsError.value = ''
+  durationsAsSeconds.value = {}
   moduleWeights.value = {}
-  store.startPolling(newId, 3000)
-  connectSSE()
+  store.startPolling(newId)
 }, { immediate: true })
 
-// Pull module weights from the benchmark definition once it's known, so the
-// score composition chart shows real weighted contributions (fallback: 1).
-watch(() => submission.value?.benchmark_slug, async (slug) => {
-  if (!slug) return
+watch(() => {
+  const s = submission.value
+  // A crash can requeue the same attempt number. Leaving the running
+  // state must also clear the progress already received on that stream.
+  return s?.status === 'running' && (isOwner.value || isAdmin.value)
+    ? [s.id, s.run_attempts].join('/') : null
+}, key => {
+  disconnectSSE()
+  moduleProgress.value = {}
+  if (key) connectSSE()
+}, { immediate: true })
+
+watch(() => submission.value?.run_attempts, () => { archiveError.value = null })
+
+watch(() => submission.value?.id, async () => {
+  const s = submission.value
+  if (!s?.benchmark_slug || !s.benchmark_config_hash || s.measurement_only) return
   try {
-    const { data } = await benchmarksApi.get(slug)
-    const map: Record<string, number> = {}
-    for (const mod of data.modules ?? []) map[mod.module_name] = mod.weight ?? 1
-    moduleWeights.value = map
-  } catch { /* weights are optional — composition falls back to equal weights */ }
+    const { data } = await benchmarksApi.get(s.benchmark_slug)
+    if (s.id === submission.value?.id) moduleWeights.value = verifiedWeights(s, data)
+  } catch { /* Composition is optional when the original definition is unavailable. */ }
 }, { immediate: true })
 
 onUnmounted(() => {
   store.stopPolling()
+  store.currentSubmission = null
   disconnectSSE()
 })
 
 async function handleCancel() {
+  const requestedId = id.value
   canceling.value = true
   cancelError.value = ''
   try {
-    await store.cancel(id.value)
+    await store.cancel(requestedId)
   } catch (e: any) {
+    if (requestedId !== id.value) return
+    if (e.response?.status === 409) store.startPolling(requestedId)
     cancelError.value = e.response?.data?.detail || t('subDetail.cancelFailed')
   } finally {
     canceling.value = false
   }
 }
 
+function saveDownload(data: Blob, filename: string) {
+  const url = URL.createObjectURL(data)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+async function downloadArchive(runId: number) {
+  const requestedId = id.value
+  const attempt = submission.value?.run_attempts
+  const current = () => submission.value?.id === requestedId && submission.value?.run_attempts === attempt
+  archiveBusy.value = runId
+  archiveError.value = null
+  try {
+    const { data } = await submissionsApi.downloadBfclArchive(requestedId, runId)
+    if (current()) saveDownload(data, `bfcl-${requestedId}-${runId}.tar.gz`)
+  } catch (e: any) {
+    if (current()) archiveError.value = {
+      id: runId, key: e.response?.status === 404 ? 'evidence.archiveMissing' : 'evidence.archiveFailed',
+    }
+  } finally {
+    archiveBusy.value = null
+  }
+}
+
 async function handleDownloadLogs() {
+  const requestedId = id.value
   downloadingLogs.value = true
   logsError.value = ''
   try {
-    const res = await submissionsApi.downloadLogs(id.value)
-    const url = URL.createObjectURL(res.data as Blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `submission-${id.value}.log`
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    const res = await submissionsApi.downloadLogs(requestedId)
+    saveDownload(res.data, `submission-${requestedId}.log`)
   } catch (e: any) {
     // With responseType:'blob', an error body arrives as a Blob — read it for the detail.
     let detail = e?.response?.data?.detail
     if (e?.response?.data instanceof Blob) {
       try { detail = JSON.parse(await e.response.data.text())?.detail } catch { /* keep fallback */ }
     }
-    logsError.value = detail || t('subDetail.logsFailed')
+    if (requestedId === id.value) logsError.value = detail || t('subDetail.logsFailed')
   } finally {
     downloadingLogs.value = false
   }
@@ -714,7 +843,7 @@ function displayTerms(run: SubmissionRun & { metric_configs_json?: MetricConfig[
   const configs = run.metric_configs_json ?? []
   const metrics = run.metrics_json ?? {}
   return configs
-    .filter(mc => mc.role === 'display')
+    .filter(mc => mc.role === 'display' && resolveMetric(metrics, mc.key) !== undefined)
     .map(mc => {
       const raw = resolveMetric(metrics, mc.key)
       return {
@@ -772,7 +901,7 @@ function passFailTitle(run: { label?: string; module_name: string; status?: stri
 
 function statusClass(status: string) {
   switch (status) {
-    case 'done': return 'bg-green-100 text-green-800'
+    case 'done': return 'bg-slate-100 text-slate-700'
     case 'failed': return 'bg-red-100 text-red-800'
     case 'running': return 'bg-blue-100 text-blue-800'
     case 'queued': return 'bg-gray-100 text-gray-800'
@@ -782,24 +911,9 @@ function statusClass(status: string) {
   }
 }
 
-function formatDate(iso: string) {
-  return new Date(iso).toLocaleString()
-}
-
-// A submission almost always ends on the day it was submitted, and repeating
-// the date twice in one card only crowds it — so drop it when it matches, and
-// keep the full stamp (title tooltip aside) when the run crossed midnight.
-function formatEndDate(iso: string, submittedIso: string) {
-  const end = new Date(iso)
-  if (end.toDateString() === new Date(submittedIso).toDateString()) {
-    return end.toLocaleTimeString()
-  }
-  return end.toLocaleString()
-}
-
 function runDuration(run: SubmissionRun): number | null {
   if (!run.started_at || !run.finished_at) return null
-  const d = Math.round((new Date(run.finished_at).getTime() - new Date(run.started_at).getTime()) / 1000)
+  const d = Math.round((submissionDate(run.finished_at).getTime() - submissionDate(run.started_at).getTime()) / 1000)
   return d >= 0 ? d : null
 }
 
@@ -824,22 +938,10 @@ function formatDuration(totalSeconds: number): string {
   return `${s}s`
 }
 
-function runBarFraction(run: SubmissionRun): number {
-  if (run.status === 'done' || run.status === 'skipped') return 1
-  const prog = moduleProgress.value[run.id]
-  if (prog) return prog.fraction
-  if (run.status === 'running') return 0.05
-  return 0
-}
-
 function runBarMessage(run: SubmissionRun): string {
-  if (run.status === 'done') return t('common.status.done')
-  if (run.status === 'failed') return run.error || t('common.status.failed')
-  if (run.status === 'skipped') return t('common.status.skipped')
   const prog = moduleProgress.value[run.id]
   if (prog) return prog.message
-  if (run.status === 'running') return t('common.status.running')
-  return t('common.status.pending')
+  return t('common.status.running')
 }
 
 function flattenMetrics(metrics: Record<string, any>, prefix = ''): Record<string, any> {
@@ -855,17 +957,8 @@ function flattenMetrics(metrics: Record<string, any>, prefix = ''): Record<strin
   return result
 }
 
-function formatMetric(key: string, val: any): string {
-  if (typeof val === 'number') {
-    if ((key.includes('latency') || key.includes('duration') || key.includes('time') || key.includes('ttft') || key.includes('tpot') || key.includes('itl')) && val > 10)
-      return `${val.toFixed(0)} ms`
-    if (key.includes('tps') || key.includes('cps') || key.includes('throughput')) return val.toFixed(1)
-    if (val >= 0 && val <= 1 && (key.includes('rate') || key.includes('ratio') || key.includes('uptime') || key.includes('accuracy')))
-      return `${(val * 100).toFixed(1)}%`
-    return val.toFixed(2)
-  }
-  if (Array.isArray(val)) return `[${val.length} items]`
-  if (typeof val === 'object' && val !== null) return '[object]'
-  return String(val)
+function formatMetric(_key: string, val: unknown): string {
+  if (val == null) return '—'
+  return typeof val === 'object' ? JSON.stringify(val) : String(val)
 }
 </script>

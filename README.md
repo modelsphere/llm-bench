@@ -1,13 +1,14 @@
 # LLMBench
 
-Point it at an OpenAI-compatible endpoint; it runs a benchmark suite against it
-and puts the result on a leaderboard.
+Point LLMBench at an OpenAI-compatible endpoint to run an ordered suite
+of modules. Choose **Measurement only** to collect observations for an
+external evaluator such as AutoTune. For a native leaderboard, use
+LLMBench's scores and redlines. Each benchmark submission captures the
+definition and execution inputs before it enters the queue.
 
-A **benchmark** is an ordered list of **modules**, each with locked parameters
-and its own scoring rules. Anyone with an account submits an endpoint (URL,
-model name, key); a worker runs every module against it and records the raw
-metrics, a per-module score, and pass/fail against the benchmark's redlines.
-Submissions to the same benchmark configuration rank against each other.
+[Create, submit and inspect a benchmark](docs/measurements.md) ·
+[中文使用指南](docs/measurements.zh-CN.md) ·
+[Command-line client](platform/README.md#command-line-client)
 
 ## What it measures
 
@@ -15,6 +16,7 @@ Submissions to the same benchmark configuration rank against each other.
 |---|---|
 | `perf_guidellm_sweep` | Throughput and latency (TTFT, TPOT, ITL at p50/p90/p99) across concurrency levels, via [guidellm](https://github.com/vllm-project/guidellm). Grid mode, or **auto** mode: it searches for the highest concurrency that still meets your SLO — doubling, then binary search, then a confirmation run — with each probe isolated in its own process. |
 | `perf_guidellm` | The same measurement at one concurrency level. |
+| `bfcl_v4` | Tool-use quality and streaming performance on a pinned BFCL subset. Request one concurrency or a grid of levels. |
 | `replay` | Replays captured production requests and reports what the endpoint actually does with real traffic: errors, TTFT by input length, truncation, repetition, throughput, cache hits, and an optional LLM judge. The dataset can be a fixed file or a **rolling** one rebuilt from live gateway traffic, with every run pinned to — and recording — the exact build it replayed. |
 | `functional_acceptance` | 56 pass/fail checks: streaming, tool calling, reasoning switches, structured output, sampling-parameter boundaries, auth, multimodal, request validation. Detects a bare engine vs a gateway and adjusts. [Catalog.](docs/functional-acceptance-checks.md) |
 | `opencompass` | Academic accuracy: AIME 2025, GPQA-Diamond, IFEval, MMLU-Pro, HLE, LiveCodeBench, SimpleQA, LongBench v2. |
@@ -22,9 +24,8 @@ Submissions to the same benchmark configuration rank against each other.
 | `agentic` | Multi-turn agent sessions under concurrent virtual users. |
 | `hallucination`, `tool_call_success` | Replays one request many times and checks every answer. |
 
-Throughput is also reported **card-normalized** — rescaled to a common GPU count
-from the hardware the submitter declares — so an 8-GPU and a 2-GPU deployment
-can be compared.
+Some modules also display **card-normalized** throughput. LLMBench uses the
+reported GPU count to scale supported legacy metrics to a common card count.
 
 ## Quickstart — one machine, no GPU
 
@@ -47,7 +48,7 @@ endpoints.
 Nothing is downloaded while a benchmark runs: the image carries the tokenizer
 the throughput modules size their prompts with.
 
-**Optional: datasets.** Every module runs on the example data in the image.
+**Datasets.** Check which inputs the selected module and task set require.
 For the academic suites, fetch the public datasets into `dataset/` first:
 `uv run --project platform/backend python scripts/fetch_academic_datasets.py`.
 For replaying your own traffic, see [docs/replay-datasets.md](docs/replay-datasets.md).

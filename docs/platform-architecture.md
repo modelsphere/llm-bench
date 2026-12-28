@@ -2,7 +2,9 @@
 
 ## Overview
 
-A modular, multi-tenant web platform for evaluating LLM services. Admins compose benchmarks from pluggable test modules; users submit their LLM endpoints and receive scored results ranked on a public leaderboard.
+A modular web platform for evaluating LLM services. Admins compose benchmarks
+from test modules. Users submit endpoints to collect measurements or to
+participate in a native leaderboard. See [the measurement workflow](measurements.md).
 
 The system has two distinct layers:
 
@@ -45,38 +47,47 @@ app/
   schemas/      Pydantic request/response models
   queue/        Dramatiq broker + job actors
 alembic/versions/
-  001_initial   All tables in their final form, plus reference data: the
-                card-type list and test_modules (from
-                bench.modules.MODULE_REGISTRY). Later schema changes are new
-                revisions on top; CI keeps models and migrations in agreement.
-  002_profile_owner   Collection profiles record who created them.
+  001_initial         Initial schema, card types and test_modules
+  002–004             Profile ownership, timed datasets, frozen metric rules
+  005–008             Execution snapshots, catalogs, measurements, point context
+  009_measurement_only   Per-definition measurement mode
+  010_history_v1      Historical evidence conversion
+  011_submission_keys  Per-account benchmark submission retries
 seed.py         Run after migrating: the first admin (from required env —
                 there is no default password), the perf-suite-v1 benchmark
                 (from benchmarks/perf-suite-v1.yaml), and optionally a
                 `service` account for another platform (SERVICE_API_KEY).
 ```
 
-**API routes:**
+**Selected API routes**
+
+Authenticated calls accept a session JWT or API key unless specified.
+Service accounts manage only their own saved benchmarks.
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | POST | `/auth/register` | — | Register new user |
 | POST | `/auth/login` | — | Login, returns JWT |
-| GET | `/auth/me` | JWT | Current user profile |
-| GET | `/modules` | JWT | List all module descriptors |
-| GET | `/modules/{name}` | JWT | Single module details |
-| GET | `/benchmarks` | JWT | List active benchmarks |
-| GET | `/benchmarks/{slug}` | JWT | Benchmark detail |
-| POST | `/benchmarks/{slug}/submit` | JWT | Submit endpoint for benchmark |
-| POST | `/modules/{name}/submit` | JWT | Submit ad-hoc single module |
-| GET | `/submissions/me` | JWT | User's submission history |
-| GET | `/submissions/{id}` | JWT | Submission detail with runs |
-| GET | `/submissions/{id}/logs` | JWT | SSE stream of run events via Redis pub/sub |
-| POST | `/submissions/{id}/cancel` | JWT | Cancel queued/running |
-| GET | `/leaderboard/{slug}` | JWT | Ranked leaderboard for benchmark |
-| POST | `/benchmarks/admin/benchmarks` | Admin | Create benchmark |
-| GET | `/benchmarks/admin/benchmarks` | Admin | List all benchmarks |
-| PUT | `/benchmarks/admin/benchmarks/{id}` | Admin | Update benchmark |
+| GET | `/auth/me` | Authenticated | Current user profile |
+| GET | `/modules` | — | List all module descriptors |
+| GET | `/modules/{name}` | — | Single module details |
+| GET | `/benchmarks` | Authenticated | List active benchmarks |
+| GET | `/benchmarks/{slug}` | Authenticated | Benchmark detail |
+| POST | `/submissions/preflight` | Session or service | Check endpoint connectivity |
+| GET | `/submissions/idempotency` | Authenticated | Check for keyed submission support |
+| PUT | `/submissions/benchmarks/{slug}/submit` | Authenticated | Submit or recover a receipt with a required Idempotency-Key |
+| POST | `/submissions/benchmarks/{slug}/submit` | Authenticated | Submit with an optional Idempotency-Key |
+| POST | `/submissions/modules/{name}/submit` | Authenticated | Run a module with its defaults |
+| GET | `/submissions/me` | Authenticated | User's submission history |
+| GET | `/submissions/{id}` | Authenticated | Submission detail with runs |
+| GET | `/submissions/{id}/logs` | Session query token | SSE stream of run events via Redis pub/sub |
+| POST | `/submissions/{id}/cancel` | Authenticated | Cancel queued/running |
+| GET | `/leaderboard/{slug}` | Authenticated | Ranked leaderboard for benchmark |
+| POST | `/benchmarks/admin/benchmarks` | Admin or service | Create benchmark |
+| GET | `/benchmarks/admin/benchmarks` | Admin or service | List managed benchmarks |
+| PUT | `/benchmarks/admin/benchmarks/{id}` | Admin or service | Update benchmark |
+| POST | `/benchmarks/admin/benchmarks/metric-preview` | Admin or service | Review the effective catalog |
+| PUT | `/benchmarks/admin/benchmarks/{id}/seal` | Admin or service | Permanently fix the reviewed definition |
 | GET | `/health` | — | Health check |
 
 ---
@@ -85,23 +96,24 @@ seed.py         Run after migrating: the first admin (from required env —
 
 ```
 users
-  id, email, username, password_hash, role (admin|user), created_at
+  id, email, username, password_hash, role (super_admin|admin|service|user), created_at
 
 test_modules          ← synced from bench/modules/ on backend startup
   name (PK), display_name, description,
   params_schema_json (pydantic JSON schema),
-  default_params_json, version
+  default_params_json, metrics_schema_json, version
 
 benchmarks
   id, slug, name, description, version,
-  status (draft|active|archived),
+  status (draft|active|archived), config_hash, is_locked,
+  measurement_only, sealed_digest, metric_catalog_json,
   group_tags (JSONB list of "Top/Mid/Low" paths — display grouping only),
   created_by_user_id → users.id, created_at
 
 benchmark_modules     ← module instances within a benchmark
   id, benchmark_id → benchmarks.id,
   module_name → test_modules.name,
-  params_json (admin-locked), weight, order_index
+  params_json, weight, order_index, metric_configs_json, skip_if_prev_failed
 
 submissions           ← a user's test run
   id, user_id → users.id,
@@ -118,14 +130,18 @@ submissions           ← a user's test run
   source_url          — optional http(s) link (≤500 chars) back to the system
                         that produced the submission; shown on the detail page
   status (queued|running|done|failed|canceled),
+  benchmark_config_hash, execution_snapshot_json,
+  idempotency_key_digest, idempotency_request_mac,
+  run_attempts, prior_attempts_json,
   score_total, passed, error,
   started_at, finished_at, created_at
 
 submission_runs       ← per-module execution within a submission
   id, submission_id → submissions.id,
-  module_name, params_json,
-  status (pending|running|done|failed),
-  score, passed, metrics_json, error,
+  benchmark_module_id, module_name, params_json,
+  status (pending|running|done|failed|skipped),
+  measurement_json, point_context_json, historical_evidence,
+  score, passed, metrics_json, metric_configs_json, error,
   artifact_path, started_at, finished_at
 ```
 
@@ -146,7 +162,7 @@ bench.modules.MODULE_REGISTRY
 
 ### Auth Flow
 
-1. User registers or logs in → receives JWT with `{sub: user_id, role: "admin"|"user"}`
+1. An interactive login returns a JWT for the authenticated user.
 2. Frontend stores JWT in `localStorage`
 3. Axios interceptor attaches `Authorization: Bearer <token>` to every request
 4. Backend `get_current_user` dependency decodes token, queries `users` table, returns `User` model
@@ -161,61 +177,54 @@ bench.modules.MODULE_REGISTRY
 
 ```
 User submits benchmark
-    → POST /benchmarks/{slug}/submit
-    → FastAPI: create Submission (status=queued)
+    → PUT or POST /submissions/benchmarks/{slug}/submit
+    → If keyed, lock the caller/key pair and replay a matching receipt
+    → FastAPI: verify definition, mode, pins and request limits
+        → create queued Submission and one pending SubmissionRun per instance
+        → freeze submission inputs with run IDs, then commit
     → Dramatiq: enqueue run_submission message
-    → Worker (one of P processes): dequeue, run modules sequentially
-        → write heartbeat key to Redis (TTL 60s, re-written every 20s)
-        → get_module(name).run(endpoint, params, output_dir)
-        → write SubmissionRun rows per module
-        → aggregate weighted score → Submission.score_total
-        → delete heartbeat key
+    → Worker: claim heartbeat and database attempt
+        → validate frozen inputs and run modules sequentially
+        → update each SubmissionRun with its status and available evidence
+        → aggregate weighted scores only for native benchmarks
+        → finish the submission and release the heartbeat
 ```
 
-For single-module ad-hoc submissions, the same flow runs with `benchmark_id=NULL`.
+An ad-hoc single-module submission has `benchmark_id=NULL`. The API creates
+a pending run using the module defaults. To customize module parameters beyond
+supported concurrency overrides, create a benchmark.
 
-**Extra params (`extra_params`).** The submit body carries an optional, nested
-`extra_params` object — a forward-compatible bag for submission-level knobs, so
-new options can be added without changing the top-level request shape or the DB
-schema (it is stored as JSONB on `submissions.extra_params`). Today it holds two
-**mutually exclusive** keys (schema-enforced — setting both is a 422):
+**Extra params (`extra_params`).** This JSONB object supports expected
+benchmark and dataset identifiers, as described in the
+[API contract](api/for-autotune.md). Choose at most one concurrency mechanism.
 
-- `concurrency_override` — one integer that overrides the `concurrency` param of
-  **every** module in the run that has one. The API clamps it to
-  `[1, MAX_ALLOWED_CONCURRENCY]` (a `pydantic-settings` value, default 128) on
-  submit; the worker then rebuilds each module's validated params before
-  `run()`, clamping again to that module's own declared range, and logs the
-  effective value per module. The set of modules a value affects is derived live
-  from each module's schema (`TestModule.concurrency_param_name`, which also
-  aliases differently-named fields such as opencompass's `max_workers`) and
-  surfaced as `supports_concurrency_override` on the module/benchmark APIs, so
-  the submit page lists the affected modules automatically. Because the override
-  is a per-submission value applied to freshly-built params (and the few modules
-  that shell concurrency out to env vars save/restore them), it never leaks into
-  later runs on the same long-lived worker process.
-- `module_concurrency_overrides` — the per-module alternative: a
-  `{module_name: int}` map; modules absent from the map keep their configured
-  concurrency. Values get the same two-stage clamp; the submit endpoints 400 on
-  module names not part of the submission. Both mechanisms funnel through one
-  resolution point (`app.core.module_caps.resolve_concurrency_override`) used by
-  the worker (apply + record) and the per-run report on the detail API, so they
-  can never disagree. The submit page renders the choice as a radio group
-  (module defaults / one global value / per-module values).
+- `concurrency_override` — a single integer for every supported module.
+  `supports_concurrency_override` reflects each module's schema, including
+  aliases such as OpenCompass's `max_workers`. The API clamps values to
+  `[1, MAX_ALLOWED_CONCURRENCY]` (default upper limit 128). Applying an
+  override also accounts for each module's own limits and validation rules.
+  Benchmark submissions capture the effective inputs before enqueueing.
+  Check the run's `concurrency_override.effective` and point axes.
+- `module_concurrency_overrides` — a `{module_name: int}` map. Omitted
+  modules keep their configured concurrency. The same limits apply to each
+  occurrence of a matching module. Unknown names return HTTP 400.
+- `bfcl_concurrency_grid` — 2–16 increasing, distinct integer levels in
+  1–128, subject to the server's limit and the total execution budget.
+  Only a benchmark containing one `bfcl_v4` module supports this option.
+  Omitting the submission grid keeps the module's `concurrency_grid`.
+  For a single fixed point, use a benchmark without a configured grid.
+  A fixed override cannot also be applied to a BFCL scan.
 
-**Card-normalized TPM.** Perf modules that declare a
-`TestModule.card_norm_baseline` (perf_guidellm, perf_guidellm_sweep,
-replay — all 8) get display-only `*_tpm_card_norm` metrics computed by
-the worker after each run: raw TPM (or TPS × 60) × baseline ÷ total card count
-(`cards_per_machine × machine_count` from the submission's hardware section;
-assumed to be at the baseline when absent). Computed platform-side because the
-bench layer never sees the submission; injected via
-`ModuleResult.extra_display_configs`, so they can't affect scoring/redlines.
-Pure math lives in `app/core/card_normalize.py`. The submission-detail page
-explains them with hover tooltips (`metricTips.*` i18n namespace — the general
-mechanism for metric explanations).
+**Card-normalized TPM.** For supported legacy throughput metrics,
+`app/core/card_normalize.py` uses native TPM when available. It has explicit
+TPS fallbacks, scaled by 60, for selected keys. These conversions apply only
+to those keys. Different metrics can use different time windows or token
+populations. Consult the metric catalog before comparing readings.
 
-To add a future option: add a field to `SubmissionExtraParams`, normalize it in
-`_normalize_extra_params`, and read it where it applies — no migration needed.
+The worker scales these display values by the module's `card_norm_baseline`
+divided by `cards_per_machine × machine_count`, or by 1 for incomplete
+hardware information. The resulting `*_tpm_card_norm` values have no effect
+on scoring or redlines.
 
 **Descriptions (`description_summary` / `description_detail`).** The submit body
 also carries two optional, submitter-authored description fields for the service
@@ -255,15 +264,24 @@ Long-running benchmark modules (especially `perf_guidellm`) can OOM, segfault in
 
 **Process isolation.** Dramatiq runs as `--processes P --threads T` (defaults: `WORKER_PROCESSES=4`, `WORKER_THREADS=1` — one task per OS process). A fatal failure kills only its own process; the dramatiq master respawns it automatically within seconds. Both knobs are configurable via Helm (`app.worker.processes`, `app.worker.threads`) and env vars (`WORKER_PROCESSES`, `WORKER_THREADS`).
 
-**Heartbeat + reaper.** Each worker writes `worker:submission:<id>` to Redis with a 60s TTL when it picks up a task and **re-writes the whole key** every 20s from a daemon thread (`app/queue/heartbeat.py`). The backend runs an async reaper (`app/core/reaper.py`) every 30s that scans `RUNNING` submissions: any with no heartbeat (past a 90s grace period) is marked `FAILED` with `error="Worker process crashed unexpectedly"`, in-flight `SubmissionRun` rows are also marked `FAILED`, and `run_complete` + `done` SSE events are published so open UI tabs update immediately.
+**Heartbeat and recovery.** A worker claims `worker:submission:<id>` in Redis for 60 seconds. Another delivery that finds a live heartbeat goes back to the delay queue for 61 seconds. That preserves the recovery message if the first process has just died. Deferral consumes no database attempt. Every 20 seconds the owner restores its heartbeat after Redis data loss or refreshes its existing key. An older process cannot overwrite or delete a replacement worker’s heartbeat.
 
-> The refresh must `SET`, not `EXPIRE`. Redis here is a single replica with no persistence, so a Redis restart drops every heartbeat; `EXPIRE` is a silent no-op on a missing key, so an EXPIRE-only refresh could never recreate it and the reaper would mark **every in-flight submission** `FAILED` while its worker ran happily to completion (the cancel-watcher only reacts to `CANCELED`, so nothing stops it). Guarded by `tests/test_deploy_skew.py`.
+Every 30 seconds the backend reaper checks `RUNNING` submissions older than 90 seconds. Two consecutive heartbeat misses give a healthy owner time to restore its key after a Redis restart. The reaper locks the submission and checks its status, attempt number and start time again before revoking ownership. A duplicate delivery that reaches the database while an attempt owns the row leaves that attempt intact.
 
-**Orphaned-QUEUED recovery.** The same reaper re-enqueues submissions stuck `QUEUED` with no queue marker (`queued:submission:<id>`), which is how a Redis restart's lost Dramatiq messages are recovered. It claims each submission with `SET NX` **before** sending: the reaper runs in every backend replica, so an unguarded check-then-act lets two replicas both re-enqueue and the submission runs twice concurrently against the user's endpoint. A failed send releases the claim.
+**Lost submission receipts.** For a keyed submission, PostgreSQL serializes
+requests for the same caller and key with a transaction-scoped advisory lock.
+A partial unique index protects the mapping. LLMBench stores a caller-scoped
+key digest and an HMAC of the validated request, including the slug and
+credential. The transaction commits this identity with the execution snapshot.
+A matching retry returns the acceptance receipt before checking the current
+definition, quota or deployment pause. It skips dispatch. See the
+[AutoTune API guide](api/for-autotune.md#submit-and-follow-one-execution).
 
-**Cancel-watcher safety.** Each in-flight submission spawns a daemon thread that polls for `CANCELED` status. The watcher uses its **own** short-lived SQLAlchemy session per poll — never the task's session — because SQLAlchemy `Session` is not thread-safe. The watcher is bounded by both a `cancel_event` and a `stop_event`; `_run_modules` always joins the thread in a `finally` block so threads do not leak across submissions.
+**Lost queue messages.** PostgreSQL commits the `QUEUED` row before broker dispatch. The client receives the submission ID even if Redis is temporarily unavailable. Each producer reserves a 90-second `queued:submission:<id>` marker with a unique token. Only that producer can persist the marker after a successful send. A fast worker can remove it immediately after claiming the submission. For old queued rows missing a marker, one API replica claims the marker, checks the row again and submits a replacement message.
 
-**Top-level guard.** `run_submission` wraps its body in a `BaseException` handler that opens a fresh session and marks the submission `FAILED` with a `"Worker crashed"` error before re-raising — a belt-and-suspenders backstop for the (rare) Python-level escape that the heartbeat reaper would otherwise have to catch a heartbeat-interval later.
+**Retry and evidence.** The worker records Python exceptions in a fresh transaction. The reaper handles hard process exits. Both use the same submission transition under a row lock. While attempts remain, the transition archives the interrupted attempt of a snapshotted benchmark, clears result fields and returns the submission to `QUEUED` in one commit. It preserves frozen inputs and run IDs. A delayed log flush checks the attempt number. Reaching the limit produces `FAILED` and closes unfinished runs. A measurement failure, a rejected snapshot or a canceled submission stays terminal on duplicate delivery. During an upgrade, matching legacy worker-crash messages can still recover their old interrupted submissions.
+
+**Cancellation.** A watcher polls the status and attempt through a separate short session. It signals the module to stop after cancellation or takeover. Cancellation immediately closes unfinished runs and invalidates BFCL scans. Diagnostic observations can arrive late, but a canceled module cannot pass. See `tests/test_deploy_skew.py` and `tests/test_rerun_recovery.py` for integration tests.
 
 ---
 
@@ -282,13 +300,17 @@ views/
   BenchmarkDetail.vue     Benchmark info + leaderboard
   BenchmarkSubmit.vue     Submit endpoint for a benchmark
   ModuleSubmit.vue        Ad-hoc single module run
-  SubmissionDetail.vue    Polling + per-run metrics
+  SubmissionDetail.vue    Polling, attempt identity and per-run evidence
   MySubmissions.vue      User's submission history
   admin/BenchmarkList.vue Admin benchmark table
   admin/BenchmarkEditor.vue  Create/edit benchmark with module builder
 components/
   LeaderboardTable.vue   Sortable ranked table
-  MetricCard.vue         Score + pass/fail display
+  MetricCatalogPanel.vue  Catalog preview and sealed capabilities
+  MeasurementPoints.vue  Fixed, scanned and historical points
+  ReadingTable.vue       Values, units, statistics and missing reasons
+  ModuleParameters.vue   Effective or stored parameters with secrets masked
+  MetricCard.vue         Native score + pass/fail display
   ModuleParamForm.vue    Dynamic form from JSON schema
   SubmissionCharts.vue   Score + latency bar charts (Chart.js)
 ```
@@ -297,19 +319,30 @@ components/
 - Routes with `meta: { auth: true }` → redirect to `/login` if unauthenticated
 - Routes with `meta: { admin: true }` → redirect to `/benchmarks` if non-admin
 
-**Submission streaming:** `SubmissionDetail.vue` opens an `EventSource` to `GET /submissions/{id}/logs` (SSE via Redis pub/sub) for live run completion events. A 3-second polling fallback ensures reliability even if SSE fails. After completion, `SubmissionCharts.vue` renders per-module score and latency charts using Chart.js.
+**Submission streaming.** While queued or running, `SubmissionDetail.vue`
+shows provisional progress from `GET /submissions/{id}/logs` via SSE.
+Polling `GET /submissions/{id}` every three seconds supplies the stored
+attempt, status and evidence. A completion event requests a fresh read.
+A new attempt clears prior live progress. Only completed native submissions
+show score charts.
 
 ---
 
 ## Key Design Decisions
 
-### 1. Module params locked at benchmark level
+### 1. Benchmark definitions and execution snapshots
 
-Users only supply their endpoint URL, model name, and API key. Module hyperparameters (concurrency, timeouts, etc.) are admin-defined and immutable per benchmark. This ensures fair, reproducible comparisons across all submissions.
+A sealed definition fixes modules, effective defaults, version and the metric
+catalog captured at publication. Older seals can lack a catalog. The API
+freezes execution inputs before enqueueing a benchmark submission. Accepted
+concurrency overrides or a standalone BFCL grid belong to that submission.
+The worker validates its implementation and frozen inputs. Each occurrence of
+a module has a separate run ID, linked to the measurement plan by the manifest.
+See the [API contract](api/for-autotune.md) for result identity and point semantics.
 
 ### 2. Bench module layer is a pure library
 
-`bench/modules/` has zero platform dependencies. It can be unit-tested in isolation (`pytest tests/modules/`), run standalone, and is imported as a library by the Dramatiq worker. Adding a new test type requires only dropping a new file into `bench/modules/` and restarting the backend.
+`bench/modules/` has zero platform dependencies. It can be unit-tested in isolation (`pytest tests/modules/`), run standalone, and is imported as a library by the Dramatiq worker. Register new modules and their [measurement producers](../packages/metric-schema/README.md) and roll out compatible API and worker images together.
 
 ### 3. Async everywhere on the hot path
 
@@ -325,7 +358,11 @@ Python `enum.Enum` members are `ADMIN`/`USER` but PostgreSQL stores lowercase `"
 
 ### 6. Weighted score aggregation
 
-Benchmark `score_total = Σ(module_score × module_weight) / Σ(weights)`. Weights sum to 1.0 (enforced by frontend form validation). Individual module scores are normalized 0.0–1.0 by each module's own scoring logic.
+The native editor requires weights to sum to 1.0. Native scoring uses
+`score_total = Σ(module_score × module_weight) / Σ(weights)`. A skipped
+module contributes no weight and prevents the submission from passing. Some
+formulas allow scores above 1. In measurement-only mode LLMBench stores observations
+without native scores, redlines, skip chains or a leaderboard entry.
 
 ### 7. Fernet encryption for API keys
 
@@ -383,17 +420,16 @@ fsync'd and `os.replace`d onto `latest.json`. A reader sees the old build or the
 new one — never a partial file, never a pointer to a dataset that isn't fully on
 disk.
 
-**A run pins one build, before the module starts.** `_resolve_dataset_feed` in
-the worker resolves the profile once — at the start of *that module*, not at
-submission start, so a replay queued behind a 16h opencompass run resolves when
-it actually begins — rewrites `dataset_path`, and records the build on
-`run.params_json['dataset_resolved']`. This is not a convenience: `ReplayTest`
-re-opens its dataset by path several times per run (a sizing pass, the bounded
-preflight scan, and every `make_iter()` in the streaming dispatch), so a publish
-landing between two passes would otherwise have the run *size* against one
-dataset and *replay* another. Pinning makes a mid-run publish a non-event, and
-the recorded provenance is what makes a rotating dataset acceptable at all — any
-score can be traced to the exact bytes behind it.
+**A benchmark submission selects the build before enqueueing.**
+`freeze_submission` resolves the current profile pointer and records the
+build ID, filename, size and content digest in the execution snapshot.
+`_resolve_dataset_feed` in the worker opens that saved build when the module
+starts. A later publication cannot replace the requested data. The worker
+creates a pin, verifies the uncompressed content digest, rewrites
+`dataset_path` and records the provenance in
+`run.params_json['dataset_resolved']`. Missing input, a failed pin or a
+content mismatch stops that execution. A managed frozen dataset also has
+its digest verified before use.
 
 The pin is a **hard link** into `pins/`, and the run reads from that path. A
 replay can run for hours, and retention deleting `builds/<id>.jsonl` between two
@@ -416,19 +452,19 @@ the previous pointer untouched.
 
 **Bounded everywhere.** The window is split into sub-windows and each is
 reservoir-sampled to a quota (shortfall carried forward), so memory is O(one
-slice) and the network is O(sample), not O(window) — a day of traffic is many GB
-of request bodies. A free-space precondition refuses to start a build that could
-fill the shared datasets volume, and retention keeps the newest N builds while
-never deleting the current one, one pinned by an in-flight submission, or one
-young enough that a run may have just resolved it.
+slice) and the network is O(sample). The collector checks free space before
+starting. After publication it reads queued and running submissions in one
+query, combining snapshot references and per-run provenance. It protects
+these builds in addition to the current and previous pointers, the newest N
+builds and the minimum retention age. Unknown pins cause cleanup to be skipped.
+See [rolling storage](replay-datasets.md#7-submit-and-trace-the-result).
 
 **Staleness warns, it does not block.** A build older than the profile's
 `max_age_hours` still runs; the worker logs a warning, the run records
 `stale: true`, and the admin page shows the profile amber. Availability was the
 deliberate choice — the mitigation is provenance and visibility, not refusal.
-A *missing* feed (nothing ever published) does fail the run, loudly: quietly
-replaying some other fixed file would produce a plausible number that means
-nothing.
+The submission API rejects a profile without a verifiable build before
+queueing the job.
 
 Collected records carry the request and `resp_meta.usage`; response bodies are
 dropped and credential headers stripped, so continuously mirroring production
@@ -490,7 +526,7 @@ says so before you save).
 ```
 llm-bench/
   bench/
-    modules/             MODULE_REGISTRY and the nine modules (one file each)
+    modules/             MODULE_REGISTRY and module implementations
     tests/               The test implementations the modules drive
                          (functional/ → the functional_acceptance 10+46
                           checks; see docs/functional-acceptance-checks.md)
@@ -531,24 +567,19 @@ See [platform/README.md](../platform/README.md): Postgres and Redis in Docker,
 
 ## CLI (`platform/cli.py`)
 
-```bash
-# Login
-python platform/cli.py login --email "$ADMIN_EMAIL" --password "$ADMIN_PASSWORD"
+For the local development setup, run these commands from the repository root.
+The platform listens on port 8090 and the mock model listens on port 8001.
 
-# List benchmarks and modules
+```bash
+export LLMBENCH_API=http://localhost:8090
+python platform/cli.py login --email "$ADMIN_EMAIL"
 python platform/cli.py benchmarks
 python platform/cli.py modules
-
-# Submit an endpoint (full benchmark or single module)
-python platform/cli.py submit --benchmark perf-suite-v1 \
-    --url http://localhost:8001/v1 --model mock
-
-# Tail live output
-python platform/cli.py tail <submission-id>
-
-# Who am I / logout
+python platform/cli.py submit --benchmark perf-suite-v1 --url http://localhost:8001/v1 --model mock
+python platform/cli.py tail 1  # use the ID returned by submit
 python platform/cli.py whoami
 python platform/cli.py logout
 ```
 
-Token is stored in `~/.llmbench_token` (mode 0600).
+See the [CLI guide](../platform/README.md#command-line-client) for the Compose
+default, token file, benchmark pins and concurrency options.

@@ -258,6 +258,11 @@ class Benchmark(Base):
         default=BenchmarkStatus.DRAFT,
     )
     config_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    measurement_only: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    sealed_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metric_catalog_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     is_locked: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
@@ -276,7 +281,7 @@ class Benchmark(Base):
     created_by: Mapped["User"] = relationship(back_populates="benchmarks", lazy="raise")
     modules: Mapped[list["BenchmarkModule"]] = relationship(
         back_populates="benchmark",
-        order_by=lambda: BenchmarkModule.order_index,
+        order_by=lambda: (BenchmarkModule.order_index, BenchmarkModule.id),
         lazy="raise",
         cascade="all, delete-orphan",
     )
@@ -324,6 +329,9 @@ class Submission(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    # Both are NULL on legacy / unkeyed requests. No retry token or body is stored.
+    idempotency_key_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    idempotency_request_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     benchmark_id: Mapped[int | None] = mapped_column(ForeignKey("benchmarks.id"), nullable=True, index=True)
     module_name: Mapped[str | None] = mapped_column(ForeignKey("test_modules.name"), nullable=True)
     endpoint_url: Mapped[str] = mapped_column(String(500))
@@ -348,6 +356,8 @@ class Submission(Base):
     run_attempts: Mapped[int] = mapped_column(
         Integer, default=0, server_default=text("0"), nullable=False
     )
+    execution_snapshot_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    prior_attempts_json: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     benchmark_config_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Optional, free-form bag of submission-level knobs (JSONB so new keys need no
     # migration). NULL/{} = nothing set. Currently holds at most:
@@ -400,6 +410,10 @@ class Submission(Base):
             "(benchmark_id IS NULL AND module_name IS NOT NULL)",
             name="ck_submission_one_of",
         ),
+        Index(
+            "uq_submissions_user_key", "user_id", "idempotency_key_digest",
+            unique=True, postgresql_where=text("idempotency_key_digest IS NOT NULL"),
+        ),
         # Leaderboard hot path: filter benchmark_id+status, order by score_total
         # (migration 015 creates it; declared here too so models/migrations agree).
         Index("ix_submissions_leaderboard", "benchmark_id", "status", "score_total"),
@@ -417,6 +431,7 @@ class SubmissionRun(Base):
     different parameters.
     """
     __tablename__ = "submission_runs"
+    historical_evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     submission_id: Mapped[int] = mapped_column(ForeignKey("submissions.id"), index=True)
@@ -432,6 +447,9 @@ class SubmissionRun(Base):
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     metrics_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    measurement_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    # Optional native report pointer and per-point execution diagnostics. No verdicts or readings.
+    point_context_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     metric_configs_json: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     # Submission-time BFCL rules, kept separate from metric_configs_json, which
     # also contains display rows appended by the completed attempt.
@@ -655,6 +673,8 @@ _async_engine = create_async_engine(
     pool_recycle=300,
     connect_args={
         "server_settings": {
+            # Naive created_at defaults must agree with worker/API UTC timestamps.
+            "timezone": "UTC",
             "tcp_keepalives_idle": "60",
             "tcp_keepalives_interval": "30",
             "tcp_keepalives_count": "3",
@@ -700,6 +720,7 @@ _sync_engine = create_engine(
     pool_size=2,
     max_overflow=5,
     connect_args={
+        "options": "-c timezone=UTC",
         "keepalives": 1,
         "keepalives_idle": 60,
         "keepalives_interval": 30,

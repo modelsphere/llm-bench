@@ -1,11 +1,14 @@
 <template>
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
     <div v-if="store.loading" class="text-center py-12 text-gray-500">{{ $t('common.loading') }}</div>
-    <div v-else-if="!benchmark" class="text-center py-12 text-gray-500">{{ $t('benchDetail.notFound') }}</div>
+    <div v-else-if="!benchmark" role="alert" class="text-center py-12 text-gray-500">
+      {{ store.error || $t('benchDetail.notFound') }}
+      <button class="underline ml-2" @click="loadBenchmark">{{ t('common.retry') }}</button>
+    </div>
 
     <div v-else>
       <!-- Header -->
-      <div class="mb-6 flex items-start justify-between gap-4">
+      <div class="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 class="text-2xl font-bold text-gray-900">
             {{ benchmark.name }}
@@ -21,21 +24,29 @@
               >{{ benchmark.config_hash ?? 'n/a' }}</code>
             </div>
             <span class="text-gray-200 select-none">|</span>
-            <span class="text-xs text-gray-400">v{{ benchmark.version }}</span>
+            <span class="text-xs text-gray-400">{{ benchmarkVersion(benchmark.version) }}</span>
+            <span v-if="benchmark.measurement_only" class="text-xs font-semibold text-indigo-700">{{ t('evidence.only') }}</span>
+            <span v-if="benchmark.sealed_digest" class="text-xs text-indigo-700" :title="benchmark.sealed_digest">{{ t('definition.sealed') }}</span>
             <span
-              v-if="benchmark.is_locked"
+              v-else-if="benchmark.is_locked"
               class="text-xs px-1.5 py-0.5 bg-blue-50 text-blue-600 border border-blue-200 rounded"
               :title="$t('benchDetail.lockedTip')"
             >{{ $t('benchDetail.locked') }}</span>
           </div>
         </div>
         <router-link
+          v-if="acceptsSubmissions(benchmark)"
           :to="`/benchmarks/${benchmark.slug}/submit`"
           class="shrink-0 inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700"
         >
           {{ $t('benchDetail.submitYourModel') }}
         </router-link>
       </div>
+
+      <p v-if="!acceptsSubmissions(benchmark)" role="status" class="mb-4 p-3 bg-amber-50 text-sm text-amber-900">
+        {{ benchmark.status === 'active' ? t('definition.blocked') : t('definition.inactive') }}
+      </p>
+      <p v-if="benchmark.measurement_only" class="mb-4 text-sm text-indigo-800">{{ t('definition.measurementHelp') }}</p>
 
       <!-- Scoring & Metrics panel -->
       <div class="mb-6 border border-gray-200 rounded-lg overflow-hidden">
@@ -44,13 +55,13 @@
           class="w-full flex items-center justify-between px-4 py-3 bg-gray-50 hover:bg-gray-100 text-left"
           @click="scoringOpen = !scoringOpen"
         >
-          <span class="text-sm font-semibold text-gray-700">{{ $t('benchDetail.scoringMetrics') }}</span>
+          <span class="text-sm font-semibold text-gray-700">{{ benchmark.measurement_only ? t('subDetail.modules') : t('benchDetail.scoringMetrics') }}</span>
           <span class="text-gray-400 text-xs">{{ scoringOpen ? '▲' : '▼' }}</span>
         </button>
 
         <div v-if="scoringOpen">
           <!-- Overall formula -->
-          <div class="px-4 py-3 bg-white border-b border-gray-100 flex items-baseline gap-3">
+          <div v-if="!benchmark.measurement_only" class="px-4 py-3 bg-white border-b border-gray-100 flex items-baseline gap-3">
             <span class="text-xs font-medium text-gray-500 shrink-0">{{ $t('benchDetail.overall') }}</span>
             <code class="text-xs font-mono text-indigo-700">
               score_total = Σ (module_score × weight) / Σ weight
@@ -71,7 +82,7 @@
               <span class="text-xs font-mono font-medium text-gray-800">{{ label }}</span>
               <span class="text-xs text-gray-400">{{ localizedModuleName(mod.module_name, mod.display_name) }}</span>
               <span class="ml-auto flex items-center gap-3">
-                <span
+                <span v-if="!benchmark.measurement_only"
                   class="text-xs font-medium"
                   :class="mod.weight === 0 ? 'text-gray-400' : 'text-indigo-600'"
                   :title="mod.weight === 0 ? $t('benchDetail.weight0Tip') : ''"
@@ -85,7 +96,7 @@
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-2">
 
                 <!-- Left: Score formula + redlines + metric table -->
-                <div class="space-y-3">
+                <div v-if="!benchmark.measurement_only" class="space-y-3">
                   <!-- Score terms -->
                   <div v-if="scoreTerms(mod).length">
                     <p class="text-xs font-medium text-gray-500 mb-1">{{ $t('benchDetail.scoreFormula') }}</p>
@@ -140,12 +151,7 @@
                 <!-- Right: Params (read-only) -->
                 <div v-if="mod.params_json && Object.keys(mod.params_json).length">
                   <p class="text-xs font-medium text-gray-500 mb-1">{{ $t('benchDetail.params') }}</p>
-                  <div class="grid grid-cols-2 gap-x-4 gap-y-0.5">
-                    <div v-for="(val, key) in mod.params_json" :key="key" class="contents">
-                      <span class="text-xs font-mono text-gray-500 truncate" :title="paramDescription(mod, key)">{{ key }}</span>
-                      <span class="text-xs font-mono text-gray-900 text-right truncate" :title="String(val)">{{ formatParamValue(val) }}</span>
-                    </div>
-                  </div>
+                  <ModuleParameters :params="mod.params_json" :schema="mod.params_schema" />
                 </div>
 
               </div>
@@ -154,8 +160,10 @@
         </div>
       </div>
 
+      <MetricCatalogPanel v-if="benchmark.sealed_digest" :modules="[]" :measurement-only="benchmark.measurement_only"
+        :sealed="true" :snapshot="benchmark.metric_catalog ?? null" class="mb-6 bg-white" />
       <!-- Leaderboard -->
-      <div class="bg-white rounded-lg border border-gray-200 shadow-sm">
+      <div v-if="!benchmark.measurement_only" class="bg-white rounded-lg border border-gray-200 shadow-sm">
         <div class="px-4 py-3 border-b border-gray-200 flex items-center justify-between gap-4 flex-wrap">
           <div>
             <h2 class="text-lg font-medium text-gray-900">{{ $t('benchDetail.leaderboard') }}</h2>
@@ -196,6 +204,9 @@ import { onMounted, ref, reactive, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useBenchmarksStore } from '@/stores/benchmarks'
+import ModuleParameters from '@/components/ModuleParameters.vue'
+import MetricCatalogPanel from '@/components/MetricCatalogPanel.vue'
+import { benchmarkVersion, acceptsSubmissions } from '@/utils/benchmark'
 import { leaderboardApi } from '@/api/client'
 import { disambiguateNames, localizedModuleName } from '@/utils/modules'
 import { groupMetricTerms, GROUPING_MIN } from '@/utils/metricGroups'
@@ -207,7 +218,7 @@ const route = useRoute()
 const store = useBenchmarksStore()
 
 const slug = computed(() => route.params.slug as string)
-const benchmark = computed(() => store.currentBenchmark)
+const benchmark = computed(() => store.currentBenchmark?.slug === slug.value ? store.currentBenchmark : null)
 
 // Modules paired with a unique key (index) and a disambiguated label, so
 // duplicate module names get a #1/#2 suffix and each row's open/closed state
@@ -236,15 +247,18 @@ const filteredRows = computed(() => {
   })
 })
 
-onMounted(async () => {
-  await store.fetchBenchmark(slug.value)
+onMounted(loadBenchmark)
+
+async function loadBenchmark() {
+  const data = await store.fetchBenchmark(slug.value)
+  if (!data) return
   // Default: first module open, rest closed (keyed by row index, not name,
   // so duplicate module names don't share toggle state).
   benchmark.value?.modules?.forEach((_mod: any, i: number) => {
     openModules[i] = i === 0
   })
-  await loadLeaderboard()
-})
+  if (!data.measurement_only) await loadLeaderboard()
+}
 
 function toggleModule(key: number) {
   openModules[key] = !openModules[key]
@@ -360,14 +374,4 @@ function formatThreshold(value: unknown, unit: string): string {
   return `${num}${unit ? ' ' + unit : ''}`
 }
 
-function formatParamValue(val: unknown): string {
-  if (Array.isArray(val)) return val.join(', ')
-  if (val === null || val === undefined) return '—'
-  if (typeof val === 'number') return String(val)
-  return String(val)
-}
-
-function paramDescription(mod: any, key: string): string {
-  return mod.params_schema?.properties?.[key]?.description ?? key
-}
 </script>

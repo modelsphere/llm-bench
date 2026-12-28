@@ -94,7 +94,9 @@ def _split_samples(samples: list, n: int) -> List[list]:
     return [samples[i * chunk: min((i + 1) * chunk, len(samples))] for i in range(n)]
 
 
-def _compute_metrics(records: List[dict], deadline: float = 0.0) -> Dict[str, float]:
+def _compute_metrics(
+    records: List[dict], deadline: float = 0.0, *, evidence: dict | None = None,
+) -> Dict[str, float]:
     """
     Derive latency / throughput stats from raw Executor query records.
 
@@ -145,6 +147,8 @@ def _compute_metrics(records: List[dict], deadline: float = 0.0) -> Dict[str, fl
     if post_deadline:
         logger.warning("[agentic] %d requests incomplete (received after deadline)", len(post_deadline))
 
+    if evidence is not None:
+        evidence.update(has_intervals=False, has_character_rate=False)
     if total == 0:
         return {
             "uptime": 0.0, "total_queries": 0, "errored_queries": 0,
@@ -171,6 +175,9 @@ def _compute_metrics(records: List[dict], deadline: float = 0.0) -> Dict[str, fl
             decode_time = ts[-1] - ts[0]
             if decode_time > 0:
                 output_cps.append(total_chars / decode_time)
+
+    if evidence is not None:
+        evidence.update(has_intervals=bool(itl_ms), has_character_rate=bool(output_cps))
 
     # Uptime = fraction of requests that completed successfully within time window
     uptime = (total - errored) / total if total > 0 else 0.0
@@ -226,7 +233,7 @@ class AgenticBenchTest(BaseTest):
         _mq.MODEL_NAME = self.model
         _mq.API_KEY = self.api_key
 
-    def _run_bench(self, samples: list) -> Dict[str, float]:
+    def _run_bench(self, samples: list, *, evidence: dict | None = None) -> Dict[str, float]:
         """
         Spin up CONCURRENCY Executor threads, drain their output for MAX_SECONDS,
         then stop everything and compute metrics.
@@ -273,7 +280,10 @@ class AgenticBenchTest(BaseTest):
             except Empty:
                 break
 
-        return _compute_metrics(records, deadline)
+        if evidence is not None:
+            # Empty shards exit without issuing a request, even if a thread was created.
+            evidence["nonempty_shards"] = sum(bool(shard) for shard in shards)
+        return _compute_metrics(records, deadline, evidence=evidence)
 
     # ------------------------------------------------------------------
     # Public interface
@@ -310,11 +320,13 @@ class AgenticBenchTest(BaseTest):
                 self.name, dataset_path, len(samples), self.CONCURRENCY, self.MAX_SECONDS,
             )
 
-            m = self._run_bench(samples)
+            evidence = {}
+            m = self._run_bench(samples, evidence=evidence)
             conc = self.CONCURRENCY
 
             # Store per-concurrency metrics (consistent with b_realworld.py _cN convention)
-            metrics: Dict[str, float] = {f"{k}_c{conc}": v for k, v in m.items()}
+            metrics = {f"{k}_c{conc}": v for k, v in m.items()}
+            metrics["window_evidence"] = evidence
             metrics["reported_concurrency"] = conc
 
             logger.info(

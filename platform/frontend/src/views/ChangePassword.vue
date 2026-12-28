@@ -7,7 +7,7 @@
       </div>
 
       <form class="space-y-6" @submit.prevent="submit">
-        <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+        <div v-if="error" role="alert" class="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
           {{ error }}
         </div>
         <div v-if="success" class="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded text-sm">
@@ -37,7 +37,7 @@
             autocomplete="new-password"
             class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
           />
-          <p class="mt-1 text-xs text-gray-400">{{ $t('auth.changePw.min8') }}</p>
+          <p class="mt-1 text-xs text-gray-400">{{ $t('auth.validation.passwordLength') }}</p>
         </div>
 
         <div>
@@ -65,6 +65,7 @@
 </template>
 
 <script setup lang="ts">
+import { authError } from '@/utils/errors'
 import { ref } from 'vue'
 import { authApi } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
@@ -98,7 +99,7 @@ async function submit() {
     next.value = ''
     confirm.value = ''
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('auth.changePw.failed')
+    error.value = authError(e, t, t('auth.changePw.failed'))
   } finally {
     loading.value = false
   }

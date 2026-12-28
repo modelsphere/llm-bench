@@ -25,6 +25,7 @@ from bench.modules.base import (
     MetricConfig,
     MetricDescriptor,
     ModuleResult,
+    PointObservation,
     TestModule,
     _noop_progress,
 )
@@ -160,6 +161,24 @@ class BFCLV4Params(BaseModel):
                     "BFCL scan budget exceeds 47 hours; reduce max_seconds or set max_total_seconds"
                 )
         return self
+
+
+def _collection_issues(params, metrics):
+    """Required signals are independent of redlines and representative selection."""
+    issues = []
+    for key in params.required_metrics:
+        value = metrics.get(key)
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            issues.append(f"BFCL required metric unavailable: {key}")
+    for key, minimum in (
+        ("ttft_coverage", params.min_ttft_coverage),
+        ("input_usage_coverage", params.min_usage_coverage),
+        ("output_usage_coverage", params.min_usage_coverage),
+        ("cache_usage_coverage", params.min_cache_usage_coverage),
+    ):
+        if minimum and float(metrics.get(key) or 0) < minimum:
+            issues.append(f"BFCL telemetry coverage below threshold: {key}")
+    return issues
 
 
 def run_process(command, *, env, deadline, cancel_event):
@@ -353,7 +372,8 @@ class BFCLV4Module(TestModule):
         result = ModuleResult(artifacts=[str(index)])
         grid = params.concurrency_grid
         deadline = time.monotonic() + self.time_budget_seconds(params)
-        configs = endpoint.run_context.get("metric_configs") or []
+        only = endpoint.run_context.get("measurement_only") is True
+        configs = [] if only else endpoint.run_context.get("metric_configs") or []
         # Aggregate metrics do not exist on a child point. Their rules still
         # participate in the protocol hash and the worker's final evaluation.
         point_configs = [c for c in configs if c.get("key") not in BFCL_SCAN_METRIC_KEYS]
@@ -399,16 +419,30 @@ class BFCLV4Module(TestModule):
                     endpoint, point, str(root / f"c{concurrency}"), point_progress, cancel_event,
                     **selection,
                 )
-                required = ["total_tpm", *[c["key"] for c in point_configs
-                                         if c.get("role") in ("score", "redline")]]
-                valid = not child.error and all(
-                    isinstance(child.metrics.get(k), (int, float))
-                    and math.isfinite(child.metrics[k]) for k in required)
-                _, eligible = evaluate(child.metrics, point_configs)
-                levels[f"c{concurrency}"] = {
-                    **child.metrics, "valid": int(valid), "eligible": int(valid and eligible),
-                    "case_concurrency": concurrency,
-                }
+                # Capture the execution outcome before native score/redline validation.
+                if child.observations:
+                    result.observations.extend(child.observations)
+                else:
+                    status = "completed"
+                    if child.error:
+                        status = (child.metrics.get("diagnostic") or {}).get("status", "failed")
+                        if status not in ("failed", "timed_out", "canceled"):
+                            status = "failed"
+                    result.observations.append(PointObservation(
+                        concurrency, "measure", dict(child.metrics), status,
+                        None if status == "completed" else status,
+                    ))
+                level = {**child.metrics, "case_concurrency": concurrency}
+                valid = not child.error
+                if not only:
+                    required = ["total_tpm", *[c["key"] for c in point_configs
+                                             if c.get("role") in ("score", "redline")]]
+                    valid = valid and all(
+                        isinstance(child.metrics.get(k), (int, float))
+                        and math.isfinite(child.metrics[k]) for k in required)
+                    _, eligible = evaluate(child.metrics, point_configs)
+                    level["eligible"] = int(valid and eligible)
+                levels[f"c{concurrency}"] = {**level, "valid": int(valid)}
                 if not valid:
                     error = child.error or "Missing required point metrics"
                     levels[f"c{concurrency}"]["error"] = error
@@ -436,8 +470,14 @@ class BFCLV4Module(TestModule):
                 canceled = exc
                 stop_reason = result.error = "BFCL scan canceled"
             if active_concurrency is not None:
+                status = "timed_out" if timed_out else "canceled"
+                partial = getattr(exc, "partial_result", None)
+                result.observations.append(PointObservation(
+                    active_concurrency, "measure", dict(partial.metrics) if partial else {},
+                    status, status,
+                ))
                 levels[f"c{active_concurrency}"] = {
-                    "valid": 0, "eligible": 0, "case_concurrency": active_concurrency,
+                    "valid": 0, **({} if only else {"eligible": 0}), "case_concurrency": active_concurrency,
                     "error": stop_reason,
                     "diagnostic": getattr(exc, "diagnostic", None),
                 }
@@ -450,16 +490,17 @@ class BFCLV4Module(TestModule):
         finally:
             # Keep a representative even on cancellation for diagnostics; the
             # cancellation flag always prevents it from ranking or becoming a best level.
-            passing = [(k, v) for k, v in levels.items() if v["eligible"]]
+            passing = [(k, v) for k, v in levels.items() if v.get("eligible")]
             diagnostic = [(k, v) for k, v in levels.items() if v["valid"]]
-            choices = passing or diagnostic
+            choices = [] if only else passing or diagnostic
             if choices:
                 key, best = max(choices, key=lambda kv: (
                     kv[1]["total_tpm"], -kv[1]["case_concurrency"]))
                 result.metrics.update({k: v for k, v in best.items()
                                        if k not in ("valid", "eligible", "error")})
                 result.metrics["reported_concurrency"] = int(key[1:])
-            elif canceled is None:
+                result.reported_point_id = grid.index(int(key[1:])) + 1
+            elif canceled is None and not diagnostic:
                 result.error = stop_reason or "BFCL scan produced no valid concurrency point"
             complete = len(levels) == len(grid) and all(v["valid"] for v in levels.values())
             result.metrics.update(
@@ -481,7 +522,11 @@ class BFCLV4Module(TestModule):
                 protocol_params.pop("allow_request_failures")
             if params.case_selection == "head":
                 protocol_params.pop("case_selection")
-            protocol = {"params": protocol_params, "redlines": configs}
+            protocol = {"params": protocol_params}
+            if only:
+                protocol["measurement_only"] = True
+            else:
+                protocol["redlines"] = configs
             _write_json(root / "scan.json", {
                 "protocol_hash": hashlib.sha256(json.dumps(
                     protocol, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
@@ -688,18 +733,14 @@ class BFCLV4Module(TestModule):
                             json.dumps(EventSummary(phase_root).poll()))
             phase = "validate_metrics"
             result.metrics = json.loads((root / "summary.json").read_text())["metrics"]
-            for key in params.required_metrics:
-                value = result.metrics.get(key)
-                if not isinstance(value, (int, float)) or not math.isfinite(value):
-                    raise ValueError(f"BFCL required metric unavailable: {key}")
-            for key, minimum in [
-                ("ttft_coverage", params.min_ttft_coverage),
-                ("input_usage_coverage", params.min_usage_coverage),
-                ("output_usage_coverage", params.min_usage_coverage),
-                ("cache_usage_coverage", params.min_cache_usage_coverage),
-            ]:
-                if minimum and (result.metrics.get(key) or 0) < minimum:
-                    raise ValueError(f"BFCL telemetry coverage below threshold: {key}")
+            # Native required fields and coverage gates can fail after successful grading.
+            # Preserve the computed point independently of that verdict.
+            result.observations.append(PointObservation(params.concurrency, "measure", dict(result.metrics)))
+            issues = _collection_issues(params, result.metrics)
+            if issues:
+                if endpoint.run_context.get("measurement_only") is not True:
+                    raise ValueError(issues[0])
+                result.observations[-1].details["collection_issues"] = issues
             if time.monotonic() >= deadline:
                 raise BenchmarkTimeout("BFCL exceeded its total wall-clock budget")
             logger.info("BFCL metrics context=%s metrics=%s", json.dumps(context), json.dumps(result.metrics))
@@ -721,6 +762,8 @@ class BFCLV4Module(TestModule):
                 else f"BFCL {type(exc).__name__}"
             )
         finally:
+            if result.observations and status in ("canceled", "timed_out"):
+                result.observations[0].status = result.observations[0].reason = status
             diagnostic = None
             if result.error:
                 if runner_active:

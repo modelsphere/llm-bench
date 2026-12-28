@@ -156,6 +156,7 @@ class BoundedLogBuffer:
         max_bytes: int = DEFAULT_MAX_BYTES,
         prefix: str = "",
         prefix_truncated: bool = False,
+        attempt: int | None = None,
     ) -> None:
         # Reserve the live floor before anything else, then let the prefix take
         # at most what remains. The floor scales down for a cap smaller than it,
@@ -165,6 +166,7 @@ class BoundedLogBuffer:
         if prefix and _nbytes(prefix) > allowance:
             prefix = _tail_lines_within(prefix, allowance)
             prefix_truncated = True
+        self.attempt = attempt
         self.prefix = prefix          # immutable after __init__ — safe to read unlocked
         self.prefix_truncated = prefix_truncated
         self.max_bytes = max(0, max_bytes - _nbytes(prefix))
@@ -329,7 +331,11 @@ def _persist(submission_id: int, buffer: BoundedLogBuffer) -> None:
         session = None
         try:
             session = get_sync_session()
-            session.query(Submission).filter_by(id=submission_id).update(
+            target = session.query(Submission).filter_by(id=submission_id)
+            if buffer.attempt is not None:
+                # A timed-out owner may flush after a new attempt has started.
+                target = target.filter_by(run_attempts=buffer.attempt)
+            target.update(
                 {
                     Submission.worker_log_gz: gz,
                     Submission.worker_log_truncated: truncated,
@@ -375,6 +381,7 @@ def capture_submission_logs(
     max_bytes: int = DEFAULT_MAX_BYTES,
     flush_interval: float = DEFAULT_FLUSH_SECONDS,
     carry_prior: bool = True,
+    attempt: int | None = None,
 ):
     """Attach a per-submission root-logger capture handler for the duration of a run.
 
@@ -420,7 +427,7 @@ def capture_submission_logs(
             )
 
     buffer = BoundedLogBuffer(
-        max_bytes, prefix=carry_prefix + header, prefix_truncated=carry_truncated
+        max_bytes, prefix=carry_prefix + header, prefix_truncated=carry_truncated, attempt=attempt
     )
     handler = CaptureHandler(submission_id, buffer)
     handler.setFormatter(logging.Formatter(_LOG_FORMAT))

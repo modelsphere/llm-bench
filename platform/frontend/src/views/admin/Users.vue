@@ -16,7 +16,7 @@
       </button>
     </div>
 
-    <div v-if="error" class="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+    <div v-if="error" role="alert" class="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
       {{ error }}
     </div>
 
@@ -105,7 +105,7 @@
         </button>
       </div>
 
-      <div v-if="resetError" class="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+      <div v-if="resetError" role="alert" class="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
         {{ resetError }}
       </div>
 
@@ -186,6 +186,7 @@
 </template>
 
 <script setup lang="ts">
+import { authError } from '@/utils/errors'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -242,7 +243,7 @@ async function load() {
     const { data } = await adminUsersApi.list()
     users.value = data
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('users.loadFailed')
+    error.value = authError(e, t, t('users.loadFailed'))
   } finally {
     loading.value = false
   }
@@ -258,7 +259,7 @@ async function setRole(u: AdminUser, role: 'admin' | 'user') {
     const i = users.value.findIndex((x) => x.id === u.id)
     if (i !== -1) users.value[i] = data
   } catch (e: any) {
-    error.value = e.response?.data?.detail || t('users.roleFailed')
+    error.value = authError(e, t, t('users.roleFailed'))
   } finally {
     busyId.value = null
   }
@@ -271,7 +272,7 @@ async function loadResets() {
     const { data } = await passwordResetApi.list()
     resets.value = data
   } catch (e: any) {
-    resetError.value = e.response?.data?.detail || t('users.resetsLoadFailed')
+    resetError.value = authError(e, t, t('users.resetsLoadFailed'))
   } finally {
     resetsLoading.value = false
   }
@@ -290,7 +291,7 @@ async function approveReset(r: PasswordResetRequest) {
     copied.value = false
     await loadResets()
   } catch (e: any) {
-    resetError.value = e.response?.data?.detail || t('users.approveFailed')
+    resetError.value = authError(e, t, t('users.approveFailed'))
   } finally {
     resetBusyId.value = null
   }
@@ -304,7 +305,7 @@ async function rejectReset(r: PasswordResetRequest) {
     await passwordResetApi.reject(r.id)
     await loadResets()
   } catch (e: any) {
-    resetError.value = e.response?.data?.detail || t('users.rejectFailed')
+    resetError.value = authError(e, t, t('users.rejectFailed'))
   } finally {
     resetBusyId.value = null
   }

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi } from '@/api/client'
+import { currentSession, tabToken } from '@/stores/session'
 
 interface User {
   id: number
@@ -10,7 +11,7 @@ interface User {
 }
 
 export const useAuthStore = defineStore('auth', () => {
-  const token = ref<string | null>(localStorage.getItem('token'))
+  const token = tabToken
   const user = ref<User | null>(JSON.parse(localStorage.getItem('user') || 'null'))
 
   const isAuthenticated = computed(() => !!token.value)
@@ -18,56 +19,61 @@ export const useAuthStore = defineStore('auth', () => {
   const isAdmin = computed(() => user.value?.role === 'admin' || user.value?.role === 'super_admin')
   const isSuperAdmin = computed(() => user.value?.role === 'super_admin')
 
-  function setAuth(newToken: string, newUser: User) {
-    token.value = newToken
-    user.value = newUser
-    localStorage.setItem('token', newToken)
-    localStorage.setItem('user', JSON.stringify(newUser))
-  }
+  const profileUnavailable = ref(false)
 
   // Replace just the token, keeping the current user. Used after change-password,
   // which invalidates older tokens and hands back a fresh one for this session.
   function setToken(newToken: string) {
+    if (!currentSession()) return
     token.value = newToken
     localStorage.setItem('token', newToken)
   }
 
   async function fetchMe() {
-    if (!token.value) return
+    const session = token.value
+    if (!session) return
     try {
       const { data } = await authApi.me()
+      if (token.value !== session || !currentSession()) return
       user.value = { id: data.id, email: data.email, username: data.username, role: data.role as User['role'] }
       localStorage.setItem('user', JSON.stringify(user.value))
-    } catch {
-      logout()
+      profileUnavailable.value = false
+    } catch (e: any) {
+      if (token.value !== session || e.code === 'ERR_CANCELED') return
+      if (e.response?.status === 401) logout()
+      else profileUnavailable.value = true
     }
+  }
+
+  async function startSession(accessToken: string) {
+    // The identity endpoint requires the new token. Cache only a real profile.
+    if (!currentSession()) return
+    user.value = null
+    localStorage.removeItem('user')
+    setToken(accessToken)
+    await fetchMe()
+    if (!token.value) throw new Error('Session rejected')
   }
 
   async function login(email: string, password: string) {
     const { data } = await authApi.login({ email, password })
-    // Save token first so me() request can attach it
-    setAuth(data.access_token, { id: 0, email, username: '', role: data.role as User['role'] })
-    // Fetch full user profile after token is saved
-    const { data: meData } = await authApi.me()
-    user.value = { id: meData.id, email: meData.email, username: meData.username, role: meData.role as User['role'] }
+    await startSession(data.access_token)
   }
 
   async function register(email: string, username: string, password: string) {
     const { data } = await authApi.register({ email, username, password })
-    // Save token first so the me() request can attach it (mirrors login()).
-    // Otherwise me() fires unauthenticated → 401 → interceptor bounces the
-    // brand-new user to /login on signup.
-    setAuth(data.access_token, { id: 0, email, username, role: data.role as User['role'] })
-    const { data: meData } = await authApi.me()
-    user.value = { id: meData.id, email: meData.email, username: meData.username, role: meData.role as User['role'] }
+    await startSession(data.access_token)
   }
 
   function logout() {
+    if (currentSession()) {
+      localStorage.removeItem('token')
+      localStorage.removeItem('user')
+    }
+    profileUnavailable.value = false
     token.value = null
     user.value = null
-    localStorage.removeItem('token')
-    localStorage.removeItem('user')
   }
 
-  return { token, user, isAuthenticated, isAdmin, isSuperAdmin, setToken, login, register, logout, fetchMe }
+  return { token, user, profileUnavailable, isAuthenticated, isAdmin, isSuperAdmin, setToken, login, register, logout, fetchMe }
 })

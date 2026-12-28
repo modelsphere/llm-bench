@@ -1433,6 +1433,11 @@ def _run_benchmark(
     tpots: List[float] = []
     out_tpss: List[float] = []
     sum_completion_tokens = 0
+    # The native report may estimate tokens from chunks. Preserve that provenance
+    # before aggregating so consumers can distinguish it from exact usage.
+    exact_tokens = True
+    timing_complete = True
+    has_decode_samples = False
 
     # Evaluators that need to know WHICH sample they are grading (e.g. SimpleQA,
     # which keeps a per-sample grade breakdown that must be sliced to the first
@@ -1533,6 +1538,14 @@ def _run_benchmark(
                     cutoff_so_far += 1
                 if perf.get("refits"):
                     refit_so_far += 1
+                tokens = perf.get("completion_tokens")
+                if perf.get("tokens_estimated") or type(tokens) is not int or tokens < 0:
+                    exact_tokens = False
+                if stream and tokens != 0:
+                    if perf.get("ttft_ms") is None:
+                        timing_complete = False
+                    if type(tokens) is int and tokens > 1:
+                        has_decode_samples = True
                 if perf.get("ttft_ms") is not None:
                     ttfts.append(perf["ttft_ms"])
                 if perf.get("tpot_ms") is not None:
@@ -1596,6 +1609,9 @@ def _run_benchmark(
         "output_tps_mean": _mean(out_tpss),
         "service_tps": (sum_completion_tokens / elapsed) if elapsed > 0 else None,
         "completion_tokens_total": sum_completion_tokens,
+        "exact_tokens": exact_tokens,
+        "timing_complete": timing_complete,
+        "has_decode_samples": has_decode_samples,
         "n_ttft": len(ttfts),
         "n_tpot": len(tpots),
         "n_out_tps": len(out_tpss),
@@ -2815,6 +2831,7 @@ class OpenCompassTest(BaseTest):
                         )
                     break
                 if result.get("skipped"):
+                    details[bench_name] = result
                     logger.warning("[%s] %s skipped (no data)", self.name, bench_name)
                     continue
                 scores[bench_name] = result["score"]

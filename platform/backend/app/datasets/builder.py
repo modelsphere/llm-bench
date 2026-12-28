@@ -377,6 +377,7 @@ def build_dataset(
     should_stop: "StopFn | None" = None,
     protected_builds: "set[str] | None" = None,
     allow_prune: bool = True,
+    load_protected_builds: Callable[[], set[str]] | None = None,
 ) -> BuildResult:
     """Collect one dataset for `profile` and publish it. Never raises for an
     ordinary failure — returns a `failed` BuildResult with the reason, leaving
@@ -430,6 +431,8 @@ def build_dataset(
             f"{profile.keep_builds} — min_retain_hours={profile.min_retain_hours:g} "
             f"covers {projected} builds at one every {profile.schedule_interval_hours:g}h"
         )
+    if load_protected_builds is not None and projected < 2:
+        say("note: the collector also retains the previous build for one publication")
     source = as_source(source)
     logger.info("[feed:%s] source: %s", profile.name,
                 source.describe(profile.filters, start, end, limit=base_quota))
@@ -533,6 +536,18 @@ def build_dataset(
         if not is_timed:
             load = measure_load(source, profile, end, say=say, should_stop=stop)
 
+        # A submission can read the previous pointer just before publication
+        # and commit just after the retention query. Keep that build one cycle.
+        previous = None
+        if allow_prune and load_protected_builds is not None:
+            try:
+                previous = dataset_feed.resolve_latest(feed_root, profile.name)
+                # A missing or malformed pointer can also be reported as None.
+                if previous is None and dataset_feed.list_build_files(feed_root, profile.name):
+                    allow_prune = False
+            except Exception:
+                logger.warning("[feed:%s] cannot read previous build", profile.name, exc_info=True)
+                allow_prune = False
         build = dataset_feed.publish(
             feed_root, profile.name, staged,
             build_id=build_id,
@@ -556,9 +571,18 @@ def build_dataset(
         return BuildResult(status="failed", error=f"{type(exc).__name__}: {exc}",
                            stats=stats.as_dict(), window_start=start, window_end=end, seed=seed)
 
-    # Skipped when the caller could not determine which builds are in use:
-    # retention against an unknown protected set is how you delete a dataset a
-    # running benchmark is reading.
+    # Read the live set after publishing, never before a potentially long collection.
+    # A lookup failure must not roll back publication or permit any deletions.
+    if allow_prune and load_protected_builds is not None:
+        try:
+            protected_builds = set(protected_builds or ()) | load_protected_builds()
+            if previous is not None:
+                protected_builds.add(previous.build_id)
+        except Exception:
+            logger.warning(
+                "[feed:%s] cannot read in-flight dataset pins", profile.name, exc_info=True
+            )
+            allow_prune = False
     pruned = dataset_feed.prune(
         feed_root, profile.name,
         keep=profile.keep_builds,
@@ -937,7 +961,7 @@ def measure_load(
 
 
 def retained_builds(profile: BuildProfile, schedule_interval_hours: float) -> int:
-    """How many builds the profile will actually hold on disk.
+    """Estimate the count and age floor before extra live or previous pointer pins.
 
     `keep_builds` is not the answer on its own: retention deletes a build only
     when it is BOTH beyond the keep count AND older than `min_retain_hours`, so

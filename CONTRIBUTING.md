@@ -43,11 +43,12 @@ downgrade, upgrade) and a hygiene gate.
 
 ## Adding a benchmark module
 
-Subclass `TestModule` in `bench/modules/`, register it in `MODULE_REGISTRY`,
-and give it a `ParamsSchema`, metric descriptors and default metric configs.
-A module returns raw metrics only — scoring and pass/fail belong to the
-benchmark's metric configs, so the same module can be judged differently by
-different benchmarks. Add a test that runs it against `mock_server.py`.
+Start with the [offline module example](packages/metric-schema/README.md#try-a-module-offline).
+Subclass `TestModule` in `bench/modules/` and register it in `MODULE_REGISTRY`.
+Give it a `ParamsSchema`, native metric descriptors and default metric configs
+as needed. Keep scoring and pass/fail in the evaluator. To support measurement-only
+benchmarks, also declare the effective capabilities and register a measurement producer.
+Test the producer against the catalog, then exercise the real module with `mock_server.py`.
 
 ## License
 

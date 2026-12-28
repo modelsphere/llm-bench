@@ -30,16 +30,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import (
     ensure_can_manage,
-    require_admin,
     require_service_or_admin,
     resolve_user_from_token,
 )
+from app.core.frozen import lock_frozen
 from app.db.models import (
     Benchmark,
     BenchmarkModule,
+    BenchmarkStatus,
     DatasetBuildStatus,
     ReplayDatasetBuild,
     ReplayDatasetProfile,
+    Submission,
+    SubmissionRun,
+    SubmissionStatus,
     User,
     _async_session_factory,
     get_async_session,
@@ -54,6 +58,7 @@ from app.schemas.replay_datasets import (
     FeedHealthResponse,
     FreezeBuildRequest,
     FrozenDatasetResponse,
+    ReleaseFrozenRequest,
     FrozenImportResponse,
     FrozenListResponse,
     ProbeRequest,
@@ -128,6 +133,7 @@ async def _frozen_usage(session: AsyncSession) -> dict[str, list[str]]:
     result = await session.execute(
         select(Benchmark.name, BenchmarkModule.params_json)
         .join(BenchmarkModule, BenchmarkModule.benchmark_id == Benchmark.id)
+        .where(Benchmark.status != BenchmarkStatus.ARCHIVED)
     )
     usage: dict[str, list[str]] = {}
     for name, params in result.all():
@@ -731,10 +737,13 @@ async def freeze_build(
     profile_id: int,
     build_row_id: int,
     body: FreezeBuildRequest,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_service_or_admin),
     session: AsyncSession = Depends(get_async_session),
 ):
     """Freeze one build into a permanent dataset the rolling retention can't touch.
+    An admin freezes any profile's build; a service account, only the builds of
+    the profiles it created (a platform that samples a replica and freezes the
+    sample as one step).
 
     The build stays where it is; freezing hard-links its bytes into a stable
     `frozen/<name>.jsonl[.gz]` and returns the path an admin pastes into a
@@ -742,6 +751,7 @@ async def freeze_build(
     writer of the datasets volume); this only validates and proxies, exactly like
     'rebuild now'."""
     profile = await _get_profile(session, profile_id)
+    ensure_can_manage(admin, profile, "collection profiles")
     build = await session.get(ReplayDatasetBuild, build_row_id)
     if build is None or build.profile_id != profile.id:
         raise HTTPException(status_code=404, detail="Build not found for this profile")
@@ -750,6 +760,16 @@ async def freeze_build(
             status_code=409,
             detail="Only a completed (ready) build can be frozen.",
         )
+    if not build.sha256:
+        raise HTTPException(409, "Cannot verify a build without a content digest")
+    await lock_frozen(session, body.name)
+    existing = await asyncio.to_thread(_resolve_frozen, body.name)
+    if existing is not None:
+        if (existing.frozen_by_user_id != admin.id or existing.origin
+                or existing.source_profile != profile.name
+                or existing.source_build_id != build.build_id or existing.sha256 != build.sha256):
+            raise HTTPException(409, "Frozen name already belongs to a different sample or owner")
+        return FrozenDatasetResponse(**vars(existing))
     frozen_by = (
         getattr(admin, "username", None) or getattr(admin, "email", None) or str(admin.id)
     )
@@ -762,12 +782,18 @@ async def freeze_build(
         "window_start": build.window_start.isoformat() if build.window_start else None,
         "window_end": build.window_end.isoformat() if build.window_end else None,
         "frozen_by": frozen_by,
+        "frozen_by_user_id": admin.id,
     })
     if resp.status_code in (400, 404, 409):
         raise HTTPException(status_code=resp.status_code, detail=_collector_detail(resp))
     if resp.status_code >= 400:
         raise HTTPException(status_code=502, detail=f"Collector refused the freeze: {resp.text[:300]}")
-    return FrozenDatasetResponse(**resp.json())
+    data = resp.json()
+    if (data.get("name") != body.name or data.get("source_profile") != profile.name
+            or data.get("source_build_id") != build.build_id
+            or data.get("sha256") != build.sha256 or data.get("frozen_by_user_id") != admin.id):
+        raise HTTPException(502, "Collector returned a different sample or owner")
+    return FrozenDatasetResponse(**data)
 
 
 @router.get("/frozen", response_model=FrozenListResponse)
@@ -792,30 +818,102 @@ async def list_frozen_datasets(
     )
 
 
+async def _retire_references(session: AsyncSession, dataset, user: User,
+                             release: ReleaseFrozenRequest | None) -> bool:
+    """Lock as submit_benchmark does. Archived definitions still retain their provenance."""
+    allowed = {ref.id: ref.digest for ref in release.benchmarks} if release else {}
+    matching = (
+        select(Benchmark, BenchmarkModule.params_json)
+        .join(BenchmarkModule, BenchmarkModule.benchmark_id == Benchmark.id)
+        .where(BenchmarkModule.params_json["dataset_path"].astext == dataset.path)
+        .order_by(Benchmark.id)
+        .with_for_update(of=Benchmark)
+    )
+    definitions = {b.id: b for b, params in (await session.execute(matching)).all()
+                   if (params.get("dataset_source") or "fixed") == "fixed"}
+    pending = select(Submission.id, Submission.benchmark_id,
+                     Submission.execution_snapshot_json).where(
+        Submission.status.in_((SubmissionStatus.QUEUED, SubmissionStatus.RUNNING))
+    )
+    for sid, bid, snapshot in (await session.execute(pending)).all():
+        if bid in definitions or any(
+            (m.get("dataset") or {}).get("frozen") == dataset.name
+            for m in (snapshot or {}).get("modules") or []
+        ):
+            raise HTTPException(409, f"Frozen dataset still needed by submission {sid}")
+    direct = await session.scalar(
+        select(SubmissionRun.submission_id)
+        .join(Submission, Submission.id == SubmissionRun.submission_id)
+        .where(Submission.status.in_((SubmissionStatus.QUEUED, SubmissionStatus.RUNNING)),
+               SubmissionRun.params_json["dataset_path"].astext == dataset.path)
+        .limit(1)
+    )
+    if direct is not None:
+        raise HTTPException(409, f"Frozen dataset still needed by submission {direct}")
+    retiring = []
+    for b in definitions.values():
+        if b.status == BenchmarkStatus.ARCHIVED:
+            continue
+        if (b.created_by_user_id != user.id or not b.sealed_digest
+                or allowed.get(b.id) != b.sealed_digest):
+            raise HTTPException(409, f"Frozen dataset still referenced by benchmark {b.slug}")
+        retiring.append(b)
+    for b in retiring:
+        b.status = BenchmarkStatus.ARCHIVED
+    return bool(retiring)
+
+
+@router.post("/frozen/{name}/release", status_code=status.HTTP_204_NO_CONTENT)
+async def release_frozen_dataset(
+    name: str, body: ReleaseFrozenRequest,
+    user: User = Depends(require_service_or_admin),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Retire explicitly identified Setup definitions and remove the matching sample."""
+    await _remove_frozen(name, user, session, release=body)
+
+
 @router.delete("/frozen/{name}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_frozen_dataset(
     name: str,
-    force: bool = False,
-    _admin: User = Depends(require_admin),
+    user: User = Depends(require_service_or_admin),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """Delete a frozen dataset. Refuses (409) when a `fixed` benchmark still
-    points at it — deleting it would make that benchmark silently fall back to
-    the worker's default dataset — unless `force=true`."""
+    """Remove unreferenced content. A legacy force flag cannot bypass an execution pin."""
+    await _remove_frozen(name, user, session)
+
+
+async def _remove_frozen(name: str, user: User, session: AsyncSession, *,
+                         release: ReleaseFrozenRequest | None = None) -> None:
+    await lock_frozen(session, name)
     dataset = await asyncio.to_thread(_resolve_frozen, name)
     if dataset is None:
+        if release is not None:
+            return
         raise HTTPException(status_code=404, detail=f"No frozen dataset named {name!r}")
-    if not force:
-        used = (await _frozen_usage(session)).get(dataset.path, [])
-        if used:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"Frozen dataset {name!r} is still referenced by: "
-                    f"{', '.join(used)}. Repoint those benchmarks first, or "
-                    f"pass force=true."
-                ),
-            )
+    if not is_admin_or_above(user.role) and dataset.frozen_by_user_id != user.id:
+        raise HTTPException(403, "A service account may delete only the datasets it froze")
+    if release and (dataset.origin or dataset.source_profile != release.source_profile
+                    or dataset.source_build_id != release.source_build_id
+                    or dataset.sha256 != release.sha256):
+        raise HTTPException(409, "Frozen sample has a different source, build or digest")
+    if await _retire_references(session, dataset, user, release):
+        # The archive must be durable before unlinking. A collector outage is
+        # retryable, whereas an active definition missing its input is not.
+        await session.commit()
+        await lock_frozen(session, name)
+        current = await asyncio.to_thread(_resolve_frozen, name)
+        if current is None:
+            return
+        if current != dataset:
+            raise HTTPException(409, "Frozen sample changed during retirement")
+        # Do not retire new references created between the transactions.
+        await _retire_references(session, current, user, None)
+    await _delete_file(name)
+
+
+async def _delete_file(name: str) -> None:
+
     if not collector_base_url():
         # No collector to write the volume: the backend removes the files
         # itself, as it writes an import itself, so an installation that only
@@ -825,7 +923,9 @@ async def delete_frozen_dataset(
         await asyncio.to_thread(dataset_feed.delete_frozen, None, name)
         return
     resp = await _collector_call("DELETE", f"/frozen/{name}")
-    if resp.status_code in (400, 404):
+    if resp.status_code == 404:
+        return
+    if resp.status_code in (400, 403, 409):
         raise HTTPException(status_code=resp.status_code, detail=_collector_detail(resp))
     if resp.status_code >= 400:
         raise HTTPException(status_code=502, detail=f"Collector refused the delete: {resp.text[:300]}")

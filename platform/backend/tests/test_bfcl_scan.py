@@ -13,6 +13,7 @@ from sqlalchemy import inspect
 from sqlalchemy.orm import Session, make_transient_to_detached
 
 from app.api.submissions import _normalize_extra_params
+from app.core.attempts import reset_attempt
 from app.db.models import Benchmark, ModuleRunStatus, Submission, SubmissionStatus
 from app.queue import jobs
 from app.schemas.benchmarks import SubmissionExtraParams
@@ -82,8 +83,7 @@ def test_worker_executes_and_freezes_the_submission_grid_without_point_fanout(
     if retry:
         # A previous attempt completed this module before the worker crashed.
         run.metric_configs_json.append({"key": "prior_attempt_only", "role": "display"})
-        session.query.return_value.filter_by.return_value.all.return_value = [run]
-        jobs._reset_submission_for_retry(session, submission)
+        reset_attempt(submission, [run])
     mod = SimpleNamespace(id=1, module_name="bfcl_v4", weight=1, order_index=0,
                           params_json={"concurrency": 2}, metric_configs_json=[
                               {"key": "accuracy", "role": "redline", "min_val": 0.99}])
@@ -122,10 +122,9 @@ def test_worker_executes_and_freezes_the_submission_grid_without_point_fanout(
             (root / "summary.json").write_text(json.dumps({"metrics": metrics}))
     monkeypatch.setattr("bench.modules.bfcl_v4.run_process", runner)
     if failure == "late_cancel":
-        refreshes = []
         def refresh(row, **kwargs):
-            refreshes.append(row)
-            if len(refreshes) == 2:
+            # Cancel when the completed scan reacquires its verdict lock.
+            if seen == grid:
                 submission.status = SubmissionStatus.CANCELED
         session.refresh.side_effect = refresh
     if failure == "artifact_cancel":
@@ -184,7 +183,7 @@ def test_worker_executes_and_freezes_the_submission_grid_without_point_fanout(
     if retry:
         # A further redelivery must also discard this attempt's display rows.
         assert any(c["key"].startswith("c1.") for c in run.metric_configs_json)
-        jobs._reset_submission_for_retry(session, submission)
+        reset_attempt(submission, [run])
         assert run.metric_configs_json == run.frozen_metric_configs_json == frozen_configs
 
 
@@ -197,14 +196,12 @@ def test_retry_preserves_legacy_bfcl_snapshot_and_missing_config_fallback(config
 
     run = SubmissionRun(module_name="bfcl_v4", metric_configs_json=configs)
     submission = Submission(id=41)
-    session = MagicMock()
-    session.query.return_value.filter_by.return_value.all.return_value = [run]
-    jobs._reset_submission_for_retry(session, submission)
+    reset_attempt(submission, [run])
     assert run.metric_configs_json == configs
     assert run.frozen_metric_configs_json == configs
     if configs:
         run.metric_configs_json.append({"key": "runtime_only", "role": "display"})
-        jobs._reset_submission_for_retry(session, submission)
+        reset_attempt(submission, [run])
         assert run.metric_configs_json == configs
 
 
@@ -219,8 +216,10 @@ def test_submit_freezes_bfcl_rules_separately_from_display_snapshot(monkeypatch,
     from app.schemas.benchmarks import SubmissionCreate
 
     configs = [{"key": "accuracy", "role": "redline", "min_val": 0.8}]
-    mod = SimpleNamespace(id=1, module_name="bfcl_v4", params_json={}, metric_configs_json=configs)
-    benchmark = SimpleNamespace(id=1, config_hash="frozen", modules=[mod])
+    mod = SimpleNamespace(id=1, module_name="bfcl_v4", params_json={}, metric_configs_json=configs,
+                          order_index=0, skip_if_prev_failed=False, weight=1)
+    benchmark = SimpleNamespace(id=1, config_hash="frozen", modules=[mod],
+                                version="1", sealed_digest=None)
     session = MagicMock()
     session.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: benchmark))
     session.commit = AsyncMock()
@@ -231,6 +230,8 @@ def test_submit_freezes_bfcl_rules_separately_from_display_snapshot(monkeypatch,
     async def flush():
         added[0].id = 41
         added[0].created_at = datetime.now()
+        if len(added) > 1:
+            added[1].id = 42
 
     session.flush = AsyncMock(side_effect=flush)
     monkeypatch.setattr(submissions, "_reject_if_cordoned", AsyncMock())
@@ -240,6 +241,7 @@ def test_submit_freezes_bfcl_rules_separately_from_display_snapshot(monkeypatch,
                             extra_params={"bfcl_concurrency_grid": grid} if grid else None)
     asyncio.run(submissions.submit_benchmark("bfcl", body, SimpleNamespace(id=1), session))
     run = next(row for row in added if isinstance(row, SubmissionRun))
+    assert run.params_json["concurrency_grid"] == grid
     assert run.metric_configs_json == run.frozen_metric_configs_json == configs
     run.metric_configs_json.append({"key": "runtime_only", "role": "display"})
     assert run.frozen_metric_configs_json == configs[:1]
@@ -274,13 +276,15 @@ def test_changed_benchmark_is_rejected_before_running_queued_points(tmp_path):
                                  benchmark_config_hash="frozen")
     session = MagicMock()
     session.get.return_value = Benchmark(id=1, config_hash="new")
+    run = SimpleNamespace(status=ModuleRunStatus.PENDING)
+    session.query.return_value.filter_by.return_value.all.return_value = [run]
     results = []
     jobs._run_module_loop(session, submission, [], EndpointConfig("http://localhost/v1", "m"),
                           results, str(tmp_path), threading.Event())
     assert submission.status == SubmissionStatus.FAILED
     assert "changed" in submission.error
     assert not results
-    session.query.assert_not_called()
+    assert run.status == ModuleRunStatus.SKIPPED and run.error == submission.error
 
 
 @pytest.mark.parametrize("benchmark_id, grid_source, current_hash", [
@@ -298,7 +302,7 @@ def test_worker_handles_unloaded_benchmark_relationship(
     # Restore the ORM state returned by a fresh worker query, without needing
     # database services. A namespace cannot reproduce the lazy='raise' guard.
     submission = Submission(
-        id=41, benchmark_id=benchmark_id, benchmark_config_hash="frozen",
+        id=41, benchmark_id=benchmark_id, benchmark_config_hash="frozen", execution_snapshot_json=None,
         extra_params={"bfcl_concurrency_grid": [1, 4]} if grid_source == "submission" else {},
         status=SubmissionStatus.CANCELED,
     )

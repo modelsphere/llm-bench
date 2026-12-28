@@ -8,6 +8,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import (
     get_redoc_html,
@@ -21,11 +23,11 @@ from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_
 from app.core.config import settings
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
-from app.api.benchmarks import router as benchmarks_router
+from app.api.benchmarks import preview_metric_catalog, router as benchmarks_router
 from app.api.card_types import router as card_types_router
 from app.api.modules import router as modules_router
 from app.api.replay_datasets import router as replay_datasets_router
-from app.api.submissions import router as submissions_router
+from app.api.submissions import router as submissions_router, submit_benchmark
 from app.api.leaderboard import router as leaderboard_router
 
 REQUEST_COUNT = Counter(
@@ -136,7 +138,14 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from app.core.ratelimit import close_redis
+        from app.db.models import _async_engine
+
         await reaper.stop()
+        try:
+            await close_redis()
+        finally:
+            await _async_engine.dispose()
 
 
 async def _sync_modules() -> None:
@@ -162,6 +171,8 @@ async def _sync_modules() -> None:
                 params_schema = descriptor["params_schema"]
                 default_params = descriptor["default_params"]
                 metrics_schema = {
+                    "capabilities": descriptor.get("capabilities"),
+                    "axes": descriptor.get("axes", {}),
                     "metrics_descriptors": descriptor.get("metrics_descriptors", []),
                     "default_metric_configs": descriptor.get("default_metric_configs", []),
                 }
@@ -294,6 +305,48 @@ async def metrics_middleware(request: Request, call_next):
     return response
 
 
+_AUTH_ENDPOINTS = frozenset(route.endpoint for route in auth_router.routes)
+
+
+def _auth_validation_detail(error: dict) -> dict:
+    # A missing field can attach the entire request (passwords and reset tokens)
+    # to "input". Even validator messages and context can include submitted text.
+    # Auth models are flat. Keep the field and type for clients, never raw values.
+    loc = error.get("loc", ())[:2]
+    kind = error["type"]
+    field = loc[1] if len(loc) == 2 else None
+    if kind == "missing":
+        message = "Field required"
+    elif field == "email":
+        message = "Enter a valid email address"
+    elif field == "username":
+        message = "Username must contain 3 to 100 characters"
+    elif field in ("password", "new_password") and kind in ("string_too_short", "string_too_long"):
+        message = "Password must contain 8 to 128 characters"
+    else:
+        message = "Invalid value"
+    return {"loc": loc, "type": kind, "msg": message}
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(request: Request, exc: RequestValidationError):
+    # Missing outer fields can cause FastAPI to echo a whole module, including
+    # params_json with judge credentials. The preview is a public projection.
+    if request.scope.get("endpoint") is preview_metric_catalog:
+        return JSONResponse(status_code=422, content={"detail": "Invalid metric preview request"})
+    if request.scope.get("endpoint") is submit_benchmark:
+        # FastAPI's default "input" can include the whole submission with api_key.
+        return JSONResponse(status_code=422, content={"detail": [
+            {k: error[k] for k in ("loc", "type", "msg")} for error in exc.errors()
+        ]})
+    if request.scope.get("endpoint") in _AUTH_ENDPOINTS:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": [_auth_validation_detail(error) for error in exc.errors()]},
+        )
+    return await request_validation_exception_handler(request, exc)
+
+
 # Global exception handler
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
@@ -337,13 +390,17 @@ async def livez():
 
 @app.get("/health")
 async def health():
-    from sqlalchemy import text
     from app.db.models import _async_session_factory
+    from app.db.readiness import submission_schema_ready
     import redis.asyncio as redis_lib
 
     try:
         async with _async_session_factory() as session:
-            await session.execute(text("SELECT 1"))
+            if not await submission_schema_ready(session):
+                return JSONResponse(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    content={"status": "unhealthy", "detail": "submission_schema"},
+                )
     except Exception:
         log.exception("Health check failed: DB unreachable")
         return JSONResponse(

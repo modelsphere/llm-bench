@@ -30,18 +30,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       serviceAccountName: {{ include "llm-bench.serviceAccountName" . }}
       initContainers:
-        - name: wait-for-db
-          image: "{{ .Values.initContainer.image.registry }}/{{ .Values.initContainer.image.repository }}:{{ .Values.initContainer.image.tag }}"
-          imagePullPolicy: {{ .Values.image.backend.pullPolicy }}
-          command:
-            - sh
-            - -c
-            - |
-              until nc -z {{ include "llm-bench.postgresql.fullname" . }} 5432; do
-                echo "Waiting for PostgreSQL..."
-                sleep 2
-              done
-              echo "PostgreSQL is ready"
+        {{- include "llm-bench.waitForDb" . | nindent 8 }}
       containers:
         - name: backend
           image: {{ include "llm-bench.backendImage" . | quote }}

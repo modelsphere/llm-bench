@@ -322,6 +322,12 @@ def test_perf_guidellm_sweep_runs(mock_endpoint, tmp_path):
 
     assert isinstance(result, ModuleResult)
     assert result.error is None, f"Module returned error: {result.error}"
+    measured = cls.measurement_provider(params, result)
+    assert [p.axes["concurrency"] for p in measured.points] == [1, 2]
+    for point in measured.points:
+        c = point.axes["concurrency"]
+        output = next(r.value for r in point.readings if r.id == "output_token_rate")
+        assert output == result.metrics[f"c{c}"]["output_tps_mean"]
     # Nested per-level dicts for both swept levels
     for conc in (1, 2):
         level = result.metrics[f"c{conc}"]

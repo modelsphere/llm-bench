@@ -2,13 +2,13 @@
   <div class="min-h-screen bg-gray-50">
     <nav v-if="auth.isAuthenticated" class="bg-white shadow-sm border-b border-gray-200 relative z-40">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div class="flex justify-between h-16">
+        <div class="flex flex-wrap items-center justify-between gap-y-1 py-2 lg:py-0 lg:h-16">
           <!-- Left: primary nav -->
-          <div class="flex items-center space-x-8">
+          <div class="contents lg:flex lg:items-center lg:space-x-8">
             <router-link to="/" class="flex items-center" :aria-label="$t('nav.home')">
               <BrandLogo class="h-7 w-auto" />
             </router-link>
-            <div class="flex space-x-4 items-center">
+            <div class="flex order-last w-full flex-wrap justify-between items-center lg:order-none lg:w-auto lg:space-x-4">
               <router-link to="/benchmarks" class="nav-link" :class="{ active: $route.path.startsWith('/benchmarks') && !$route.path.includes('/admin') }">
                 {{ $t('nav.benchmarks') }}
               </router-link>
@@ -29,7 +29,7 @@
                   {{ $t('nav.admin') }}
                   <svg class="h-4 w-4 transition-transform" :class="{ 'rotate-180': adminMenuOpen }" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.06l3.71-3.83a.75.75 0 111.08 1.04l-4.25 4.39a.75.75 0 01-1.08 0L5.21 8.27a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
                 </button>
-                <div v-if="adminMenuOpen" class="dropdown left-0" role="menu">
+                <div v-if="adminMenuOpen" class="dropdown right-0 lg:left-0 lg:right-auto" role="menu">
                   <router-link to="/admin/benchmarks" class="menu-item" :class="{ active: $route.path.startsWith('/admin/benchmarks') }" @click="closeMenus">{{ $t('nav.manageBenchmarks') }}</router-link>
                   <router-link to="/admin/submissions" class="menu-item" :class="{ active: $route.path.startsWith('/admin/submissions') }" @click="closeMenus">{{ $t('nav.allSubmissions') }}</router-link>
                   <router-link to="/admin/users" class="menu-item" :class="{ active: $route.path.startsWith('/admin/users') }" @click="closeMenus">{{ $t('nav.users') }}</router-link>
@@ -61,7 +61,7 @@
                 @click="toggleUser"
               >
                 <span class="flex items-center justify-center h-6 w-6 rounded-full bg-indigo-600 text-white text-xs font-semibold uppercase">{{ userInitial }}</span>
-                <span class="text-sm font-medium text-gray-700 max-w-[10rem] truncate">{{ auth.user?.username }}</span>
+                <span class="text-sm font-medium text-gray-700 max-w-[4rem] sm:max-w-[10rem] truncate">{{ auth.user?.username }}</span>
                 <svg class="h-4 w-4 text-gray-400 transition-transform" :class="{ 'rotate-180': userMenuOpen }" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.06l3.71-3.83a.75.75 0 111.08 1.04l-4.25 4.39a.75.75 0 01-1.08 0L5.21 8.27a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
               </button>
 
@@ -100,7 +100,14 @@
     <div v-if="adminMenuOpen || userMenuOpen" class="fixed inset-0 z-30" @click="closeMenus"></div>
 
     <main>
-      <router-view />
+      <p v-if="auth.isAuthenticated && auth.profileUnavailable" role="alert"
+         class="mx-auto max-w-7xl px-4 py-3 bg-amber-50 text-amber-950 text-sm">
+        {{ $t('auth.profileUnavailable') }}
+        <button type="button" class="underline ml-2" @click="auth.fetchMe()">{{ $t('common.retry') }}</button>
+      </p>
+      <!-- Recreate benchmark forms when the slug changes so endpoint credentials
+           and confirmed parameters never carry into another definition. -->
+      <router-view :key="($route.params.slug ?? $route.params.name) as string | undefined" />
     </main>
   </div>
 </template>
@@ -152,10 +159,11 @@ function toggleUser() {
 // Close menus whenever the route changes (covers clicking a menu link).
 watch(() => route.fullPath, closeMenus)
 
-onMounted(() => {
-  // Re-sync the cached profile (especially role) on every full load, so a
-  // role change made in the backend takes effect without forcing a re-login.
-  if (auth.isAuthenticated) auth.fetchMe()
+onMounted(async () => {
+  // Recovery links work independently of any cached session. A 401 from
+  // refreshing an expired session would redirect away from the reset form.
+  await router.isReady()
+  if (!route.meta.recovery && auth.isAuthenticated) auth.fetchMe()
 })
 
 function confirmLogout() {
@@ -167,7 +175,7 @@ function confirmLogout() {
 
 <style scoped>
 .nav-link {
-  @apply px-3 py-2 text-sm font-medium text-gray-600 hover:text-gray-900 rounded-md;
+  @apply px-1 sm:px-3 py-2 text-sm font-medium text-gray-600 hover:text-gray-900 rounded-md;
 }
 .nav-link.active {
   @apply text-indigo-600 bg-indigo-50;

@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
+import { currentSession } from '@/stores/session'
 import { i18n, currentLocale } from './i18n'
 import './style.css'
 
@@ -27,3 +28,17 @@ app.use(createPinia())
 app.use(router)
 app.use(i18n)
 app.mount('#app')
+
+// Drop private views, pending forms and live log streams before switching
+// identity. Keep public links (including password recovery) on their own URL.
+function checkSession() {
+  if (currentSession()) return
+  window.removeEventListener('storage', checkSession)
+  window.removeEventListener('pageshow', checkSession)
+  const restricted = router.currentRoute.value.meta.auth
+  app.unmount()
+  if (restricted) window.location.replace('/benchmarks')
+  else window.location.reload()
+}
+window.addEventListener('storage', checkSession)
+window.addEventListener('pageshow', checkSession)
