@@ -59,6 +59,7 @@ def bfcl(level):
     ]
     return {
         **aggregate_metrics(rows, wall_seconds=2),
+        "passed_cases_per_hour": 12.5 * level,
         "accuracy": 0.95 if level == 1 else 0.5,
     }
 
@@ -289,6 +290,7 @@ def test_grid_uses_submitted_case_concurrency(monkeypatch, tmp_path, mode):
         if not r.get("dimensions")
     }
     assert values["ttft", "p99"] == 100 and values["bfcl.answer_ttft", "p99"] == 400
+    assert values["bfcl.passed_cases_per_hour", None] == 12.5
     assert values["bfcl.http_attempt_success_rate", None] == 0.5
     assert (
         values["total_token_rate", None] == 60
@@ -373,6 +375,33 @@ def test_repeated_submission_and_different_grid(monkeypatch):
         plans.append(sub.execution_snapshot_json["measurement_manifest"])
     assert plans[0]["catalog"] == plans[1]["catalog"]
     assert plans[0]["bindings"] != plans[1]["bindings"]
+
+
+def test_bfcl_rate_respects_previously_sealed_catalog(monkeypatch):
+    from app.core.measurements import attach_measurement
+
+    from bench.modules import scan_metrics
+
+    cls = get_module("bfcl_v4")
+    with monkeypatch.context() as old:
+        old.setattr(cls, "metric_provider", staticmethod(scan_metrics.describe_bfcl))
+        old.setattr(cls, "measurement_provider", staticmethod(scan_metrics.measure_bfcl))
+        old.setattr(cls, "sealed_producer", None)
+        bench = seal(make_bench(("bfcl_v4", {})))
+        queued, queued_runs = submit(monkeypatch, bench)
+    for sub, runs in [(queued, queued_runs), submit(monkeypatch, bench)]:
+        (mod,) = submitted_modules(sub, runs)
+        raw = ModuleResult(metrics=bfcl(1))
+        attach_measurement(cls, cls.ParamsSchema(), raw, mod.measurement_binding)
+        assert not any(r.id == "bfcl.passed_cases_per_hour"
+                       for r in raw.measurement.points[0].readings)
+
+    for value in (0, 12.5, None):
+        raw = ModuleResult(metrics=dict(bfcl(1), passed_cases_per_hour=value))
+        measured = cls.measurement_provider(cls.ParamsSchema(), raw)
+        measured.validate_for(build_catalog(bench.modules), "bfcl_v4")
+        (rate,) = [r for r in measured.points[0].readings if r.id == "bfcl.passed_cases_per_hour"]
+        assert rate.value == value and rate.reason == ("collection_failed" if value is None else None)
 
 
 def test_bfcl_partial_usage_and_task_set():

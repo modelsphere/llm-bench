@@ -252,6 +252,8 @@ class TestModule(ABC):
     metric_definitions: ClassVar[tuple[MetricDefinition | dict, ...]] = ()
     metric_namespace: ClassVar[str | None] = None
     measurement_provider: ClassVar[Callable | None] = None
+    # Optional selector of (provider, source files) for a frozen capability set.
+    sealed_producer: ClassVar[Callable | None] = None
     # Additional producer files, pinned only for structured measurements.
     measurement_sources: ClassVar[tuple[Path, ...]] = ()
     # Single-point modules default to the resolved parameter of each declared axis.

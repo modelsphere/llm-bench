@@ -79,12 +79,19 @@ def load_bindings(document):
     return result
 
 
+def producer_for(cls, capabilities):
+    if cls.sealed_producer is not None:
+        return cls.sealed_producer(set(capabilities))
+    return cls.measurement_provider, cls.measurement_sources
+
+
 def attach_measurement(module_cls, params, result, binding):
     catalog, instance, plan = binding
     if module_cls.measurement_provider is None:
         raise ValueError("missing measurement producer")
     item = next(i for i in catalog.instances if i.instance == instance)
-    measured = module_cls.measurement_provider(params, result)
+    provider, _ = producer_for(module_cls, (c.id for c in item.capabilities or []))
+    measured = provider(params, result)
     if measured is None:
         if result.error and not result.observations:
             return

@@ -36,9 +36,9 @@ from bench.modules.opencompass_metrics import (
 from bench.modules.replay_metrics import REPLAY_DEFINITIONS, describe_replay, measure_replay
 
 from bench.modules.scan_metrics import (
-    BFCL_DEFINITIONS, GUIDE_DEFINITIONS, describe_bfcl, describe_guidellm,
-    measure_bfcl, measure_guidellm, plan_bfcl, plan_sweep,
+    GUIDE_DEFINITIONS, describe_guidellm, measure_guidellm, plan_bfcl, plan_sweep,
 )
+from bench.modules import bfcl_metrics
 
 _BENCH = Path(__file__).resolve().parents[1]
 _POINT_HELPERS = _BENCH / "modules/point_metrics.py"
@@ -88,9 +88,10 @@ for _module in (PerfGuidellmModule, PerfGuidellmSweepModule):
 PerfGuidellmSweepModule.point_plan = staticmethod(plan_sweep)
 BFCLV4Module.point_plan = staticmethod(plan_bfcl)
 BFCLV4Module.metric_namespace = "bfcl"
-BFCLV4Module.metric_provider = staticmethod(describe_bfcl)
-BFCLV4Module.metric_definitions = BFCL_DEFINITIONS
-BFCLV4Module.measurement_provider = staticmethod(measure_bfcl)
+BFCLV4Module.metric_provider = staticmethod(bfcl_metrics.describe)
+BFCLV4Module.metric_definitions = bfcl_metrics.DEFINITIONS
+BFCLV4Module.measurement_provider = staticmethod(bfcl_metrics.measure)
+BFCLV4Module.sealed_producer = staticmethod(bfcl_metrics.producer)
 
 ReplayModule.metric_provider = staticmethod(describe_replay)
 ReplayModule.metric_definitions = REPLAY_DEFINITIONS

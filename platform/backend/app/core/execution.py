@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.core.config import settings
-from app.core.measurements import bind_measurements, load_bindings
+from app.core.measurements import bind_measurements, load_bindings, producer_for
 from app.core.metric_catalog import stored_catalog
 from app.core.module_caps import resolve_concurrency_override
 from app.core.param_secrets import redact_params
@@ -35,12 +35,13 @@ def _implementation(cls):
     return f"{cls.__module__}.{cls.__qualname__}:{hashlib.sha256(source.read_bytes()).hexdigest()}"
 
 
-def _measurement_implementation(cls):
-    provider = _implementation(cls.measurement_provider)
-    if not cls.measurement_sources:
+def _measurement_implementation(cls, item):
+    measure, files = producer_for(cls, (c["id"] for c in item.get("capabilities") or []))
+    provider = _implementation(measure)
+    if not files:
         return provider  # Preserve the identity of already sealed providers.
     try:
-        sources = [hashlib.sha256(p.read_bytes()).hexdigest() for p in cls.measurement_sources]
+        sources = [hashlib.sha256(p.read_bytes()).hexdigest() for p in files]
         return _digest([provider, *sources])
     except OSError as exc:
         raise SnapshotError("Measurement implementation unavailable") from exc
@@ -101,14 +102,15 @@ def definition(benchmark):
         if versions is not None:
             if not isinstance(versions, list) or len(versions) != len(modules):
                 raise SnapshotError("Inconsistent measurement versions")
-            for mod, version in zip(modules, versions, strict=True):
+            instances = catalog["catalog"]["instances"]
+            for mod, version, item in zip(modules, versions, instances, strict=True):
                 if version is None:
                     continue
                 cls = get_module(mod["module_name"])
                 if type(version) is not int or version != 1 or cls.measurement_provider is None:
                     raise SnapshotError("Unsupported measurement producer")
                 mod["measurement_version"] = version
-                mod["measurement_implementation"] = _measurement_implementation(cls)
+                mod["measurement_implementation"] = _measurement_implementation(cls, item)
     if only:
         if not all(m.get("measurement_version") == 1 for m in modules):
             raise SnapshotError("Measurement-only requires a sealed producer for every module")
@@ -235,7 +237,7 @@ def submitted_modules(submission, runs):
         raise SnapshotError("Invalid measurement-only bindings")
     remaining = {run.id: run for run in runs}
     result = []
-    for mod in doc["modules"]:
+    for index, mod in enumerate(doc["modules"]):
         run = remaining.pop(mod["run_id"], None)
         if not run or run.module_name != mod["module_name"] or run.submission_id != submission.id:
             raise SnapshotError("Missing or mismatched submission run")
@@ -244,7 +246,9 @@ def submitted_modules(submission, runs):
             raise SnapshotError("Worker module implementation changed. Please re-submit.")
         if mod.get("measurement_version") is not None and (
             cls.measurement_provider is None
-            or mod["measurement_implementation"] != _measurement_implementation(cls)
+            or mod["measurement_implementation"] != _measurement_implementation(
+                cls, doc["measurement_manifest"]["catalog"]["instances"][index]
+            )
         ):
             raise SnapshotError("Worker measurement implementation changed. Please re-submit.")
         doc_params = decrypt_api_key(mod.pop("params_enc"))

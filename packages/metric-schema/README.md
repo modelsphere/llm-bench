@@ -16,6 +16,14 @@ separate rows for the overall statistic and per-bucket statistics.
 An undeclared module returns null capabilities. Empty capabilities explicitly
 declare no metrics. A declared metric may still lack observations at runtime.
 
+Package 0.3.1 adds the unit `cases/h`. A BFCL case can span multiple
+requests, so this unit has no conversion to request rate. Newly sealed BFCL
+catalogs declare `bfcl.passed_cases_per_hour`. Each completed point records
+the native rate over generation time, excluding grading. Zero is a reading.
+Missing telemetry is recorded as `collection_failed`. Previously sealed
+catalogs keep their original producer and have no such capability.
+The catalog and measurement format versions have not changed.
+
 Build from this directory with `uv build --wheel` using uv 0.9.22.
 The Core repository locks that exact wheel under backend/vendor until there
 is a shared package release channel. Bump the version and refresh both locks
