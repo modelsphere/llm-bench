@@ -67,6 +67,9 @@ remain unchanged.
   the minimum appropriate for the benchmark. The new native default requires
   at least one. A tool capture must declare functions with unique names.
   Install the locked backend dependencies for JSON Schema validation.
+- `functional_acceptance` no longer sends requests for disabled checks.
+  The native defaults require at least one executed check. Review any custom
+  rules for `tests_executed` when cloning an older benchmark.
 
 ### Verify submission readiness
 

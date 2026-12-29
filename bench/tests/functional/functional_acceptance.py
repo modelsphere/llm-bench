@@ -257,6 +257,19 @@ TEST_CATALOG: List[Tuple[str, str]] = (
 )
 
 CATALOG_KEYS = {k for k, _ in TEST_CATALOG}
+VISION_CHECKS = {"d05_multimodal", "d08_image_url_blocked", "t13_multimodal_base64"}
+
+
+def selected_checks(params) -> list[str]:
+    """Use the same check list for the capability preview and the runtime probes."""
+    disabled = set(params.skip_tests or ())
+    if params.multimodal == "off":
+        disabled.update(VISION_CHECKS)
+    return [
+        key for key, _ in TEST_CATALOG
+        if key not in disabled
+        and (params.run_dimensions if key.startswith("d") else params.run_extended)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -435,9 +448,8 @@ class FunctionalAcceptanceTest:
         self._done = 0
         # Checks the operator asked to skip (config `skip_tests`). Each is recorded
         # as SKIP — never PASS/FAIL — so an unsupported feature can't fail the module
-        # (its metric is omitted, so its per-check redline is ignored too). Loop-based
-        # checks short-circuit before issuing any request; singleton checks may issue
-        # their (timeout-bounded) request before _record() coerces the result to SKIP.
+        # (its metric is omitted, so its per-check redline is ignored too).
+        # Every check must consult _skip before sending its first request.
         # Unknown keys are warned about and ignored rather than failing the whole suite.
         requested = list(self.skip_tests or [])
         self._skip_keys = {k for k in requested if k in CATALOG_KEYS}
@@ -473,6 +485,7 @@ class FunctionalAcceptanceTest:
                                exc, self.thinking_off_fields)
         # Empirically probed switch for unknown model families — set in run().
         self._thinking_probed: Optional[Callable[[bool], Dict[str, Any]]] = None
+        self._thinking_source = "unused"
 
     # -- thinking-parameter conversion -----------------------------------
     @property
@@ -509,7 +522,10 @@ class FunctionalAcceptanceTest:
             # real switch when both are present. Verified on K3: {"thinking":
             # false} → 0 reasoning tokens, deterministic answer.
             return {"chat_template_kwargs": {"thinking": enabled}}
-        # Unknown family: prefer the switch the run-start probe verified.
+        # Probe an unknown model only when an enabled check uses the switch.
+        if self._thinking_source == "deferred":
+            self._thinking_source = "fallback"
+            self._probe_thinking_switch()
         if self._thinking_probed is not None:
             return self._thinking_probed(enabled)
         if self._resolved_backend == "gateway":
@@ -590,6 +606,7 @@ class FunctionalAcceptanceTest:
             code, body, _ = self.c.chat(req)
             if _ok(code) and not _reasoning(body).strip() and _visible_content(body).strip():
                 self._thinking_probed = fields_fn
+                self._thinking_source = "probe:" + label
                 logger.info("[functional] thinking probe: %s zeroes reasoning on %s — "
                             "using it for all thinking conversions", label, self.model)
                 return
@@ -612,9 +629,7 @@ class FunctionalAcceptanceTest:
         if key not in CATALOG_KEYS:
             raise KeyError(f"functional_acceptance: unknown test key {key!r}")
         if key in self._skip_keys:
-            # Configured skip wins over whatever the check computed. A singleton
-            # check may already have issued its request; we still record SKIP (never
-            # PASS/FAIL) so an unsupported feature can't fail the module.
+            # Keep the verdict safe even if a future check misses its pre-request guard.
             if status != SKIP:
                 logger.warning("[functional] %s skipped by config (skip_tests); "
                                "computed %s discarded", key, status)
@@ -631,9 +646,9 @@ class FunctionalAcceptanceTest:
         return self.cancel_event is not None and self.cancel_event.is_set()
 
     def _skip(self, key: str) -> bool:
-        """True if `key` is in the configured skip set — records it SKIP and returns
-        True so a loop can `continue` before issuing any request. The SKIP result
-        (and its warning) are emitted by _record()."""
+        """Skip configured checks before traffic and stop issuing work on cancellation."""
+        if self._cancelled():
+            return True
         if key in self._skip_keys:
             self._record(key, SKIP, "skipped by config (skip_tests)")
             return True
@@ -641,29 +656,51 @@ class FunctionalAcceptanceTest:
 
     # -- public entry -----------------------------------------------------
     def run(self) -> Dict[str, Any]:
-        # Resolve direct vs gateway before any check runs — it drives the thinking
-        # conversion and the backend-specific expectations (top_p=0.0, auth).
-        if self.backend_style == "auto":
+        if self._cancelled():
+            return self._summarise()
+        active = set(selected_checks(self))
+        if self.backend_style == "auto" and active:
             self._resolved_backend, self._detect_reason = self._detect_backend()
-        logger.info("[functional] backend_style=%s → resolved=%s (%s)",
-                    self.backend_style, self._resolved_backend, self._detect_reason)
-        # Unknown model family without an operator override: resolve the
-        # thinking-off switch empirically before any check uses _with_thinking.
-        if self._thinking_override is None and not (self._is_glm or self._is_qwen or self._is_kimi):
-            self._probe_thinking_switch()
-        self.progress_cb(0.04, f"Backend: {self._resolved_backend} ({self._detect_reason})")
-        # Resolve multimodal support before any vision check so D5/D8/T13 gate on a
-        # real probe rather than a model-name guess.
-        if self.multimodal == "auto":
-            self._multimodal_resolved, self._multimodal_reason = self._detect_multimodal()
-        logger.info("[functional] multimodal=%s → resolved=%s (%s)",
-                    self.multimodal, "on" if self._multimodal_enabled() else "off", self._multimodal_reason)
-        self.progress_cb(0.045, f"Multimodal: {'on' if self._multimodal_enabled() else 'off'} ({self._multimodal_reason})")
+        if self._thinking_override is not None:
+            self._thinking_source = "configured"
+        elif self._is_glm or self._is_qwen or self._is_kimi:
+            self._thinking_source = "model_family"
+        elif active:
+            self._thinking_source = "deferred"
+        if active:
+            self.progress_cb(0.04, f"Backend: {self._resolved_backend} ({self._detect_reason})")
+        if active & VISION_CHECKS and not self._cancelled():
+            self._multimodal_resolved = self._multimodal_enabled()
+            self.progress_cb(0.045, f"Multimodal: {self._multimodal_resolved} "
+                             f"({self._multimodal_reason})")
         if self.run_dimensions:
             self._run_dimensions()
         if self.run_extended and not self._cancelled():
             self._run_extended()
-        return self._summarise()
+        outcome = self._summarise()
+        # Store decisions, never the configured payload, request body or credentials.
+        outcome["metrics"]["runtime"] = {
+            "backend": self._resolved_backend if active else None,
+            "backend_reason": self._detect_reason if active else "unused",
+            "thinking_source": ("unused" if self._thinking_source == "deferred"
+                                else self._thinking_source),
+            "multimodal": False if self.multimodal == "off" else self._multimodal_resolved,
+            "multimodal_reason": ("unused" if self._multimodal_reason == "pending"
+                                  else self._multimodal_reason),
+        }
+        outcome["metrics"]["skip_reasons"] = {
+            row["key"]: self._skip_reason(row["key"]) for row in self.results if row["status"] == SKIP
+        }
+        return outcome
+
+    def _skip_reason(self, key: str) -> str:
+        if key in self._skip_keys:
+            return "configured"
+        if key in VISION_CHECKS:
+            return "vision_off" if self.multimodal == "off" else "vision_unavailable"
+        if key in {"t11a_no_auth", "t11b_wrong_auth"}:
+            return "backend_policy"
+        return "inconclusive"
 
     def _multimodal_enabled(self) -> bool:
         if self.multimodal == "on":
@@ -691,7 +728,7 @@ class FunctionalAcceptanceTest:
                 {"type": "text", "text": "What color is this image?"},
                 {"type": "image_url", "image_url": {"url": img}}]}], "max_tokens": 100})
         except Exception as ex:  # noqa: BLE001
-            return False, f"image probe error: {ex}"
+            return False, f"image probe error: {type(ex).__name__}"
         if not _ok(code):
             return False, f"image probe → HTTP {code} (image input rejected)"
         if isinstance(body, dict) and "error" in body:
@@ -709,55 +746,59 @@ class FunctionalAcceptanceTest:
         # died mid-reasoning: finish=length, content empty, a budget artifact),
         # and reasoning-only output still proves the basic round-trip works —
         # the content/reasoning split is D7's job, not D1's.
-        code, body, e = c.chat({"messages": [{"role": "user", "content": "What is 2+2?"}], "max_tokens": 1500})
-        tok = 0
-        try:
-            tok = body["usage"]["completion_tokens"]
-        except Exception:
-            pass
-        ct, r = _visible_content(body), _reasoning(body)
-        if _ok(code) and (ct or r) and tok > 0:
-            self._record("d01_basic_nostream", PASS, f"content[{len(ct)}] reasoning[{len(r)}] tok={tok}", e)
-        else:
-            self._record("d01_basic_nostream", FAIL, f"HTTP {code} content[{len(ct)}] reasoning[{len(r)}] tok={tok}", e)
+        if not self._skip("d01_basic_nostream"):
+            code, body, e = c.chat({"messages": [{"role": "user", "content": "What is 2+2?"}], "max_tokens": 1500})
+            tok = 0
+            try:
+                tok = body["usage"]["completion_tokens"]
+            except Exception:
+                pass
+            ct, r = _visible_content(body), _reasoning(body)
+            if _ok(code) and (ct or r) and tok > 0:
+                self._record("d01_basic_nostream", PASS, f"content[{len(ct)}] reasoning[{len(r)}] tok={tok}", e)
+            else:
+                self._record("d01_basic_nostream", FAIL, f"HTTP {code} content[{len(ct)}] reasoning[{len(r)}] tok={tok}", e)
 
         # D2 stream + usage chunk
-        code, raw, e = c.chat({"messages": [{"role": "user", "content": "hi briefly"}], "max_tokens": 50,
-                               "stream": True, "stream_options": {"include_usage": True}}, stream=True)
-        chunks = len(re.findall(r'^data: ', raw, re.MULTILINE)) if isinstance(raw, str) else 0
-        done = raw.count("[DONE]") if isinstance(raw, str) else 0
-        usage = raw.count('"completion_tokens"') if isinstance(raw, str) else 0
-        if _ok(code) and chunks >= 5 and done == 1 and usage >= 1:
-            self._record("d02_stream_usage", PASS, f"chunks={chunks} done={done} usage={usage}", e)
-        else:
-            self._record("d02_stream_usage", FAIL, f"HTTP {code} chunks={chunks} done={done} usage={usage}", e)
+        if not self._skip("d02_stream_usage"):
+            code, raw, e = c.chat({"messages": [{"role": "user", "content": "hi briefly"}], "max_tokens": 50,
+                                   "stream": True, "stream_options": {"include_usage": True}}, stream=True)
+            chunks = len(re.findall(r'^data: ', raw, re.MULTILINE)) if isinstance(raw, str) else 0
+            done = raw.count("[DONE]") if isinstance(raw, str) else 0
+            usage = raw.count('"completion_tokens"') if isinstance(raw, str) else 0
+            if _ok(code) and chunks >= 5 and done == 1 and usage >= 1:
+                self._record("d02_stream_usage", PASS, f"chunks={chunks} done={done} usage={usage}", e)
+            else:
+                self._record("d02_stream_usage", FAIL, f"HTTP {code} chunks={chunks} done={done} usage={usage}", e)
 
         # D3 tool calling
         self._tool_call_check("d03_tool_call")
 
         # D4 reasoning parse (default thinking)
-        code, body, e = c.chat({"messages": [{"role": "user",
-                               "content": "If I have 3 apples and give 1 to Alice and eat 1, how many left? Think step by step."}],
-                               "max_tokens": 1500, "temperature": 0.2})
-        r, ct = _reasoning(body), _visible_content(body)
-        if _ok(code) and (r or ct) and len(r + ct) > 20 and ("1" in (r + ct) or "one" in (r + ct).lower()):
-            self._record("d04_reasoning", PASS, f"content[{len(ct)}] reasoning[{len(r)}]", e)
-        else:
-            self._record("d04_reasoning", FAIL, f"HTTP {code} content[{len(ct)}] reasoning[{len(r)}]", e)
+        if not self._skip("d04_reasoning"):
+            code, body, e = c.chat({"messages": [{"role": "user",
+                                   "content": "If I have 3 apples and give 1 to Alice and eat 1, how many left? Think step by step."}],
+                                   "max_tokens": 1500, "temperature": 0.2})
+            r, ct = _reasoning(body), _visible_content(body)
+            if _ok(code) and (r or ct) and len(r + ct) > 20 and ("1" in (r + ct) or "one" in (r + ct).lower()):
+                self._record("d04_reasoning", PASS, f"content[{len(ct)}] reasoning[{len(r)}]", e)
+            else:
+                self._record("d04_reasoning", FAIL, f"HTTP {code} content[{len(ct)}] reasoning[{len(r)}]", e)
 
         # D5 multimodal
-        if not self._multimodal_enabled():
-            self._record("d05_multimodal", SKIP, f"vision not supported ({self._multimodal_reason})")
-        else:
-            img = f"data:image/png;base64,{RED_PNG_B64}"
-            code, body, e = c.chat({"messages": [{"role": "user", "content": [
-                {"type": "text", "text": "What color is this image?"},
-                {"type": "image_url", "image_url": {"url": img}}]}], "max_tokens": 300})
-            txt = _visible_content(body) or _reasoning(body)
-            if _ok(code) and "error" not in (body if isinstance(body, dict) else {}) and len(txt) > 15:
-                self._record("d05_multimodal", PASS, f"content[{len(txt)}]={txt[:60]!r}", e)
+        if not self._skip("d05_multimodal"):
+            if not self._multimodal_enabled():
+                self._record("d05_multimodal", SKIP, f"vision not supported ({self._multimodal_reason})")
             else:
-                self._record("d05_multimodal", FAIL, f"HTTP {code} content={txt[:60]!r}", e)
+                img = f"data:image/png;base64,{RED_PNG_B64}"
+                code, body, e = c.chat({"messages": [{"role": "user", "content": [
+                    {"type": "text", "text": "What color is this image?"},
+                    {"type": "image_url", "image_url": {"url": img}}]}], "max_tokens": 300})
+                txt = _visible_content(body) or _reasoning(body)
+                if _ok(code) and "error" not in (body if isinstance(body, dict) else {}) and len(txt) > 15:
+                    self._record("d05_multimodal", PASS, f"content[{len(txt)}]={txt[:60]!r}", e)
+                else:
+                    self._record("d05_multimodal", FAIL, f"HTTP {code} content={txt[:60]!r}", e)
 
         # D6 prompt cache hit
         # Prefix/radix caches only store FULL blocks of page_size × dcp_world_size
@@ -767,48 +808,53 @@ class FunctionalAcceptanceTest:
         # ≥16 tokens under common tokenizers, so dividing the configured bound by
         # 12 overshoots it by ~30-50%; clamped so prompt + max_tokens still fits
         # the model context.
-        target = max(64, min(self.cache_min_prompt_tokens, self.max_context_tokens - 1024))
-        sentence = ("Explain the concept of quantum superposition in detail with examples "
-                    "from physics experiments. ")
-        long_prompt = sentence * ((target + 11) // 12)
-        cache_body = {"messages": [{"role": "user", "content": long_prompt}], "max_tokens": 20,
-                      "stream": True, "stream_options": {"include_usage": True}}
+        if not self._skip("d06_cache_hit"):
+            target = max(64, min(self.cache_min_prompt_tokens, self.max_context_tokens - 1024))
+            sentence = ("Explain the concept of quantum superposition in detail with examples "
+                        "from physics experiments. ")
+            long_prompt = sentence * ((target + 11) // 12)
+            cache_body = {"messages": [{"role": "user", "content": long_prompt}], "max_tokens": 20,
+                          "stream": True, "stream_options": {"include_usage": True}}
 
-        def _usage_from_stream(raw_text: str) -> Tuple[int, int]:
-            # Scan EVERY usage chunk, not just the first. Servers that emit
-            # continuous per-chunk usage stats (stream_options style) carry a
-            # usage object on intermediate chunks too, and those early snapshots
-            # lack prompt_tokens_details — cached_tokens is only populated in the
-            # final chunk. Returning on the first match grabs the intermediate
-            # chunk and reads cached=0, a false FAIL even when the cache was hit.
-            # So take prompt_tokens from the last usage seen and the max cached.
-            if not isinstance(raw_text, str):
-                return 0, 0
-            pt = cached = 0
-            for line in raw_text.splitlines():
-                if not (line.startswith("data: ") and "prompt_tokens" in line):
-                    continue
-                try:
-                    u = (json.loads(line[6:]).get("usage") or {})
-                except Exception:
-                    continue
-                pt = u.get("prompt_tokens", 0) or pt
-                cached = max(cached, (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0)
-            return pt, cached
+            def _usage_from_stream(raw_text: str) -> Tuple[int, int]:
+                # Scan EVERY usage chunk, not just the first. Servers that emit
+                # continuous per-chunk usage stats (stream_options style) carry a
+                # usage object on intermediate chunks too, and those early snapshots
+                # lack prompt_tokens_details — cached_tokens is only populated in the
+                # final chunk. Returning on the first match grabs the intermediate
+                # chunk and reads cached=0, a false FAIL even when the cache was hit.
+                # So take prompt_tokens from the last usage seen and the max cached.
+                if not isinstance(raw_text, str):
+                    return 0, 0
+                pt = cached = 0
+                for line in raw_text.splitlines():
+                    if not (line.startswith("data: ") and "prompt_tokens" in line):
+                        continue
+                    try:
+                        u = (json.loads(line[6:]).get("usage") or {})
+                    except Exception:
+                        continue
+                    pt = u.get("prompt_tokens", 0) or pt
+                    cached = max(cached, (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0)
+                return pt, cached
 
-        code1, raw1, e1 = c.chat(cache_body, stream=True)
-        pt1, ch1 = _usage_from_stream(raw1)
-        # The 1st request's KV blocks are committed to the prefix cache only after
-        # that request finishes; firing the 2nd immediately can prefill before the
-        # commit lands → cached=0 false negative (seen on Kimi K3 DCP/mamba).
-        time.sleep(5)
-        code2, raw2, e2 = c.chat(cache_body, stream=True)
-        pt2, ch2 = _usage_from_stream(raw2)
-        if ch2 > 0:
-            self._record("d06_cache_hit", PASS, f"1st(pt={pt1},cached={ch1}) 2nd(pt={pt2},cached={ch2})", e1 + e2)
-        else:
-            self._record("d06_cache_hit", FAIL,
-                         f"1st(pt={pt1},cached={ch1}) 2nd(pt={pt2},cached=0) target≥{target}", e1 + e2)
+            code1, raw1, e1 = c.chat(cache_body, stream=True)
+            pt1, ch1 = _usage_from_stream(raw1)
+            # The 1st request's KV blocks are committed to the prefix cache only after
+            # that request finishes; firing the 2nd immediately can prefill before the
+            # commit lands → cached=0 false negative (seen on Kimi K3 DCP/mamba).
+            if self.cancel_event is not None:
+                if self.cancel_event.wait(5):
+                    return
+            else:
+                time.sleep(5)
+            code2, raw2, e2 = c.chat(cache_body, stream=True)
+            pt2, ch2 = _usage_from_stream(raw2)
+            if ch2 > 0:
+                self._record("d06_cache_hit", PASS, f"1st(pt={pt1},cached={ch1}) 2nd(pt={pt2},cached={ch2})", e1 + e2)
+            else:
+                self._record("d06_cache_hit", FAIL,
+                             f"1st(pt={pt1},cached={ch1}) 2nd(pt={pt2},cached=0) target≥{target}", e1 + e2)
 
         # D7 reasoning + content double field (default thinking).
         # max_tokens must be generous: with thinking on, the model spends tokens
@@ -818,49 +864,51 @@ class FunctionalAcceptanceTest:
         # but that's a budget artifact, not a split failure. So: give it room,
         # and if it still truncates before the answer, SKIP (inconclusive — the
         # split can't be judged without a final answer) rather than FAIL.
-        code, body, e = c.chat({"messages": [{"role": "user",
-                               "content": "A train leaves NYC at 60 mph heading north. Another leaves Boston "
-                                          "(200 miles from NYC) at 40 mph heading toward NYC. When do they meet "
-                                          "and how far from NYC? Show your reasoning then give the final answer."}],
-                               "max_tokens": 4096, "temperature": 0.3})
-        # D7 judges the PARSER, so reasoning here is the dedicated field only
-        # (_reasoning_field): thinking left inline as <think> tags in content is
-        # exactly the "parser did not split" condition, and the visible answer is
-        # what remains after that block.
-        r, fin = _reasoning_field(body).strip(), _finish(body)
-        tag_r, vis = _split_think(_content(body).strip())
-        tag_r, vis = tag_r.strip(), vis.strip()
-        if not _ok(code):
-            self._record("d07_reasoning_plus_content", FAIL, f"HTTP {code} reasoning[{len(r)}] content[{len(vis)}]", e)
-        elif len(r) > 20 and len(vis) > 20:
-            self._record("d07_reasoning_plus_content", PASS, f"reasoning[{len(r)}] content[{len(vis)}]", e)
-        elif fin == "length" and len(vis) <= 20:
-            # Ran out of budget while still reasoning (field or inline) — no final
-            # answer to evaluate the split against. Not a service fault; raise max_tokens.
-            self._record("d07_reasoning_plus_content", SKIP,
-                         f"truncated before final answer (finish=length reasoning[{len(r) or len(tag_r)}] content[{len(vis)}])", e)
-        elif len(r) == 0 and (tag_r or len(vis) > 100):
-            note = f"inline <think> tags in content (reasoning[{len(tag_r)}])" if tag_r else f"reasoning[0] content[{len(vis)}]"
-            self._record("d07_reasoning_plus_content", SKIP, f"parser did not split ({note})", e)
-        else:
-            self._record("d07_reasoning_plus_content", FAIL, f"finish={fin} reasoning[{len(r)}] content[{len(vis)}]", e)
+        if not self._skip("d07_reasoning_plus_content"):
+            code, body, e = c.chat({"messages": [{"role": "user",
+                                   "content": "A train leaves NYC at 60 mph heading north. Another leaves Boston "
+                                              "(200 miles from NYC) at 40 mph heading toward NYC. When do they meet "
+                                              "and how far from NYC? Show your reasoning then give the final answer."}],
+                                   "max_tokens": 4096, "temperature": 0.3})
+            # D7 judges the PARSER, so reasoning here is the dedicated field only
+            # (_reasoning_field): thinking left inline as <think> tags in content is
+            # exactly the "parser did not split" condition, and the visible answer is
+            # what remains after that block.
+            r, fin = _reasoning_field(body).strip(), _finish(body)
+            tag_r, vis = _split_think(_content(body).strip())
+            tag_r, vis = tag_r.strip(), vis.strip()
+            if not _ok(code):
+                self._record("d07_reasoning_plus_content", FAIL, f"HTTP {code} reasoning[{len(r)}] content[{len(vis)}]", e)
+            elif len(r) > 20 and len(vis) > 20:
+                self._record("d07_reasoning_plus_content", PASS, f"reasoning[{len(r)}] content[{len(vis)}]", e)
+            elif fin == "length" and len(vis) <= 20:
+                # Ran out of budget while still reasoning (field or inline) — no final
+                # answer to evaluate the split against. Not a service fault; raise max_tokens.
+                self._record("d07_reasoning_plus_content", SKIP,
+                             f"truncated before final answer (finish=length reasoning[{len(r) or len(tag_r)}] content[{len(vis)}])", e)
+            elif len(r) == 0 and (tag_r or len(vis) > 100):
+                note = f"inline <think> tags in content (reasoning[{len(tag_r)}])" if tag_r else f"reasoning[0] content[{len(vis)}]"
+                self._record("d07_reasoning_plus_content", SKIP, f"parser did not split ({note})", e)
+            else:
+                self._record("d07_reasoning_plus_content", FAIL, f"finish={fin} reasoning[{len(r)}] content[{len(vis)}]", e)
 
         # D8 external image URL blocked
-        if not self._multimodal_enabled():
-            self._record("d08_image_url_blocked", SKIP, f"vision not supported ({self._multimodal_reason})")
-        else:
-            img_url = "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3a/Cat03.jpg/200px-Cat03.jpg"
-            code, body, e = c.chat({"messages": [{"role": "user", "content": [
-                {"type": "text", "text": "What color is this?"},
-                {"type": "image_url", "image_url": {"url": img_url}}]}], "max_tokens": 50})
-            # Expect a real HTTP rejection (4xx/5xx). A transport error (code=-1)
-            # is inconclusive — don't count it as a pass.
-            if code >= 400:
-                self._record("d08_image_url_blocked", PASS, f"HTTP {code} (external URL rejected)", e)
-            elif _ok(code):
-                self._record("d08_image_url_blocked", FAIL, "HTTP 200 — external image was fetched (should be blocked)", e)
+        if not self._skip("d08_image_url_blocked"):
+            if not self._multimodal_enabled():
+                self._record("d08_image_url_blocked", SKIP, f"vision not supported ({self._multimodal_reason})")
             else:
-                self._record("d08_image_url_blocked", FAIL, f"HTTP {code} (no response — inconclusive)", e)
+                img_url = "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3a/Cat03.jpg/200px-Cat03.jpg"
+                code, body, e = c.chat({"messages": [{"role": "user", "content": [
+                    {"type": "text", "text": "What color is this?"},
+                    {"type": "image_url", "image_url": {"url": img_url}}]}], "max_tokens": 50})
+                # Expect a real HTTP rejection (4xx/5xx). A transport error (code=-1)
+                # is inconclusive — don't count it as a pass.
+                if code >= 400:
+                    self._record("d08_image_url_blocked", PASS, f"HTTP {code} (external URL rejected)", e)
+                elif _ok(code):
+                    self._record("d08_image_url_blocked", FAIL, "HTTP 200 — external image was fetched (should be blocked)", e)
+                else:
+                    self._record("d08_image_url_blocked", FAIL, f"HTTP {code} (no response — inconclusive)", e)
 
         # D9 thinking off — official top-level format (converted in direct mode)
         self._thinking_off_check("d09_thinking_disable_top",
@@ -875,25 +923,28 @@ class FunctionalAcceptanceTest:
         c = self.c
 
         # T1 thinking switch
-        code, body, e = c.chat(self._with_thinking(
-            {"messages": [{"role": "user", "content": "2+2=?"}], "max_tokens": 300}, True))
-        rc = _reasoning(body)
-        self._record("t1a_thinking_true", PASS if (_ok(code) and len(rc) > 0) else FAIL,
-                     f"HTTP {code} reasoning[{len(rc)}] (expect >0)", e)
+        if not self._skip("t1a_thinking_true"):
+            code, body, e = c.chat(self._with_thinking(
+                {"messages": [{"role": "user", "content": "2+2=?"}], "max_tokens": 300}, True))
+            rc = _reasoning(body)
+            self._record("t1a_thinking_true", PASS if (_ok(code) and len(rc) > 0) else FAIL,
+                         f"HTTP {code} reasoning[{len(rc)}] (expect >0)", e)
 
         # strip(): a non-thinking template can leave a whitespace-only reasoning
         # field (e.g. Qwen3's empty "<think>\n\n</think>" primer) — that is
         # thinking OFF, not a switch failure.
-        code, body, e = c.chat(self._with_thinking(
-            {"messages": [{"role": "user", "content": "2+2=?"}], "max_tokens": 100}, False))
-        rc = _reasoning(body).strip()
-        self._record("t1b_thinking_false", PASS if (_ok(code) and len(rc) == 0) else FAIL,
-                     f"HTTP {code} reasoning[{len(rc)}] (expect =0)", e)
+        if not self._skip("t1b_thinking_false"):
+            code, body, e = c.chat(self._with_thinking(
+                {"messages": [{"role": "user", "content": "2+2=?"}], "max_tokens": 100}, False))
+            rc = _reasoning(body).strip()
+            self._record("t1b_thinking_false", PASS if (_ok(code) and len(rc) == 0) else FAIL,
+                         f"HTTP {code} reasoning[{len(rc)}] (expect =0)", e)
 
-        code, body, e = c.chat({"messages": [{"role": "user", "content": "2+2=?"}], "max_tokens": 300})
-        rc = _reasoning(body)
-        self._record("t1c_thinking_default", PASS if (_ok(code) and len(rc) > 0) else FAIL,
-                     f"HTTP {code} reasoning[{len(rc)}] (expect >0, default on)", e)
+        if not self._skip("t1c_thinking_default"):
+            code, body, e = c.chat({"messages": [{"role": "user", "content": "2+2=?"}], "max_tokens": 300})
+            rc = _reasoning(body)
+            self._record("t1c_thinking_default", PASS if (_ok(code) and len(rc) > 0) else FAIL,
+                         f"HTTP {code} reasoning[{len(rc)}] (expect >0, default on)", e)
 
         # T2 sampling params
         for key, _disp, extra, expect_ok in SAMPLING_CASES:
@@ -964,58 +1015,64 @@ class FunctionalAcceptanceTest:
         # temperature is a coin flip on K3-class models (probed live: 0/3 obeyed
         # "reply with exactly" at default temp, 2/2 at temp 0) — greedy decoding
         # gates on capability, not sampling luck.
-        code, body, e = c.chat(self._with_thinking(
-            {"messages": [{"role": "user", "content": "Reply with exactly this string: _NO_SYSTEM"}],
-             "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0}, False))
-        ct = _visible_content(body)
-        self._record("t4a_no_system", PASS if (_ok(code) and "_NO_SYSTEM" in ct) else FAIL,
-                     f"HTTP {code} content={ct[:80]!r} reasoning[{len(_reasoning(body))}]", e)
+        if not self._skip("t4a_no_system"):
+            code, body, e = c.chat(self._with_thinking(
+                {"messages": [{"role": "user", "content": "Reply with exactly this string: _NO_SYSTEM"}],
+                 "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0}, False))
+            ct = _visible_content(body)
+            self._record("t4a_no_system", PASS if (_ok(code) and "_NO_SYSTEM" in ct) else FAIL,
+                         f"HTTP {code} content={ct[:80]!r} reasoning[{len(_reasoning(body))}]", e)
 
-        code, body, e = c.chat(self._with_thinking(
-            {"messages": [{"role": "system", "content": "Always reply with exactly: _SYSTEM_CONTROL"},
-                          {"role": "user", "content": "anything"}],
-             "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0}, False))
-        ct = _visible_content(body)
-        self._record("t4b_system_control", PASS if (_ok(code) and "_SYSTEM_CONTROL" in ct) else FAIL,
-                     f"HTTP {code} content={ct[:80]!r} reasoning[{len(_reasoning(body))}]", e)
+        if not self._skip("t4b_system_control"):
+            code, body, e = c.chat(self._with_thinking(
+                {"messages": [{"role": "system", "content": "Always reply with exactly: _SYSTEM_CONTROL"},
+                              {"role": "user", "content": "anything"}],
+                 "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0}, False))
+            ct = _visible_content(body)
+            self._record("t4b_system_control", PASS if (_ok(code) and "_SYSTEM_CONTROL" in ct) else FAIL,
+                         f"HTTP {code} content={ct[:80]!r} reasoning[{len(_reasoning(body))}]", e)
 
         # T5 function calling
         self._tool_call_check("t5_function_calling")
 
         # T6 multi-turn memory
-        code, body, e = c.chat(self._with_thinking({"messages": [
-            {"role": "user", "content": "Remember the secret word is BLUE_42."},
-            {"role": "assistant", "content": "Got it, the secret word is BLUE_42."},
-            {"role": "user", "content": "What is the secret word? Reply with only the word."}],
-            "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0}, False))
-        ct = _visible_content(body)
-        self._record("t6_multi_turn", PASS if (_ok(code) and "BLUE_42" in ct) else FAIL,
-                     f"HTTP {code} reply={ct[:80]!r} reasoning[{len(_reasoning(body))}]", e)
+        if not self._skip("t6_multi_turn"):
+            code, body, e = c.chat(self._with_thinking({"messages": [
+                {"role": "user", "content": "Remember the secret word is BLUE_42."},
+                {"role": "assistant", "content": "Got it, the secret word is BLUE_42."},
+                {"role": "user", "content": "What is the secret word? Reply with only the word."}],
+                "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0}, False))
+            ct = _visible_content(body)
+            self._record("t6_multi_turn", PASS if (_ok(code) and "BLUE_42" in ct) else FAIL,
+                         f"HTTP {code} reply={ct[:80]!r} reasoning[{len(_reasoning(body))}]", e)
 
         # T7 streaming SSE + usage
-        code, raw, e = c.chat({"messages": [{"role": "user", "content": "Count 1 to 5 in english."}],
-                               "max_tokens": 80, "stream": True, "stream_options": {"include_usage": True}},
-                              stream=True)
-        chunks = len(re.findall(r'^data: ', raw, re.MULTILINE)) if isinstance(raw, str) else 0
-        done = raw.count("[DONE]") if isinstance(raw, str) else 0
-        usage = raw.count('"completion_tokens"') if isinstance(raw, str) else 0
-        self._record("t7_streaming_sse", PASS if (_ok(code) and chunks >= 5 and done == 1 and usage >= 1) else FAIL,
-                     f"HTTP {code} chunks={chunks} done={done} usage={usage}", e)
+        if not self._skip("t7_streaming_sse"):
+            code, raw, e = c.chat({"messages": [{"role": "user", "content": "Count 1 to 5 in english."}],
+                                   "max_tokens": 80, "stream": True, "stream_options": {"include_usage": True}},
+                                  stream=True)
+            chunks = len(re.findall(r'^data: ', raw, re.MULTILINE)) if isinstance(raw, str) else 0
+            done = raw.count("[DONE]") if isinstance(raw, str) else 0
+            usage = raw.count('"completion_tokens"') if isinstance(raw, str) else 0
+            self._record("t7_streaming_sse", PASS if (_ok(code) and chunks >= 5 and done == 1 and usage >= 1) else FAIL,
+                         f"HTTP {code} chunks={chunks} done={done} usage={usage}", e)
 
         # T8 json_object
-        code, body, e = c.chat(self._with_thinking(
-            {"messages": [{"role": "user", "content": "Return a JSON object with keys 'name' and 'age'. "
-                                                      "Set name='Alice', age=30."}], "max_tokens": THINKING_HEADROOM_MAX_TOKENS,
-             "temperature": 0, "response_format": {"type": "json_object"}}, False))
-        self._json_value_check("t8_json_object", code, body, e)
+        if not self._skip("t8_json_object"):
+            code, body, e = c.chat(self._with_thinking(
+                {"messages": [{"role": "user", "content": "Return a JSON object with keys 'name' and 'age'. "
+                                                          "Set name='Alice', age=30."}], "max_tokens": THINKING_HEADROOM_MAX_TOKENS,
+                 "temperature": 0, "response_format": {"type": "json_object"}}, False))
+            self._json_value_check("t8_json_object", code, body, e)
 
         # T9 json_schema
-        code, body, e = c.chat(self._with_thinking(
-            {"messages": [{"role": "user", "content": "Output a person: name=Alice age=30"}], "max_tokens": THINKING_HEADROOM_MAX_TOKENS,
-             "temperature": 0, "response_format": {"type": "json_schema", "json_schema": {
-                 "name": "person", "schema": {"type": "object", "properties": {
-                     "name": {"type": "string"}, "age": {"type": "integer"}}, "required": ["name", "age"]}}}}, False))
-        self._json_value_check("t9_json_schema", code, body, e)
+        if not self._skip("t9_json_schema"):
+            code, body, e = c.chat(self._with_thinking(
+                {"messages": [{"role": "user", "content": "Output a person: name=Alice age=30"}], "max_tokens": THINKING_HEADROOM_MAX_TOKENS,
+                 "temperature": 0, "response_format": {"type": "json_schema", "json_schema": {
+                     "name": "person", "schema": {"type": "object", "properties": {
+                         "name": {"type": "string"}, "age": {"type": "integer"}}, "required": ["name", "age"]}}}}, False))
+            self._json_value_check("t9_json_schema", code, body, e)
 
         # T10 stop word — stop on deterministic generated content, not an arbitrary
         # marker the model has to echo. The old prompt ("…A B C STOP_HERE D E F",
@@ -1025,20 +1082,21 @@ class FunctionalAcceptanceTest:
         # model reliably produces, so "15" *is* generated and the server must cut
         # there. PASS = an early number present and the post-stop tail ("16") absent.
         # ("16" — not "30" — so a "1 to 30" preamble can't false-trip the tail check.)
-        code, body, e = c.chat(self._with_thinking(
-            {"messages": [{"role": "user", "content": "Count from 1 to 30, separated by single spaces. "
-                                                      "Output only the numbers."}],
-             "max_tokens": 100, "temperature": 0, "stop": ["15"]}, False))
-        ct, rn = _visible_content(body), _reasoning(body)
-        if _ok(code) and not ct.strip() and rn:
-            # Thinking-off wasn't honoured and the stop sequence (or the cap) hit
-            # while the model was still reasoning — no visible output to judge.
-            self._record("t10_stop_word", SKIP,
-                         f"no visible content (reasoning[{len(rn)}] finish={_finish(body)}) — "
-                         f"thinking-off not honoured; stop-word check inconclusive", e)
-        else:
-            self._record("t10_stop_word", PASS if (_ok(code) and "1" in ct and "16" not in ct) else FAIL,
-                         f"HTTP {code} content={ct!r} finish={_finish(body)}", e)
+        if not self._skip("t10_stop_word"):
+            code, body, e = c.chat(self._with_thinking(
+                {"messages": [{"role": "user", "content": "Count from 1 to 30, separated by single spaces. "
+                                                          "Output only the numbers."}],
+                 "max_tokens": 100, "temperature": 0, "stop": ["15"]}, False))
+            ct, rn = _visible_content(body), _reasoning(body)
+            if _ok(code) and not ct.strip() and rn:
+                # Thinking-off wasn't honoured and the stop sequence (or the cap) hit
+                # while the model was still reasoning — no visible output to judge.
+                self._record("t10_stop_word", SKIP,
+                             f"no visible content (reasoning[{len(rn)}] finish={_finish(body)}) — "
+                             f"thinking-off not honoured; stop-word check inconclusive", e)
+            else:
+                self._record("t10_stop_word", PASS if (_ok(code) and "1" in ct and "16" not in ct) else FAIL,
+                             f"HTTP {code} content={ct!r} finish={_finish(body)}", e)
 
         # T11 auth — the no-auth request is the probe; expectation depends on the
         # resolved backend:
@@ -1046,16 +1104,23 @@ class FunctionalAcceptanceTest:
         #   direct  → adaptive: a bare engine without --api-key validly returns 2xx
         #             (auth not enforced) → SKIP; but if it *was* started with
         #             --api-key (401), still verify the strict 401 contract.
-        code, _b, e = c.chat({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 5}, use_auth=False)
-        if self._resolved_backend != "gateway" and _ok(code):
-            self._record("t11a_no_auth", SKIP, f"HTTP {code}: bare engine without --api-key (auth not enforced)")
-            self._record("t11b_wrong_auth", SKIP, "bare engine without --api-key (auth not enforced)")
-        else:
-            label = "gateway: expect 401" if self._resolved_backend == "gateway" else "expect 401"
-            self._record("t11a_no_auth", PASS if code == 401 else FAIL, f"HTTP {code} ({label})", e)
-            code, _b, e = c.chat({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 5},
-                                 auth_key="sk-invalid-key-for-test")
-            self._record("t11b_wrong_auth", PASS if code == 401 else FAIL, f"HTTP {code} ({label})", e)
+        unenforced = False
+        label = "gateway: expect 401" if self._resolved_backend == "gateway" else "expect 401"
+        if not self._skip("t11a_no_auth"):
+            code, _b, e = c.chat({"messages": [{"role": "user", "content": "hi"}],
+                                  "max_tokens": 5}, use_auth=False)
+            unenforced = self._resolved_backend != "gateway" and _ok(code)
+            if unenforced:
+                self._record("t11a_no_auth", SKIP, f"HTTP {code}: bare engine without --api-key")
+            else:
+                self._record("t11a_no_auth", PASS if code == 401 else FAIL, f"HTTP {code} ({label})", e)
+        if not self._skip("t11b_wrong_auth"):
+            if unenforced:
+                self._record("t11b_wrong_auth", SKIP, "bare engine without --api-key")
+            else:
+                code, _b, e = c.chat({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 5},
+                                     auth_key="sk-invalid-key-for-test")
+                self._record("t11b_wrong_auth", PASS if code == 401 else FAIL, f"HTTP {code} ({label})", e)
 
         # T12 multilingual + emoji
         for key, _disp, prompt, expect in LANG_CASES:
@@ -1073,49 +1138,59 @@ class FunctionalAcceptanceTest:
         # T13 multimodal base64 — 4096x4096 four-quadrant image; the model must
         # name all four colors, which requires actually resolving the image
         # (a solid-color guess like "red" can no longer pass).
-        if not self._multimodal_enabled():
-            self._record("t13_multimodal_base64", SKIP, f"vision not supported ({self._multimodal_reason})")
-        else:
-            img = f"data:image/png;base64,{quadrant_png_b64()}"
-            code, body, e = c.chat(self._with_thinking({"messages": [{"role": "user", "content": [
-                {"type": "text", "text": "This image is divided into four solid-color quadrants. "
-                                         "Name the color of each quadrant in English. Only list the colors, separated by commas, in reading order (top-left, top-right, bottom-left, bottom-right)."},
-                {"type": "image_url", "image_url": {"url": img}}]}],
-                "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0}, False))
-            ct = _visible_content(body) or _reasoning(body)
-            low = ct.lower()
-            missing = [col for col in QUADRANT_COLORS if col not in low]
-            logger.info("[functional] t13 quadrant image: HTTP %s missing=%s content=%r reasoning=%r",
-                        code, missing, _content(body), _reasoning(body))
-            self._record("t13_multimodal_base64",
-                         PASS if (_ok(code) and not missing) else FAIL,
-                         f"HTTP {code} missing={missing} content={ct[:120]!r}", e)
+        if not self._skip("t13_multimodal_base64"):
+            if not self._multimodal_enabled():
+                self._record("t13_multimodal_base64", SKIP, f"vision not supported ({self._multimodal_reason})")
+            else:
+                img = f"data:image/png;base64,{quadrant_png_b64()}"
+                code, body, e = c.chat(self._with_thinking({"messages": [{"role": "user", "content": [
+                    {"type": "text", "text": "This image is divided into four solid-color quadrants. "
+                                             "Name the color of each quadrant in English. Only list the colors, separated by commas, in reading order (top-left, top-right, bottom-left, bottom-right)."},
+                    {"type": "image_url", "image_url": {"url": img}}]}],
+                    "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0}, False))
+                ct = _visible_content(body) or _reasoning(body)
+                low = ct.lower()
+                missing = [col for col in QUADRANT_COLORS if col not in low]
+                logger.info("[functional] t13 quadrant image: HTTP %s missing=%s content=%r reasoning=%r",
+                            code, missing, _content(body), _reasoning(body))
+                self._record("t13_multimodal_base64",
+                             PASS if (_ok(code) and not missing) else FAIL,
+                             f"HTTP {code} missing={missing} content={ct[:120]!r}", e)
 
         # T14 empty body
-        code, _b, e = c.chat({})
-        self._record("t14_empty_body", PASS if _4xx(code) else FAIL, f"HTTP {code} (expect 4xx)", e)
+        if not self._skip("t14_empty_body"):
+            code, _b, e = c.chat({})
+            self._record("t14_empty_body", PASS if _4xx(code) else FAIL, f"HTTP {code} (expect 4xx)", e)
 
         # T15 idempotency (seed, temp=0) — compare the VISIBLE answers. Budget
         # tolerates a reasoning preamble if the off-switch is ignored (greedy
         # decoding keeps the reasoning deterministic too, so equality holds).
-        req = self._with_thinking({"messages": [{"role": "user", "content": "Say hello in exactly one word."}],
-                                   "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0, "seed": 42}, False)
-        code1, b1, e1 = c.chat(req)
-        code2, b2, e2 = c.chat(req)
-        t1, t2 = _visible_content(b1), _visible_content(b2)
-        self._record("t15_idempotency_seed", PASS if (_ok(code1) and _ok(code2) and t1 == t2 and t1) else FAIL,
-                     f"call1={t1[:60]!r} call2={t2[:60]!r}", e1 + e2)
+        if not self._skip("t15_idempotency_seed"):
+            req = self._with_thinking({"messages": [{"role": "user", "content": "Say hello in exactly one word."}],
+                                       "max_tokens": THINKING_HEADROOM_MAX_TOKENS, "temperature": 0, "seed": 42}, False)
+            code1, b1, e1 = c.chat(req)
+            if self._cancelled():
+                return
+            code2, b2, e2 = c.chat(req)
+            t1, t2 = _visible_content(b1), _visible_content(b2)
+            self._record("t15_idempotency_seed", PASS if (_ok(code1) and _ok(code2) and t1 == t2 and t1) else FAIL,
+                         f"call1={t1[:60]!r} call2={t2[:60]!r}", e1 + e2)
 
         # T16 message validation
-        code, _b, e = c.chat({"messages": [{"content": "hi"}], "max_tokens": 5})
-        self._record("t16a_missing_role", PASS if _4xx(code) else FAIL, f"HTTP {code} (expect 4xx)", e)
-        code, _b, e = c.chat({"messages": [{"role": "user"}], "max_tokens": 5})
-        self._record("t16b_missing_content", PASS if _4xx(code) else FAIL, f"HTTP {code} (expect 4xx)", e)
-        code, _b, e = c.chat({"messages": [], "max_tokens": 5})
-        self._record("t16c_empty_messages", PASS if _4xx(code) else FAIL, f"HTTP {code} (expect 4xx)", e)
+        if not self._skip("t16a_missing_role"):
+            code, _b, e = c.chat({"messages": [{"content": "hi"}], "max_tokens": 5})
+            self._record("t16a_missing_role", PASS if _4xx(code) else FAIL, f"HTTP {code} (expect 4xx)", e)
+        if not self._skip("t16b_missing_content"):
+            code, _b, e = c.chat({"messages": [{"role": "user"}], "max_tokens": 5})
+            self._record("t16b_missing_content", PASS if _4xx(code) else FAIL, f"HTTP {code} (expect 4xx)", e)
+        if not self._skip("t16c_empty_messages"):
+            code, _b, e = c.chat({"messages": [], "max_tokens": 5})
+            self._record("t16c_empty_messages", PASS if _4xx(code) else FAIL, f"HTTP {code} (expect 4xx)", e)
 
     # -- shared sub-checks ------------------------------------------------
     def _tool_call_check(self, key: str) -> None:
+        if self._skip(key):
+            return
         tool_def = [{"type": "function", "function": {
             "name": "get_weather", "description": "Get current weather of a city",
             "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
@@ -1190,6 +1265,8 @@ class FunctionalAcceptanceTest:
 
     def _thinking_off_check(self, key: str, *, force_ctk: bool = False, note: str = "") -> None:
         """Disable thinking → expect empty reasoning and content containing '4'."""
+        if self._skip(key):
+            return
         body = {"messages": [{"role": "user", "content": "2 + 2 = ? 直接给数字。"}],
                 "max_tokens": 300, "temperature": 0}
         if force_ctk:
