@@ -60,13 +60,18 @@ remain unchanged.
   the definition. The file contents are not hashed. Ensure all workers see
   the same files. Missing directories or fewer samples than concurrent users
   stop the run before it sends requests.
-
 - `hallucination` and `tool_call_success` require explicitly selected
   captures to exist. An empty judge population now gives null rates. For
   custom native configurations, add a minimum of one `judged_requests` or
   the minimum appropriate for the benchmark. The new native default requires
   at least one. A tool capture must declare functions with unique names.
   Install the locked backend dependencies for JSON Schema validation.
+  Run `uv sync --frozen --project platform/backend` for direct Python use.
+  The same lock installs `jsonschema` and `referencing` in the worker image.
+  Arguments are validated against the tool's schema, with local fragment
+  references only. An explicit judge verdict must occupy the complete answer.
+  A single JSON code block and legacy key-value verdicts are supported.
+  Malformed, empty and over-limit streams count as request errors.
 - `functional_acceptance` no longer sends requests for disabled checks.
   The native defaults require at least one executed check. Review any custom
   rules for `tests_executed` when cloning an older benchmark.
@@ -75,6 +80,8 @@ remain unchanged.
   `client_retried_requests` or `origin_retried_requests` explicitly. The
   legacy raw alias follows production annotations when available and
   otherwise follows the client. Never use it to reconstruct missing counts.
+  The optional Replay judge shares the response reader with the fixed
+  probes. Its implementation is now included in the Replay seal.
 - `case_truncation` no longer uses a text chunk count or intermediate usage
   to claim an output reached its token target. Native scores count errors and
   missing final usage as misses. Structured length readings remain absent

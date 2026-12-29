@@ -55,7 +55,7 @@ LLMBench 榜单。需要 LLMBench 的原生计分和红线时，保留默认模�
 | 提交页顶部 | 队列与执行状态、模型、来源链接、报错。展开**执行信息**可核对摘要和执行次数。 |
 | 模块执行 | 一个基准可以多次使用同名模块，每个实例有独立的 Run ID。提交人和管理员可展开**本次执行保存的参数**。使用并发覆盖时，对照提示中的生效值和测量点坐标。 |
 | 测量点 | 按执行顺序展示。展开可查看精确读数、统计量、维度、单位和缺值原因。摘要中的 ≈ 表示近似值。当前配置未声明产出的指标不会出现。 |
-| Hallucination | 只有明确的判定才计入分母。查看 `judge_call_errors`、`judge_parse_errors`、`judge_reasoning_verdicts`、`self_judge_requests`，分别核对调用异常、解析异常、推理字段回退与自判。没有有效判断时，幻觉率为空。 |
+| Hallucination | 请只返回一个 JSON 对象，可用 Markdown 代码块包裹。旧式单行键值仍受支持。 只有明确的判定才计入分母。查看 `judge_call_errors`、`judge_parse_errors`、`judge_reasoning_verdicts`、`self_judge_requests`，分别核对调用异常、解析异常、推理字段回退与自判。没有有效判断时，幻觉率为空。 |
 | Tool Call Success | 所有调用必须命中已声明的名称，参数必须是符合相应 JSON Schema 的对象，且引用仅限该 Schema 内部。探针不执行工具。两类固定请求探针仅在每个已完成的被测响应均提供最终用量时展示平均输出 Token，不计判题调用。 |
 | Functional Acceptance | 配置跳过的检查不发请求。通过 `runtime` 查看后端、推理和多模态选项的决议，通过 `skip_reasons` 区分主动跳过、能力不足和结果不确定。通过率只统计实际执行的检查。 |
 | Replay | `replay.client_retried_requests` 统计本次回放客户端多次发送的请求数。按时间回放时，`replay.origin_retried_requests` 统计预热后生产日志标注的重试请求数。日志缺少来源标记时，后者为空。 |

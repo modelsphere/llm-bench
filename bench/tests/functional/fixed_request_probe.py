@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import math
 import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import chain
 from threading import Event, Lock
 from typing import Any, Callable, Dict, List, Optional
 
@@ -99,8 +101,16 @@ def _invalid_constant(_):
     raise ValueError("Non-finite JSON number")
 
 
+def _finite_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("JSON number outside the finite range")
+    return value
+
+
 def _parse_object(text: str) -> dict:
-    obj = json.loads(text, object_pairs_hook=_reject_duplicate_keys, parse_constant=_invalid_constant)
+    obj = json.loads(text, object_pairs_hook=_reject_duplicate_keys,
+                     parse_constant=_invalid_constant, parse_float=_finite_number)
     if not isinstance(obj, dict):
         raise ValueError("Expected a JSON object")
     return obj
@@ -121,9 +131,15 @@ def _check_schema_refs(value):
 
 
 def _tool_validators(req: dict) -> dict:
-    from jsonschema import Draft202012Validator, SchemaError
-    from jsonschema.validators import validator_for
-    from referencing import Registry
+    try:
+        from jsonschema import Draft202012Validator, SchemaError
+        from jsonschema.validators import validator_for
+        from referencing import Registry
+    except ImportError as exc:
+        raise ValueError(
+            "Tool schema validation requires the locked backend dependencies. "
+            "Run uv sync --frozen --project platform/backend or upgrade the worker image."
+        ) from exc
 
     validators = {}
     for tool in req.get("tools") or []:
@@ -238,6 +254,41 @@ def _usage_metrics(outcomes):
     }
 
 
+def _response_events(response) -> List[dict]:
+    """Accept a single JSON body or the endpoint's line-oriented SSE dialect."""
+    pending = b""
+    plain = None
+    events = []
+    # A final line need not end in a newline. A pretty-printed or newline-
+    # terminated non-streaming JSON response must be parsed as one object.
+    for chunk in chain(response.iter_content(chunk_size=8192), (b"\n",)):
+        if plain is not None:
+            plain.extend(chunk)
+            continue
+        pending += chunk
+        if not events and pending.lstrip().startswith(b"{"):
+            plain = bytearray(pending)
+            continue
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == b"[DONE]":
+                if not events:
+                    raise ValueError("Empty chat completion")
+                return events
+            if PROBE_MAX_SSE_EVENTS and len(events) >= PROBE_MAX_SSE_EVENTS:
+                raise ValueError("Chat completion exceeded the event limit")
+            events.append(_parse_object(payload.decode("utf-8")))
+    if plain is not None:
+        return [_parse_object(plain.decode("utf-8"))]
+    if not events:
+        raise ValueError("Empty chat completion")
+    return events
+
+
 def send_chat(
     session: requests.Session,
     url: str,
@@ -254,35 +305,9 @@ def send_chat(
             out.status = resp.status_code
             resp.raise_for_status()
 
-            buffer = b""
-            events: List[dict] = []
-            for chunk in resp.iter_content(chunk_size=8192):
-                if not chunk:
-                    break
-                buffer += chunk
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    s = line.decode("utf-8", errors="replace").strip()
-                    if not s.startswith("data:"):
-                        continue
-                    s = s[5:].strip()
-                    if s == "[DONE]":
-                        continue
-                    try:
-                        events.append(json.loads(s))
-                    except json.JSONDecodeError:
-                        continue
-                # Backstop: stop reading a runaway generation rather than buffer
-                # it without bound. Closing the `with` block aborts the request
-                # server-side too.
-                if PROBE_MAX_SSE_EVENTS and len(events) >= PROBE_MAX_SSE_EVENTS:
-                    break
-            # Non-streaming fallback: whole body is one JSON object
-            if not events and buffer.strip():
-                try:
-                    events.append(json.loads(buffer.decode("utf-8", errors="replace")))
-                except json.JSONDecodeError:
-                    pass
+            events = _response_events(resp)
+            if any(event.get("error") is not None for event in events):
+                raise ValueError("Endpoint reported a chat completion error")
 
             # Only final usage is authoritative. Zero and an absent value differ.
             usage = events[-1].get("usage") if events else None
@@ -483,9 +508,11 @@ def _parse_judge_verdict(text: str) -> Optional[bool]:
     """Require one unambiguous object, or a complete legacy key-value line."""
     if not text:
         return None
+    text = text.strip()
     if "{" in text or "}" in text:
+        fence = re.fullmatch(r"```(?:json)?\s*(.+?)\s*```", text, re.DOTALL | re.IGNORECASE)
         try:
-            obj = _parse_object(text[text.index("{"):text.rindex("}") + 1])
+            obj = _parse_object(fence.group(1) if fence else text)
         except (ValueError, RecursionError):
             return None
         return _coerce_bool(obj.get("hallucination"))

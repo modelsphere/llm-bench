@@ -286,3 +286,68 @@ def test_measurement_only_keeps_unjudged_evidence_without_a_verdict(
     rate = next(row for row in rows if row["id"] == "hallucination.hallucination_rate")
     assert rate["value"] is None and rate["reason"] == "no_samples"
     assert run["metrics_json"]["non_hallucination_rate"] is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[{"hallucination":false}]',
+        '{"hallucination":false} hallucination: true',
+        'hallucination: true\n```json\n{"hallucination":false}\n```',
+    ],
+)
+def test_prose_or_arrays_cannot_supply_a_competing_verdict(text):
+    assert probe._parse_judge_verdict(text) is None
+
+
+def test_nonfinite_numeric_tool_argument(monkeypatch):
+    tools = [{"function": {"name": "count", "parameters": {"type": "object"}}}]
+    raw = tool_run(monkeypatch, [dict(name="count", arguments='{"n": 1e9999}')], tools)
+    assert raw["invalid_tool_call_count"] == 1
+
+
+def test_tool_validator_dependency_is_required_before_traffic(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    monkeypatch.setattr(probe, "send_chat", lambda *a: pytest.fail("unexpected traffic"))
+    with pytest.raises(ValueError, match="locked backend dependencies"):
+        probe.ToolCallProbe(
+            **TARGET, request={**REQUEST, "tools": TOOLS}, num_requests=1
+        ).run()
+
+
+def chat_response(chunks):
+    session = MagicMock()
+    response = session.post.return_value.__enter__.return_value
+    response.iter_content.return_value = chunks
+    return probe.send_chat(session, "http://mock.invalid", {}, 1)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_response_framing_keeps_final_usage_and_content(stream):
+    body = {
+        "choices": [{"message": {"content": "ok"}}],
+        "usage": {"completion_tokens": 2},
+    }
+    if stream:
+        payload = b"data: " + json.dumps(body).encode()
+    else:
+        payload = json.dumps(body, indent=2).encode() + b"\n"
+    result = chat_response([payload[:1], payload[1:5], payload[5:]])
+    assert result.ok and result.content == "ok" and result.completion_tokens == 2
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"", b"data: [DONE]\n", b'data: {"error": {"code": 500}}', b'data: {"choices":'],
+)
+def test_error_or_malformed_chat_is_a_request_error(payload):
+    result = chat_response([payload])
+    assert not result.ok and result.completion_tokens is None
+
+
+def test_truncated_stream_cannot_supply_evidence(monkeypatch):
+    monkeypatch.setattr(probe, "PROBE_MAX_SSE_EVENTS", 1)
+    result = chat_response([b'data: {"usage":{"completion_tokens":1}}\ndata: {}\n'])
+    assert not result.ok and result.completion_tokens is None
