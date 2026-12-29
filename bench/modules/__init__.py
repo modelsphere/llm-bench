@@ -84,7 +84,15 @@ for _module in (PerfGuidellmModule, PerfGuidellmSweepModule):
     _module.metric_provider = staticmethod(describe_guidellm)
     _module.metric_definitions = GUIDE_DEFINITIONS
     _module.measurement_provider = staticmethod(measure_guidellm)
+    _module.measurement_sources = (
+        _BENCH / "tests/b_realworld.py", _BENCH / "tests/base.py",
+        _BENCH.parent / "utils/bench_config.py", _BENCH.parent / "utils/guidellm_args.py",
+    )
 
+# Sweep shares the fixed-load runner and executes auto probes in a child process.
+PerfGuidellmSweepModule.measurement_sources += (
+    _BENCH / "modules/perf_guidellm.py", _BENCH / "probe_runner.py",
+)
 PerfGuidellmSweepModule.point_plan = staticmethod(plan_sweep)
 BFCLV4Module.point_plan = staticmethod(plan_bfcl)
 BFCLV4Module.metric_namespace = "bfcl"

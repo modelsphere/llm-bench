@@ -124,6 +124,8 @@ from bench.modules.base import (
 from bench.modules.perf_guidellm import (
     _EMPTY_WINDOW_ERROR,
     PerfGuidellmModule,
+    ProcessorReference,
+    SyntheticDatasetPath,
     _GuidellmBudgetMixin,
     run_guidellm_load,
 )
@@ -248,19 +250,13 @@ class PerfGuidellmSweepParams(BaseModel):
     )
     request_timeout: float = Field(default=120.0, ge=1.0, le=86400.0, description="Per-request timeout in seconds")
     warmup_seconds: float = Field(default=30.0, ge=0.0, le=86400.0, description="Warmup duration per concurrency level in seconds")
-    dataset_path: Optional[str] = Field(
+    dataset_path: SyntheticDatasetPath = Field(
         default=None,
-        json_schema_extra={"x-hidden": True},
-        description=(
-            "DEPRECATED and unused — file-backed datasets (ShareGPT) are no "
-            "longer supported; every run uses synthetic random tokens. Kept "
-            "only so configs saved earlier still load, and hidden in the admin "
-            "form. A run whose config still carries a path fails with a "
-            "message telling you to clear it."
-        ),
+        json_schema_extra={"x-visible-when-set": True},
+        description="Legacy field. Leave blank for synthetic tokens.",
     )
-    processor_path: Optional[str] = Field(
-        default=None,
+    processor_path: ProcessorReference = Field(
+        default=None, validate_default=True,
         description=(
             "Tokenizer/processor directory for accurate token counts. "
             "Relative paths resolve against the project root (e.g. "

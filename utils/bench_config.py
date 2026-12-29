@@ -12,7 +12,7 @@ class BenchConfig:
     rate: List[float] = field(
         default_factory=lambda: [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024, 2048]
     )
-    max_seconds: int = 300
+    max_seconds: float = 300
     timeout: float = 30
     profile: str = "concurrent"
 
