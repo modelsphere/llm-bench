@@ -75,6 +75,10 @@ remain unchanged.
   `client_retried_requests` or `origin_retried_requests` explicitly. The
   legacy raw alias follows production annotations when available and
   otherwise follows the client. Never use it to reconstruct missing counts.
+- `case_truncation` no longer uses a text chunk count or intermediate usage
+  to claim an output reached its token target. Native scores count errors and
+  missing final usage as misses. Structured length readings remain absent
+  without sufficient coverage.
 
 ### Verify submission readiness
 

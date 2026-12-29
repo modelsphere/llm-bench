@@ -59,6 +59,7 @@ LLMBench 榜单。需要 LLMBench 的原生计分和红线时，保留默认模�
 | Tool Call Success | 所有调用必须命中已声明的名称，参数必须是符合相应 JSON Schema 的对象，且引用仅限该 Schema 内部。探针不执行工具。两类固定请求探针仅在每个已完成的被测响应均提供最终用量时展示平均输出 Token，不计判题调用。 |
 | Functional Acceptance | 配置跳过的检查不发请求。通过 `runtime` 查看后端、推理和多模态选项的决议，通过 `skip_reasons` 区分主动跳过、能力不足和结果不确定。通过率只统计实际执行的检查。 |
 | Replay | `replay.client_retried_requests` 统计本次回放客户端多次发送的请求数。按时间回放时，`replay.origin_retried_requests` 统计预热后生产日志标注的重试请求数。日志缺少来源标记时，后者为空。 |
+| Long Output | `length` 和 `stop` 均可能达到长度门槛。通过 `length_evidence.token_histogram` 检查最终输出 Token 分布，通过 `length_evidence.issues` 核对失败原因。取消时若请求仍在阻塞读取，可能要等到请求超时才退出。 |
 | Agentic | 使用版本固定的对话目录，每位用户至少需要一条样本。通过 `window_evidence.requests_by_user` 核对各用户参与情况。计数包含未完成请求，不能证明持续满载。请求按完成时间划窗，延迟按可见文本片段计算，一个片段可能包含多个 Token。 |
 | GuideLLM Grid | 仅测量模式保留各档读数和全程 HTTP 统计，不选代表档。独立评测中，指定档位没有可用测量时会回退到按 SLO 选档。结果页会提示指定和实际采用的并发数。 |
 | GuideLLM Auto | 同一并发可能多次探测或确认。即使搜索在最低并发收敛，最终确认点的读数仍可能超出搜索 SLO。请核对最终读数和当时的阈值。如果没有最终确认点，原生报告可能回退到探测点，请检查停止原因。修改搜索 SLO 后应重新测量。 |
