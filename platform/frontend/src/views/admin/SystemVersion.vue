@@ -3,11 +3,8 @@
     <div class="mb-6">
       <h1 class="text-2xl font-bold text-gray-900">{{ $t('nav.version') }}</h1>
       <p class="mt-1 text-sm text-gray-500">
-        Image identifiers for the running k8s deployment. Use this to verify that
-        the cluster is running the code you just built — if the backend or frontend
-        SHA below doesn't match
-        <code class="font-mono">git rev-parse HEAD</code> in your working tree, the
-        image hasn't been rebuilt/redeployed yet.
+        Compare the running API with the frontend loaded in this browser.
+        Version identifies the software release. Image tag and Git SHA identify the build.
       </p>
     </div>
 
@@ -30,6 +27,7 @@
           >no build info</span>
         </div>
         <dl class="divide-y divide-gray-100">
+          <KV label="Version" :value="backend?.version" />
           <KV label="Image tag" :value="backend?.image_tag" />
           <KV label="Git SHA" :value="backend?.git_sha" mono />
           <KV label="Git ref" :value="backend?.git_ref" />
@@ -48,6 +46,7 @@
           >no build info</span>
         </div>
         <dl class="divide-y divide-gray-100">
+          <KV label="Version" :value="frontendVersion" />
           <KV label="Image tag" :value="frontend?.image_tag" />
           <KV label="Git SHA" :value="frontend?.git_sha" mono />
           <KV label="Git ref" :value="frontend?.git_ref" />
@@ -103,6 +102,7 @@
 import { onMounted, ref, computed, h } from 'vue'
 import { adminApi, type BuildInfo } from '@/api/client'
 import BrandLogo from '@/components/BrandLogo.vue'
+import { version as frontendVersion } from '../../../package.json'
 
 const loading = ref(true)
 const error = ref<string | null>(null)

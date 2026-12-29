@@ -142,6 +142,10 @@ tolerations: []
 
 affinity: {}
 
+# Extra /etc/hosts entries for the API, worker and optional dataset builder.
+# Each entry has an ip and a list of hostnames (Kubernetes PodSpec.hostAliases).
+hostAliases: []
+
 # ---------------------------------------------------------------------------
 # Ingress
 # ---------------------------------------------------------------------------

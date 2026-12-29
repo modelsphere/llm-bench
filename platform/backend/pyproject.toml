@@ -1,6 +1,6 @@
 [project]
 name = "llm-bench-backend"
-version = "0.3.0"
+version = "0.5.0-rc.1"
 description = "LLMBench: the API, the worker, and the benchmark modules they run"
 requires-python = ">=3.12"
 dependencies = [

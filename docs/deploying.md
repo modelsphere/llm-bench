@@ -58,6 +58,16 @@ app:
 A module's `processor_path` parameter overrides both. A Hugging Face repo id
 works there too; it is downloaded at first use, through `HF_ENDPOINT` if set.
 
+## Verify the running release
+
+Sign in as an administrator and open **Version** at `/admin/version`.
+Compare the API version with the frontend version loaded by the browser.
+Custom image tags can differ from the software version. An older API that
+does not report its version shows a dash. Check the Git SHAs for the exact
+builds and the Alembic revision for the database schema.
+
+![Example version screen with illustrative build identifiers](assets/admin-version.png)
+
 ## Sizing
 
 Concurrent benchmark runs = `replicaCount.worker` × `app.worker.processes` ×
@@ -109,6 +119,19 @@ Put required data on the datasets volume mounted at `/app/dataset`.
 For academic suites, run `scripts/fetch_academic_datasets.py` and copy
 `dataset/opencompass/data` to the corresponding path on the volume.
 Provide replay captures in JSONL format.
+
+## Hostnames outside cluster DNS
+
+If a private target cannot be resolved by cluster DNS, the optional Helm
+value `hostAliases` adds entries to the API, worker and dataset builder Pods.
+It defaults to an empty list. Keep any required mappings in the release
+values when upgrading a deployment that previously used a custom template.
+
+```yaml
+hostAliases:
+  - ip: "192.0.2.10"
+    hostnames: ["target.example.test"]
+```
 
 ## Rolling replay datasets
 

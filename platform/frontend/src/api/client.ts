@@ -895,6 +895,7 @@ export const leaderboardApi = {
 }
 
 export interface BuildInfo {
+  version?: string
   component: string
   git_sha: string
   git_ref: string
