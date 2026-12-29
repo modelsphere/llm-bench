@@ -1,5 +1,9 @@
 # LLMBench
 
+> **0.5.0-rc.1** supports standalone benchmarks and [LLM AutoTune](https://github.com/modelsphere/llm-autotune) 0.5.0-rc.1.
+> Before upgrading an older installation, [drain queued and running work and back up the database](docs/upgrading.md#introducing-execution-snapshots-and-measurements).
+> The history migration keeps original scores and does not rerun benchmarks.
+
 Point LLMBench at an OpenAI-compatible endpoint to run an ordered suite
 of modules. Choose **Measurement only** to collect observations for an
 external evaluator such as AutoTune. For a native leaderboard, use

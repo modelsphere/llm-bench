@@ -17,7 +17,7 @@ import logging
 import subprocess
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,7 @@ _BUILD_INFO_PATH = Path("/app/build_info.json")
 
 class BuildInfo(BaseModel):
     component: str = "backend"
+    version: str = "unknown"
     git_sha: str = "unknown"
     git_ref: str = "unknown"
     build_time: str = "unknown"
@@ -83,6 +84,7 @@ def _read_build_info() -> BuildInfo:
 
 @router.get("/version", response_model=VersionResponse)
 async def get_version(
+    request: Request,
     _: object = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> VersionResponse:
@@ -93,4 +95,6 @@ async def get_version(
     except Exception as exc:  # pragma: no cover — non-fatal
         log.warning("Could not read alembic_version: %s", exc)
 
-    return VersionResponse(backend=_read_build_info(), alembic_revision=revision)
+    backend = _read_build_info()
+    backend.version = request.app.version
+    return VersionResponse(backend=backend, alembic_revision=revision)

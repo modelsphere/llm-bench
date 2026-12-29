@@ -22,9 +22,11 @@ jobs:
       latest: ${{ steps.check.outputs.latest }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       # The chart's image tags default to its appVersion, so a tag that disagrees
       # would publish one build and install another. Fail before pushing. A
-      # prerelease is compared by its version core, so 0.1.0-rc1 rehearses 0.1.0.
+      # prerelease may have its own chart or rehearse the stable chart.
       - id: check
         name: The tag agrees with the chart
         run: |
@@ -32,7 +34,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           core="${version%%-*}"
           chart=$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' deploy/helm/llm-bench/Chart.yaml)
-          if [ "$core" != "$chart" ]; then
+          if [ "$version" != "$chart" ] && [ "$core" != "$chart" ]; then
             echo "::error::tag $GITHUB_REF_NAME != chart appVersion $chart; bump deploy/helm/llm-bench/Chart.yaml"
             exit 1
           fi
@@ -55,6 +57,8 @@ jobs:
             dockerfile: platform/frontend/Dockerfile
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - id: tags
         name: Image tags
         run: |
@@ -91,3 +95,25 @@ jobs:
             GIT_REF=${{ github.ref_name }}
             BUILD_TIME=${{ steps.tags.outputs.build_time }}
             IMAGE_TAG=${{ needs.version.outputs.version }}
+
+  # Publish only after both versioned images are available.
+  release:
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: The tag gets a Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          LATEST: ${{ needs.version.outputs.latest }}
+        run: |
+          set -eu
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$TAG already has a Release; leaving it as it is."
+            exit 0
+          fi
+          set -- "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+          if [ "$LATEST" != true ]; then set -- "$@" --prerelease; fi
+          gh release create "$@" --verify-tag

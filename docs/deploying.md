@@ -58,6 +58,16 @@ app:
 A module's `processor_path` parameter overrides both. A Hugging Face repo id
 works there too; it is downloaded at first use, through `HF_ENDPOINT` if set.
 
+## Verify the running release
+
+Sign in as an administrator and open **Version** at `/admin/version`.
+Compare the API version with the frontend version loaded by the browser.
+Custom image tags can differ from the software version. An older API that
+does not report its version shows a dash. Check the Git SHAs for the exact
+builds and the Alembic revision for the database schema.
+
+![Example version screen with illustrative build identifiers](assets/admin-version.png)
+
 ## Sizing
 
 Concurrent benchmark runs = `replicaCount.worker` × `app.worker.processes` ×
