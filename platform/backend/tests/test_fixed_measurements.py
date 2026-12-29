@@ -316,7 +316,8 @@ def test_fixed_worker(monkeypatch, tmp_path, mode):
             assert reading(m, "case_truncation." + key).value == 1 / 3
         assert reading(m, "case_truncation.output_tokens", "mean").value == 70
     elif mode == "hallucination":
-        assert run["metrics_json"]["non_hallucination_rate"] == 1
+        assert run["metrics_json"]["non_hallucination_rate"] is None
+        assert run["score"] == 0 and run["passed"] is False
         assert reading(m, "hallucination.hallucination_rate").reason == "no_samples"
     elif mode == "tool_call_success":
         assert reading(m, "tool_call_success.valid_response_rate").value == 1 / 3

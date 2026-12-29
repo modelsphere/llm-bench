@@ -9,8 +9,8 @@ repeatedly to measure output-consistency properties:
     separate (configurable) judge LLM decides how many replies are
     completely off-topic / incoherent ("hallucinated").
   - Tool-call success: fire the same tool-enabled prompt N times and check
-    how often the model emits a valid tool call (known tool name + parseable
-    JSON arguments).
+    how often all emitted calls match declared functions and their argument
+    schemas. No tools are executed.
 
 A capture file is either a gateway proxy-log record (the request body as a
 JSON string under `req_body`) or a plain chat request; the ones shipped in
@@ -27,6 +27,7 @@ import concurrent.futures
 import json
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from threading import Event, Lock
 from typing import Any, Callable, Dict, List, Optional
@@ -87,14 +88,66 @@ def last_user_text(req: Dict[str, Any]) -> str:
     return ""
 
 
-def allowed_tool_names(req: Dict[str, Any]) -> List[str]:
-    """Tool/function names declared in the request (OpenAI tools schema)."""
-    names: List[str] = []
-    for t in req.get("tools", []) or []:
-        fn = t.get("function") if isinstance(t, dict) else None
-        if isinstance(fn, dict) and fn.get("name"):
-            names.append(fn["name"])
-    return names
+def _reject_duplicate_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return obj
+
+
+def _invalid_constant(_):
+    raise ValueError("Non-finite JSON number")
+
+
+def _parse_object(text: str) -> dict:
+    obj = json.loads(text, object_pairs_hook=_reject_duplicate_keys, parse_constant=_invalid_constant)
+    if not isinstance(obj, dict):
+        raise ValueError("Expected a JSON object")
+    return obj
+
+
+def _check_schema_refs(value):
+    # Captures are data. Validating them must never fetch another document.
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in {"$ref", "$dynamicRef", "$recursiveRef"} and (
+                not isinstance(child, str) or not child.startswith("#")
+            ):
+                raise ValueError("Only local references are allowed in a tool schema")
+            _check_schema_refs(child)
+    elif isinstance(value, list):
+        for child in value:
+            _check_schema_refs(child)
+
+
+def _tool_validators(req: dict) -> dict:
+    from jsonschema import Draft202012Validator, SchemaError
+    from jsonschema.validators import validator_for
+    from referencing import Registry
+
+    validators = {}
+    for tool in req.get("tools") or []:
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if not isinstance(fn, dict) or tool.get("type", "function") != "function":
+            raise ValueError("Expected a function in the tool manifest")
+        name = fn.get("name")
+        if not isinstance(name, str) or not name.strip() or name != name.strip() or name in validators:
+            raise ValueError("Missing or duplicate function name in the tool manifest")
+        schema = fn.get("parameters", {"type": "object", "maxProperties": 0})
+        if not isinstance(schema, dict):
+            raise ValueError("Expected an object for the tool parameter schema")
+        _check_schema_refs(schema)
+        cls = validator_for(schema, default=None) if "$schema" in schema else Draft202012Validator
+        if cls is None:
+            raise ValueError("Unsupported tool schema version")
+        try:
+            cls.check_schema(schema)
+        except SchemaError as exc:
+            raise ValueError(f"Invalid parameter schema for tool {name!r}") from exc
+        validators[name] = cls(schema, registry=Registry())
+    if not validators:
+        raise ValueError("The request must declare at least one tool")
+    return validators
 
 
 def build_payload(
@@ -170,8 +223,19 @@ class ChatOutcome:
     reasoning: str = ""
     tool_calls: List[Dict[str, str]] = field(default_factory=list)  # [{name, arguments}]
     finish_reason: Optional[str] = None
-    completion_tokens: int = 0
+    completion_tokens: Optional[int] = None
     error: Optional[str] = None
+
+
+def _usage_metrics(outcomes):
+    completed = [o for o in outcomes if o is not None and o.ok]
+    values = [o.completion_tokens for o in completed if o.completion_tokens is not None]
+    return {
+        "completion_tokens_reported_requests": len(values),
+        "avg_completion_tokens": (
+            sum(values) / len(values) if values and len(values) == len(completed) else None
+        ),
+    }
 
 
 def send_chat(
@@ -220,10 +284,12 @@ def send_chat(
                 except json.JSONDecodeError:
                     pass
 
+            # Only final usage is authoritative. Zero and an absent value differ.
+            usage = events[-1].get("usage") if events else None
+            count = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            if type(count) is int and count >= 0:
+                out.completion_tokens = count
             for data in events:
-                usage = data.get("usage")
-                if usage and usage.get("completion_tokens"):
-                    out.completion_tokens = usage["completion_tokens"]
                 for choice in data.get("choices", []):
                     # streaming deltas and non-streaming message share most keys
                     delta = choice.get("delta") or choice.get("message") or {}
@@ -233,8 +299,8 @@ def send_chat(
                     rpiece = delta.get("reasoning") or delta.get("reasoning_content")
                     if rpiece:
                         out.reasoning += rpiece
-                    for tc in delta.get("tool_calls", []) or []:
-                        idx = tc.get("index", 0) or 0
+                    for pos, tc in enumerate(delta.get("tool_calls", []) or []):
+                        idx = tc.get("index", pos)
                         slot = tool_acc.setdefault(idx, {"name": "", "arguments": ""})
                         fn = tc.get("function") or {}
                         if fn.get("name"):
@@ -369,8 +435,9 @@ _NO_CONTEXT_NOTE = (
     "unfamiliar subject matter as invented/hallucinated.)"
 )
 
-_JSON_OBJ_RE = re.compile(r"\{[^{}]*\"hallucination\"[^{}]*\}", re.DOTALL)
-_HALLUC_RE = re.compile(r"\"?hallucination\"?\s*[:=]\s*\"?(true|false|yes|no|1|0)", re.IGNORECASE)
+_HALLUC_RE = re.compile(
+    r'"?hallucination"?\s*[:=]\s*(true|false|yes|no|1|0)', re.IGNORECASE,
+)
 
 
 def _clean_answer(text: str) -> str:
@@ -403,32 +470,27 @@ def _reply_meta(is_reasoning: bool, finish_reason: Optional[str]) -> str:
 def _coerce_bool(val: Any) -> Optional[bool]:
     if isinstance(val, bool):
         return val
-    if isinstance(val, (int, float)):
-        return bool(val)
     if isinstance(val, str):
-        return val.strip().lower() in ("true", "yes", "1")
+        normalized = val.strip().lower()
+        if normalized in {"yes", "true", "1"}:
+            return True
+        if normalized in {"no", "false", "0"}:
+            return False
     return None
 
 
 def _parse_judge_verdict(text: str) -> Optional[bool]:
-    """Extract a hallucination verdict from a judge reply. None if unparseable.
-
-    Tries, in order: a JSON object containing "hallucination", then a loose
-    regex on the raw text. Robust to thinking models that wrap the verdict in
-    prose or reasoning."""
+    """Require one unambiguous object, or a complete legacy key-value line."""
     if not text:
         return None
-    for m in _JSON_OBJ_RE.finditer(text):
+    if "{" in text or "}" in text:
         try:
-            verdict = _coerce_bool(json.loads(m.group(0)).get("hallucination"))
-        except json.JSONDecodeError:
-            verdict = None
-        if verdict is not None:
-            return verdict
-    m = _HALLUC_RE.search(text)
-    if m:
-        return _coerce_bool(m.group(1))
-    return None
+            obj = _parse_object(text[text.index("{"):text.rindex("}") + 1])
+        except (ValueError, RecursionError):
+            return None
+        return _coerce_bool(obj.get("hallucination"))
+    match = _HALLUC_RE.fullmatch(text.strip())
+    return _coerce_bool(match.group(1)) if match else None
 
 
 def _disable_thinking_fields(model: str) -> Dict[str, Any]:
@@ -543,10 +605,10 @@ class HallucinationProbe:
         j_url = self.judge_api_url or self.api_url
         j_model = self.judge_model or self.model
         j_key = self.judge_api_key or (self.api_key if not self.judge_api_url else "")
-        if not self.judge_api_url:
-            logger.warning("[hallucination] no judge endpoint configured — "
-                           "judging with the target model itself (%s).", j_model)
         judge_url = join_endpoint(j_url, "chat/completions")
+        self_judging = judge_url == url and j_model == self.model
+        if self_judging:
+            logger.warning("[hallucination] the target model is judging its own answers")
         judge_sess = self._session(j_key)
         prompt_tmpl = self.judge_prompt or _DEFAULT_JUDGE_PROMPT
         # Disable thinking on our own judge requests so the verdict JSON lands
@@ -574,7 +636,7 @@ class HallucinationProbe:
         halluc_seen = [0]
 
         def _judge_text(idx: int, answer: str, is_reasoning: bool,
-                        finish_reason: Optional[str]) -> Optional[bool]:
+                        finish_reason: Optional[str]) -> tuple[Optional[bool], str]:
             answer = _clean_answer(answer)
             jpayload = {
                 "model": j_model,
@@ -597,10 +659,10 @@ class HallucinationProbe:
             if not res.ok:
                 logger.warning("[hallucination] judge call failed (req #%d): status=%s error=%s",
                                idx, res.status, res.error)
-                return None
-            verdict = _parse_judge_verdict(res.content)
-            if verdict is None:
-                verdict = _parse_judge_verdict(res.reasoning)
+                return None, "call_error"
+            # Never override a supplied but invalid verdict with a reasoning fragment.
+            source = "content" if res.content.strip() else "reasoning"
+            verdict = _parse_judge_verdict(getattr(res, source))
             if verdict is None:
                 logger.warning("[hallucination] judge verdict unparseable (req #%d): status=%s "
                                "content[%d]=%r reasoning[%d]=%r",
@@ -612,7 +674,7 @@ class HallucinationProbe:
                     n = halluc_seen[0]
                 logger.warning("[hallucination] ⚠ HALLUCINATION #%d (req #%d): answer=%r | judge=%r",
                                n, idx, answer[:400], (res.content or res.reasoning)[:400])
-            return verdict
+            return verdict, source if verdict is not None else "parse_error"
 
         # Pipeline: fire a judge call the moment each probe reply arrives, so
         # judging (concurrent, fast) overlaps the single-concurrency, slow probe
@@ -655,35 +717,39 @@ class HallucinationProbe:
             )
             # Drain the judge tail (most verdicts already arrived during probing).
             self.progress_cb(0.92, f"Finalising {len(judge_futures)} judge verdicts")
-            verdicts = [judge_futures[i].result() for i in sorted(judge_futures)]
+            judgments = [judge_futures[i].result() for i in sorted(judge_futures)]
         finally:
             judge_pool.shutdown(wait=True)
 
         ok_outcomes = [o for o in outcomes if o is not None and o.ok]
         completed = len(ok_outcomes)
         error = sum(1 for o in outcomes if o is not None and not o.ok)
-        comp_tokens = [o.completion_tokens for o in ok_outcomes]
+        verdicts = [v for v, _ in judgments]
+        sources = Counter(source for _, source in judgments)
         empty = completed - len(judge_futures)
         reasoning_only = sum(1 for o in ok_outcomes if not o.content.strip() and o.reasoning.strip())
 
         halluc = sum(1 for v in verdicts if v is True)
         judged = sum(1 for v in verdicts if v is not None)
         judge_err = sum(1 for v in verdicts if v is None)
-        halluc_rate = (halluc / judged) if judged else 0.0
-        avg_ct = (sum(comp_tokens) / len(comp_tokens)) if comp_tokens else 0.0
+        halluc_rate = (halluc / judged) if judged else None
 
         return {
-            "non_hallucination_rate": 1.0 - halluc_rate,
+            "non_hallucination_rate": 1.0 - halluc_rate if judged else None,
             "hallucination_rate": halluc_rate,
             "hallucination_count": halluc,
             "judged_requests": judged,
             "judge_error_count": judge_err,
+            "judge_call_errors": sources["call_error"],
+            "judge_parse_errors": sources["parse_error"],
+            "judge_reasoning_verdicts": sources["reasoning"],
+            "self_judge_requests": len(judgments) if self_judging else 0,
             "total_requests": self.num_requests,
             "completed_requests": completed,
             "error_requests": error,
             "empty_response_count": empty,
             "reasoning_only_count": reasoning_only,
-            "avg_completion_tokens": avg_ct,
+            **_usage_metrics(outcomes),
         }
 
 
@@ -713,26 +779,23 @@ class ToolCallProbe:
         return s
 
     @staticmethod
-    def _valid_call(tc: Dict[str, str], allowed: List[str]) -> bool:
-        name = (tc.get("name") or "").strip()
-        if not name:
+    def _valid_call(tc: Dict[str, str], validators: dict) -> bool:
+        from referencing.exceptions import Unresolvable
+
+        name, args = tc.get("name"), tc.get("arguments")
+        if not isinstance(name, str) or name not in validators or not isinstance(args, str):
             return False
-        if allowed and name not in allowed:
+        try:
+            obj = _parse_object(args)
+        except (ValueError, RecursionError):
             return False
-        args = tc.get("arguments", "")
-        if args and args.strip():
-            # strict=False tolerates raw control characters (newlines, tabs)
-            # inside JSON string values — very common in shell/commit-message
-            # arguments and accepted by real tool-call runtimes. Genuinely
-            # broken JSON (e.g. unescaped closing quotes) still fails.
-            try:
-                json.loads(args, strict=False)
-            except json.JSONDecodeError:
-                return False
-        return True
+        try:
+            return validators[name].is_valid(obj)
+        except (Unresolvable, RecursionError) as exc:
+            raise ValueError(f"Unresolvable schema for tool {name!r}") from exc
 
     def run(self) -> Dict[str, Any]:
-        allowed = allowed_tool_names(self.request)
+        validators = _tool_validators(self.request)
         payload = build_payload(self.request, self.model, self.max_tokens, clean=self.clean)
         _log_clean_effect("tool_call_success", self.request, payload, self.clean)
         url = join_endpoint(self.api_url, "chat/completions")
@@ -746,7 +809,6 @@ class ToolCallProbe:
         )
 
         completed = error = with_tool = valid = invalid = no_tool = truncated = 0
-        comp_tokens: List[int] = []
         # Tool-call failures are expected to be rare and each one is valuable for
         # debugging, so log every failure in full: the offending tool name/args
         # for an invalid (wrong) call, or the text/reasoning/finish_reason for a
@@ -776,14 +838,13 @@ class ToolCallProbe:
                                    "suppressed (logged first %d).", fail_log_cap)
                 continue
             completed += 1
-            comp_tokens.append(o.completion_tokens)
             cut = o.finish_reason == "length"
             if cut:
                 truncated += 1
             trunc_note = " TRUNCATED(max_tokens?)" if cut else ""
             if o.tool_calls:
                 with_tool += 1
-                bad = [tc for tc in o.tool_calls if not self._valid_call(tc, allowed)]
+                bad = [tc for tc in o.tool_calls if not self._valid_call(tc, validators)]
                 if not bad:
                     valid += 1
                 else:
@@ -796,7 +857,7 @@ class ToolCallProbe:
                         logger.warning(
                             "[tool_call_success] invalid tool call (req #%d):%s finish=%s "
                             "allowed=%s bad_calls=%s",
-                            i, trunc_note, o.finish_reason, allowed,
+                            i, trunc_note, o.finish_reason, list(validators),
                             [{"name": tc.get("name"),
                               "arguments": (tc.get("arguments") or "")[:200]} for tc in bad],
                         )
@@ -812,7 +873,7 @@ class ToolCallProbe:
                 if no_tool_logged <= fail_log_cap:
                     logger.warning(
                         "[tool_call_success] no tool call (req #%d):%s finish=%s status=%s "
-                        "tokens=%d content[%d]=%r reasoning[%d]=%r",
+                        "tokens=%s content[%d]=%r reasoning[%d]=%r",
                         i, trunc_note, o.finish_reason, o.status, o.completion_tokens,
                         len(o.content), o.content[:300],
                         len(o.reasoning), o.reasoning[:200],
@@ -831,7 +892,6 @@ class ToolCallProbe:
 
         total = self.num_requests
         success_rate = valid / total if total else 0.0
-        avg_ct = (sum(comp_tokens) / len(comp_tokens)) if comp_tokens else 0.0
         return {
             "tool_call_success_rate": success_rate,
             "valid_tool_call_count": valid,
@@ -843,5 +903,5 @@ class ToolCallProbe:
             "completed_requests": completed,
             "error_requests": error,
             "error_rate": (error / total) if total else 0.0,
-            "avg_completion_tokens": avg_ct,
+            **_usage_metrics(outcomes),
         }

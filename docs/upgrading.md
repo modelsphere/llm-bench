@@ -54,13 +54,19 @@ remain unchanged.
   Previously a missing metric on the reported level could come from another
   level. Verify older native summaries against their per-level readings.
   The implementation identity covers both grid and auto.
-
 - `agentic` binds the conversation directory at definition time. Configure
   an explicit path on a versioned, read-only mount or set
   `AGENTIC_TEST_DATASET_PATH` on the API before sealing. The path is part of
   the definition. The file contents are not hashed. Ensure all workers see
   the same files. Missing directories or fewer samples than concurrent users
   stop the run before it sends requests.
+
+- `hallucination` and `tool_call_success` require explicitly selected
+  captures to exist. An empty judge population now gives null rates. For
+  custom native configurations, add a minimum of one `judged_requests` or
+  the minimum appropriate for the benchmark. The new native default requires
+  at least one. A tool capture must declare functions with unique names.
+  Install the locked backend dependencies for JSON Schema validation.
 
 ### Verify submission readiness
 

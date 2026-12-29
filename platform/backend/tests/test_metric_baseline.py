@@ -88,9 +88,10 @@ def test_legacy_judge_denominators_and_skipped_checks(monkeypatch):
                 request={"messages": [{"role": "user", "content": "example"}]})
     outcomes = [probe.ChatOutcome(ok=True)]
     monkeypatch.setattr(probe, "_fan_out", lambda *a, **kw: outcomes)
-    old = probe.HallucinationProbe(**args, num_requests=1, summarize_context=False).run()
-    # Historical sentinel: this cannot be migrated to a valid perfect score.
-    assert old["judged_requests"] == 0 and old["non_hallucination_rate"] == 1
+    unjudged = probe.HallucinationProbe(**args, num_requests=1, summarize_context=False).run()
+    # Historical reports used 1 for an empty denominator. New results stay missing.
+    assert unjudged["judged_requests"] == 0 and unjudged["non_hallucination_rate"] is None
+    args["request"]["tools"] = [{"function": {"name": "x"}}]
     outcomes.extend([
         probe.ChatOutcome(ok=True, tool_calls=[dict(name="x", arguments="{}")]),
         probe.ChatOutcome(ok=False),
