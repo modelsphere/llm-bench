@@ -235,3 +235,16 @@ def test_immutable_binding(monkeypatch):
     assert sub.execution_snapshot_json == doc
     modules = submitted_modules(sub, runs[::-1])
     assert [m.measurement_binding[1] for m in modules] == ["replay", "replay#2"]
+
+
+def test_retry_readings_never_guess_from_the_legacy_label(tmp_path):
+    raw = aggregate(tmp_path)
+    raw["retried_requests"] = 42
+    m = produce({}, raw)
+    assert reading(m, "replay.client_retried_requests").value == 0
+    assert not any(r.id == "replay.origin_retried_requests" for r in m.points[0].readings)
+    raw.pop("client_retried_requests")
+    raw["origin_retried_requests"] = None
+    m = produce({"schedule": "timed"}, raw)
+    assert reading(m, "replay.client_retried_requests").reason == "collection_failed"
+    assert reading(m, "replay.origin_retried_requests").reason == "insufficient_coverage"

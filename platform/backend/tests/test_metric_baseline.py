@@ -26,9 +26,11 @@ def test_legacy_descriptor_inventory():
     assert {r["module"] for r in rows} <= MODULE_REGISTRY.keys()
     for module, cls in MODULE_REGISTRY.items():
         if module in {r["module"] for r in rows}:
-            # Keep duplicate keys: the two replay retry counters have different meanings.
+            # Preserve both historic retry rows and their positions in the inventory.
             expected = [(key, unit) for m, key, unit in legacy if m == module]
             if module == "replay":
+                for key in ("client_retried_requests", "origin_retried_requests"):
+                    expected[expected.index(("retried_requests", ""))] = (key, "")
                 # Added after the 4ea254d4 inventory. Keep the historical fixture intact.
                 expected.insert(expected.index(("total_time_p99_ms", "ms")), ("total_time_p90_ms", "ms"))
             assert expected == [(d.name, d.unit) for d in cls.metrics_descriptors]
@@ -61,9 +63,9 @@ def test_request_mean_deployment_rate_and_concurrency_rate_are_distinct():
     assert replay["ttft_32k_64k_p90_ms"] is None
     assert "ttft_32k_64k_p99_ms" not in replay
     assert replay["uptime"] == 1.0
-    # Timed origin counts are merged *after* client counters and can overwrite them.
+    # Production retries are independent of this replay client's requests.
     origin = Record(timing={"origin": "retried"})
-    assert ReplayTest._rejected_metrics([origin, origin], rows, [0, 1])["retried_requests"] == 2
+    assert ReplayTest._rejected_metrics([origin, origin], rows, [0, 1])["origin_retried_requests"] == 2
 
 
 def test_agentic_counts_characters_and_excludes_incomplete_queries():

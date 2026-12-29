@@ -96,6 +96,7 @@ BFCLV4Module.sealed_producer = staticmethod(bfcl_metrics.producer)
 ReplayModule.metric_provider = staticmethod(describe_replay)
 ReplayModule.metric_definitions = REPLAY_DEFINITIONS
 ReplayModule.measurement_provider = staticmethod(measure_replay)
+ReplayModule.measurement_sources = (_POINT_HELPERS, _BENCH / "tests/functional/replay.py")
 
 MODULE_REGISTRY: Dict[str, Type[TestModule]] = {
     BFCLV4Module.name: BFCLV4Module,

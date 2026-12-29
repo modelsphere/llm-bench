@@ -7,12 +7,26 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from llm_metric_schema import ModuleMeasurement, ModuleMetrics
 
+from bench.modules.point_metrics import count as count_definition
 from bench.tests.functional.replay import TTFT_INPUT_BUCKETS
 
 # Keep registration importable by the standalone CLI without the platform package.
 COUNT = "replay.ttft_sample_count"
 LATE = "replay.fell_behind"
+CLIENT_RETRIED = "replay.client_retried_requests"
+ORIGIN_RETRIED = "replay.origin_retried_requests"
 REPLAY_DEFINITIONS = (
+    count_definition(
+        CLIENT_RETRIED,
+        "Requests retried by the replay client",
+        "Measured requests sent more than once in this replay. Extra sends count separately.",
+    ),
+    count_definition(
+        ORIGIN_RETRIED,
+        "Production retries",
+        "Measured requests marked as retried by the recorded production workload. "
+        "Requires timing origin annotations.",
+    ),
     {
         "id": "replay.unfinished_rate",
         "category": "reliability",
@@ -72,6 +86,7 @@ def describe_replay(params) -> ModuleMetrics:
             description="Successful requests with known positive prompt token counts.",
         ),
         MetricCapability(id=COUNT, dimensions=buckets),
+        MetricCapability(id=CLIENT_RETRIED),
         MetricCapability(
             id="request_output_token_rate", statistics=["mean", "p10", "p50", "p90"]
         ),
@@ -95,6 +110,7 @@ def describe_replay(params) -> ModuleMetrics:
         metrics.extend(
             [
                 MetricCapability(id=LATE),
+                MetricCapability(id=ORIGIN_RETRIED),
                 MetricCapability(
                     id="equivalent_token_rate",
                     description=(
@@ -207,6 +223,7 @@ def measure_replay(params, result) -> ModuleMeasurement:
         for stat in ("mean", "p10", "p50", "p90"):
             field("request_output_token_rate", f"output_tps_{stat}", stat)
             field("request_prefill_token_rate", f"input_tps_{stat}", stat)
+        field(CLIENT_RETRIED, "client_retried_requests", reason="collection_failed")
         if raw.get("attempted_requests") == 0:
             put("success_rate", None, reason="no_samples")
             put("replay.unfinished_rate", None, reason="no_samples")
@@ -217,6 +234,7 @@ def measure_replay(params, result) -> ModuleMeasurement:
         for stat in (("p50", "p99") if timed else ("p50", "p90", "p99")):
             field("e2e_latency", f"total_time_{stat}_ms", stat)
         if timed:
+            field(ORIGIN_RETRIED, "origin_retried_requests", reason="insufficient_coverage")
             for stat in ("mean", "p90"):
                 field("e2e_latency", f"e2e_{stat}_ms", stat)
             field(

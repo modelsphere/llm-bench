@@ -70,6 +70,11 @@ remain unchanged.
 - `functional_acceptance` no longer sends requests for disabled checks.
   The native defaults require at least one executed check. Review any custom
   rules for `tests_executed` when cloning an older benchmark.
+- `replay` exposes separate client and production retry counts.
+  Update custom rules using `retried_requests` to use
+  `client_retried_requests` or `origin_retried_requests` explicitly. The
+  legacy raw alias follows production annotations when available and
+  otherwise follows the client. Never use it to reconstruct missing counts.
 
 ### Verify submission readiness
 
