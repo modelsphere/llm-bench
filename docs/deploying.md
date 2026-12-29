@@ -83,7 +83,7 @@ about 1.3 GiB after a replay of 1000 requests at concurrency 64 with ~28k-token
 prompts. Budget 2 GiB per process in `resources.worker.limits.memory` (16 Gi for
 the default 8). Runs are I/O-bound (they wait on the endpoint under test), so
 idle pods hold little and the request can stay small. More than one worker pod
-needs the datasets volume mountable from several nodes (ROX/RWX).
+needs a shared datasets volume (RWX for rolling replay across nodes).
 
 Postgres connections: budget worker processes × 2 + backend replicas × 15, and
 keep it under `postgres.maxConnections` (150).
@@ -102,7 +102,7 @@ deleting the PVC and installing again.
 |---|---|---|
 | Postgres data | RWO | `helm.sh/resource-policy: keep` — survives `helm uninstall` |
 | Redis data | RWO | Dramatiq's queue; `maxmemory-policy noeviction` so a full Redis refuses writes rather than dropping queued jobs |
-| Datasets (`datasets.enabled`) | ROX/RWX | Academic data and replay captures the workers read; the rolling collector writes here |
+| Datasets (`datasets.enabled`) | ROX for fixed inputs, RWX for rolling replay across nodes | The collector publishes builds and workers pin them with hard links |
 | Backups (`backup.enabled`) | RWO | Daily `pg_dump`, also `keep` |
 
 **ReadWriteOnce across nodes.** A RollingUpdate of an RWO-backed workload
@@ -137,12 +137,22 @@ hostAliases:
 
 `datasetBuilder.enabled` adds the collector: it samples live gateway traffic
 into replay datasets on a schedule (see [replay-datasets.md](replay-datasets.md)).
-It needs `datasets.enabled`, and a source:
+Enable `datasets` and configure a source. The API must read the shared feed.
+Each worker needs a writable feed mount that supports creating and removing
+hard links in `<profile>/pins/` to files in `<profile>/builds/`. Keep both
+directories on the same mount. Fixed inputs and the listener's source files
+can stay read-only. Use `ReadWriteMany` when pods run on multiple nodes.
+
+The API selects a build before enqueueing. A worker that cannot pin it stops
+before replaying any requests. Check the worker's actual mount (`EROFS`),
+permissions (`EACCES`, `EPERM`) and mount boundaries (`EXDEV`). The PVC
+access mode alone does not guarantee that a worker can create hard links.
 
 ```yaml
 datasets:
   enabled: true
   storageClass: nfs-client
+  accessMode: ReadWriteMany
 datasetBuilder:
   enabled: true
   bodylog:                      # the gateway's bodylog listener files
