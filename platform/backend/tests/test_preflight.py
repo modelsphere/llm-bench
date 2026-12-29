@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from app.core import preflight
+from app.schemas.benchmarks import PreflightRequest, VideoPreflightParams
 
 
 class FakeResponse:
@@ -69,6 +70,43 @@ def _install(monkeypatch, *, post, get, stream=None):
 
 def _checks_by_name(result):
     return {c["name"]: c for c in result["checks"]}
+
+
+@pytest.mark.parametrize("code, ok", [(200, True), (204, True), (302, False), (503, False)])
+def test_video_only_checks_health_once(monkeypatch, code, ok):
+    calls = []
+
+    def send(client, request, **kwargs):
+        calls.append((request.method, str(request.url), request.headers.get("authorization")))
+        assert kwargs.get("follow_redirects") is False
+        return httpx.Response(code, headers={"location": "/other"}, request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    result = preflight.run_preflight("http://example.test:8000/v1", "", "key", "/api/ready")
+    assert calls == [("GET", "http://example.test:8000/api/ready", "Bearer key")]
+    assert result["ok"] is ok
+    assert result["latency_ms"] is not None
+    assert str(code) in result["checks"][0]["detail"]
+
+
+def test_video_timeout_does_not_fall_back_to_chat(monkeypatch):
+    def timeout(method, url, **kwargs):
+        assert (method, url) == ("GET", "https://example.test/health")
+        assert "Authorization" not in kwargs["headers"]
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(httpx, "stream", timeout)
+    result = preflight.run_preflight("https://example.test/v1", "", "", VideoPreflightParams().health_path)
+    assert not result["ok"]
+    assert "ReadTimeout" in result["checks"][0]["detail"]
+
+
+@pytest.mark.parametrize("path", ["https://other.test/health", "//other.test/path", "ready", "/x?y=z"])
+def test_video_health_target_is_a_path(path):
+    with pytest.raises(ValueError):
+        VideoPreflightParams(health_path=path)
+    with pytest.raises(ValueError):
+        PreflightRequest(endpoint_url="https://example.test", model="", health_path=path)
 
 
 def test_all_green(monkeypatch):

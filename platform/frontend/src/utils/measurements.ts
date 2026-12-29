@@ -190,6 +190,15 @@ export function readingValue(value: Reading['value'], unit?: string, compact = f
   return [shown === value ? shown : '≈' + shown, unit].filter(v => v != null && v !== '').join(' ')
 }
 
+export function runReadingValue(moduleName: string, reading: Reading, unit?: string, compact = false) {
+  // Video and LLM runs share the same sealed latency definition in milliseconds.
+  const video = moduleName === 'perf_video' || moduleName === 'perf_phanmovie'
+  if (video && reading.id === 'e2e_latency' && unit === 'ms' && typeof reading.value === 'number') {
+    return readingValue(reading.value / 1000, 's', compact)
+  }
+  return readingValue(reading.value, unit, compact)
+}
+
 // The detail API does not return historical weights. Use the definition only
 // if its identity still matches the submission, never guess by module name.
 export function verifiedWeights(submission: SubmissionDetail, benchmark: Benchmark) {

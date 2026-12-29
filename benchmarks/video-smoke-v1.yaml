@@ -1,0 +1,25 @@
+# Import as a draft, seal and activate. With the Compose mock profile,
+# submit http://mock-llm:8000/v1 with model "mock" and no key.
+slug: video-smoke-v1
+name: Text-to-video smoke test
+description: Measure time from submission to the first video URL without downloading it.
+version: "1"
+status: draft
+measurement_only: true
+modules:
+  - module_name: perf_video
+    order_index: 1
+    weight: 0
+    params:
+      dataset_path: bench/examples/video.jsonl
+      health_path: /health
+      submit_path: /videos
+      status_path: /videos/{id}
+      prompt_field: prompt
+      task_id_field: id
+      status_field: status
+      success_status: completed
+      failure_statuses: [failed, canceled, cancelled]
+      video_url_field: url
+      poll_interval: 0.1
+      request_timeout: 10

@@ -234,6 +234,7 @@ export interface PreflightResult {
 }
 
 export interface SubmissionRun {
+  videos?: { url: string; proxied: boolean }[]
   instance: string | null
   benchmark_module_id: number | null
   native_report?: { reported_point_id: number } | null
@@ -859,7 +860,7 @@ export const submissionsApi = {
     return api.post<Submission>(`/submissions/modules/${name}/submit`, data)
   },
   // Quick endpoint probe before submitting an expensive run.
-  preflight(data: { endpoint_url: string; model: string; api_key: string }) {
+  preflight(data: { endpoint_url: string; model: string; api_key: string; health_path?: string }) {
     return api.post<PreflightResult>('/submissions/preflight', data)
   },
   // Probe an LLM-judge endpoint (module judge_* params) with a real
@@ -882,6 +883,9 @@ export const submissionsApi = {
   },
   downloadBfclArchive(id: number, runId: number) {
     return api.get<Blob>(`/submissions/${id}/runs/${runId}/artifacts`, { responseType: 'blob' })
+  },
+  downloadVideo(id: number, runId: number, index: number) {
+    return api.get<Blob>(`/submissions/${id}/runs/${runId}/videos/${index}`, { responseType: 'blob' })
   },
   downloadLogs(id: number) {
     return api.get(`/submissions/${id}/logs/download`, { responseType: 'blob' })

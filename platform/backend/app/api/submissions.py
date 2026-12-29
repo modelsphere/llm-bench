@@ -29,6 +29,7 @@ from app.api.auth import (
 from app.core.config import clamp_concurrency_override, settings
 from app.core.execution import SnapshotError, freeze_submission
 from app.core.security import encrypt_api_key
+from app.core.video_downloads import proxy_filename, stream_video
 from app.db.models import (
     Benchmark,
     BenchmarkStatus,
@@ -54,6 +55,7 @@ from app.schemas.benchmarks import (
     SubmissionExtraParams,
     SubmissionResponse,
     SubmissionRunResponse,
+    VideoOutput,
 )
 from app.core.measurements import measurement_only
 from app.core.metric_configs import merge_display_defaults
@@ -176,6 +178,7 @@ def _build_run_response(
     run: SubmissionRun,
     *,
     redact_secrets: bool,
+    include_videos: bool = False,
     submission_extra_params: dict | None = None,
     instance: dict | None = None,
     only: bool = False,
@@ -207,6 +210,10 @@ def _build_run_response(
             requested = None
     return SubmissionRunResponse(
         id=run.id,
+        videos=[
+            VideoOutput(url=url, proxied=proxy_filename(url) is not None)
+            for url in context.get("video_urls", [])
+        ] if include_videos else [],
         instance=instance["instance"] if instance else None,
         measurement=measurement,
         historical_evidence=getattr(run, "historical_evidence", None),
@@ -243,10 +250,10 @@ async def preflight_endpoint(
 ):
     """Quick, low-cost probe of an endpoint before submitting an expensive run.
 
-    Fires one tiny chat/completions call (plus a best-effort /models lookup and a
-    streaming probe) and reports connectivity, auth, model availability, and
-    response validity. Mirrors the worker's real request path. The api_key is
-    used only for this live check and is never persisted.
+    Video checks issue a single GET to the configured health path. Chat checks
+    send a short completion request plus a best-effort /models lookup and a
+    streaming probe. The api_key is used only for this live check and is never
+    persisted.
 
     A browser session, or the API key of a service account or admin — not a
     person's CI key, which has no use for a pre-test. Another platform (LLM
@@ -258,7 +265,7 @@ async def preflight_endpoint(
     from app.core.preflight import run_preflight
 
     result = await asyncio.get_running_loop().run_in_executor(
-        None, run_preflight, body.endpoint_url, body.model, body.api_key,
+        None, run_preflight, body.endpoint_url, body.model, body.api_key, body.health_path,
     )
     logger.info(
         "Preflight by user %d — endpoint=%s model=%s ok=%s",
@@ -889,6 +896,7 @@ async def get_submission(
         runs=[
             _build_run_response(
                 r,
+                include_videos=is_owner or is_admin,
                 redact_secrets=not (is_admin or (is_owner and s.module_name is not None)),
                 submission_extra_params=s.extra_params,
                 instance=instance,
@@ -1010,6 +1018,30 @@ async def _get_worker_log_body(
         if body is None:
             raise _LOG_NOT_READY
         return etag, body  # type: ignore[return-value]
+
+
+@router.get("/{submission_id}/runs/{run_id}/videos/{index}")
+async def download_video(
+    submission_id: int,
+    run_id: int,
+    index: int,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    row = (await session.execute(
+        select(Submission.user_id, SubmissionRun.point_context_json)
+        .join(SubmissionRun, SubmissionRun.submission_id == Submission.id)
+        .where(Submission.id == submission_id, SubmissionRun.id == run_id,
+               SubmissionRun.module_name.in_(("perf_video", "perf_phanmovie")))
+    )).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Video run not found")
+    if row[0] != user.id and not is_admin_or_above(user.role):
+        raise HTTPException(403, "Access denied")
+    urls = (row[1] or {}).get("video_urls", [])
+    if not 0 <= index < len(urls):
+        raise HTTPException(404, "Video not found")
+    return await stream_video(urls[index])
 
 
 @router.get("/{submission_id}/runs/{run_id}/artifacts")

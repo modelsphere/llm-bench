@@ -1751,6 +1751,9 @@ def _complete_run(
         store_measurement(run, result)
     else:
         run.measurement_json = run.point_context_json = None
+    if result.video_urls:
+        # Keep private links out of the leaderboard, measurement payload and progress events.
+        run.point_context_json = {**(run.point_context_json or {}), "video_urls": result.video_urls}
     run.status = ModuleRunStatus.FAILED if failed else ModuleRunStatus.DONE
     run.score = result.score
     run.passed = result.passed

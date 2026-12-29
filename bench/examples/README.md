@@ -9,6 +9,7 @@ say nothing about how a real service performs.
 | `hallucination.json` | `hallucination` | A question answerable only from the document it comes with |
 | `tool_call.json` | `tool_call_success` | A request with one tool that the answer needs |
 | `replay-smoke.jsonl` | `replay` (fixed source) | 20 short requests in the replay format |
+| `video.jsonl` | `perf_video` | One text-to-video prompt per line, e.g. `{"prompt":"A boat on a lake."}` |
 
 `model` in each request is replaced with the model under test at run time.
 

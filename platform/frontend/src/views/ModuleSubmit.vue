@@ -262,6 +262,7 @@
           <QuotaGuard ref="quotaGuard" @blocked="quotaBlocked = $event" />
           <EndpointPreflight
             :endpoint-url="form.endpoint_url"
+            :health-path="moduleDesc.default_params.health_path"
             :model="form.model"
             :api-key="form.api_key"
             @status="preflightStatus = $event"

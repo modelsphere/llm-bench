@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.module_caps import supports_concurrency_override, supports_dataset_feed
 from app.db.models import TestModule, get_async_session
+from app.schemas.benchmarks import VideoPreflightParams
 from app.schemas.modules import ModuleDescriptor, ModuleListResponse
 
 router = APIRouter(prefix="/modules", tags=["modules"])
@@ -33,6 +34,10 @@ def _to_descriptor(m: TestModule) -> ModuleDescriptor:
         d = cls.descriptor()
         params_schema = d["params_schema"]
         default_params = d["default_params"]
+        if m.name in VideoPreflightParams.MODULES:
+            # The editor saves this with the benchmark, but workers never need it.
+            params_schema["properties"].update(VideoPreflightParams.model_json_schema()["properties"])
+            default_params.update(VideoPreflightParams().model_dump())
         metrics_schema = {
             "metrics_descriptors": d.get("metrics_descriptors", []),
             "default_metric_configs": d.get("default_metric_configs", []),

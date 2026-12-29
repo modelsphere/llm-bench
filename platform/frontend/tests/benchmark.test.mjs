@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  acceptsSubmissions, benchmarkPins, benchmarkVersion, errorDetail, modulePayload, parseBfclGrid, standaloneBfcl,
+  acceptsSubmissions, benchmarkPins, benchmarkVersion, errorDetail, modulePayload, parseBfclGrid, standaloneBfcl, videoHealthPath,
 } from '../src/utils/benchmark.ts'
 import { arrayInput, paramText } from '../src/utils/moduleParameters.ts'
 
@@ -18,6 +18,16 @@ const benchmark = {
   id: 7, status: 'active', config_hash: 'rev1', measurement_only: true,
   sealed_digest: 'immutable', modules: [bfcl],
 }
+
+test('only video benchmarks use the health check, including older sealed versions', () => {
+  const video = { module_name: 'perf_video', params_json: {} }
+  assert.equal(videoHealthPath([video]), '/health')
+  assert.equal(videoHealthPath([{ module_name: 'perf_phanmovie', params_json: {} }]), '/health')
+  assert.equal(videoHealthPath([{ ...video, params_json: { health_path: '/api/ready' } }]), '/api/ready')
+  assert.equal(videoHealthPath([bfcl]), undefined)
+  assert.equal(videoHealthPath([video, bfcl]), undefined)
+  assert.equal(videoHealthPath([]), undefined)
+})
 
 test('preview, save and clone use unweighted, independent measurement modules', () => {
   const modules = modulePayload([bfcl, bfcl], true)

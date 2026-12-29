@@ -4,7 +4,7 @@
       <div>
         <p class="text-sm font-medium text-gray-700">{{ $t('preflight.title') }}</p>
         <p class="text-xs text-gray-500">
-          {{ $t('preflight.subtitle') }}
+          {{ healthHint || t('preflight.subtitle') }}
         </p>
       </div>
 
@@ -25,7 +25,7 @@
           class="invisible absolute right-full top-1/2 z-20 mr-3 w-96 max-w-[80vw] -translate-y-1/2 rounded-md border border-gray-200 bg-white p-3 text-left shadow-lg opacity-0 transition-opacity duration-100 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
         >
           <p v-if="!canTest" class="text-xs text-gray-500">
-            {{ $t('preflight.needInputs') }}
+            {{ t(healthPath ? 'preflight.needEndpoint' : 'preflight.needInputs') }}
           </p>
 
           <p v-else-if="testError" class="text-xs text-red-700">{{ testError }}</p>
@@ -35,7 +35,8 @@
               class="flex items-center gap-2 text-sm font-semibold"
               :class="result.ok ? 'text-green-700' : 'text-red-700'"
             >
-              <span>{{ result.ok ? $t('preflight.ready') : $t('preflight.problems') }}</span>
+              <span v-if="healthPath">{{ t(result.ok ? 'preflight.ok' : 'preflight.fail') }}</span>
+              <span v-else>{{ result.ok ? $t('preflight.ready') : $t('preflight.problems') }}</span>
               <span v-if="result.latency_ms != null" class="text-xs font-normal text-gray-500">
                 ({{ Math.round(result.latency_ms) }} ms)
               </span>
@@ -47,12 +48,12 @@
               </li>
             </ul>
             <p v-if="!result.ok" class="text-xs text-gray-400">
-              {{ $t('preflight.canStillSubmit') }}
+              {{ t(healthPath ? 'preflight.healthFailed' : 'preflight.canStillSubmit') }}
             </p>
           </div>
 
           <p v-else class="text-xs text-gray-500">
-            {{ $t('preflight.clickHint') }}
+            {{ healthHint || t('preflight.clickHint') }}
           </p>
 
           <span class="absolute left-full top-1/2 -translate-y-1/2 border-4 border-transparent border-l-gray-200"></span>
@@ -68,7 +69,7 @@ import { useI18n } from 'vue-i18n'
 import { submissionsApi, type PreflightResult, type PreflightStatus } from '@/api/client'
 
 const { t } = useI18n()
-const props = defineProps<{ endpointUrl: string; model: string; apiKey: string }>()
+const props = defineProps<{ endpointUrl: string; model: string; apiKey: string; healthPath?: string }>()
 const emit = defineEmits<{ (e: 'status', value: 'idle' | 'pass' | 'warn' | 'fail'): void }>()
 
 const loading = ref(false)
@@ -76,7 +77,17 @@ const result = ref<PreflightResult | null>(null)
 const testError = ref('')
 let generation = 0
 
-const canTest = computed(() => props.endpointUrl.trim() !== '' && props.model.trim() !== '')
+const canTest = computed(() => props.endpointUrl.trim() !== '' && (!!props.healthPath || props.model.trim() !== ''))
+const healthHint = computed(() => {
+  if (!props.healthPath) return ''
+  let path = props.healthPath
+  try {
+    path = new URL(props.endpointUrl).origin + path
+  } catch {
+    // Show just the configured path while the endpoint is being typed.
+  }
+  return t('preflight.healthHint', { path })
+})
 
 // Button state: idle (never run) → pass / warn (ok but e.g. model id could not
 // be verified) / fail (a check failed or the probe itself errored).
@@ -112,7 +123,7 @@ const buttonClass = computed(() => {
 
 // Stale results would be misleading — clear them whenever the inputs change.
 watch(
-  () => [props.endpointUrl, props.model, props.apiKey],
+  () => [props.endpointUrl, props.healthPath ? '' : props.model, props.apiKey, props.healthPath],
   () => {
     generation++
     loading.value = false
@@ -131,6 +142,7 @@ async function runTest() {
       endpoint_url: props.endpointUrl,
       model: props.model,
       api_key: props.apiKey,
+      health_path: props.healthPath,
     })
     if (generation === ticket) result.value = data
   } catch (e: any) {
