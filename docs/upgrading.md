@@ -55,6 +55,13 @@ remain unchanged.
   level. Verify older native summaries against their per-level readings.
   The implementation identity covers both grid and auto.
 
+- `agentic` binds the conversation directory at definition time. Configure
+  an explicit path on a versioned, read-only mount or set
+  `AGENTIC_TEST_DATASET_PATH` on the API before sealing. The path is part of
+  the definition. The file contents are not hashed. Ensure all workers see
+  the same files. Missing directories or fewer samples than concurrent users
+  stop the run before it sends requests.
+
 ### Verify submission readiness
 
 Run the migration hook before replacing the API and worker images.

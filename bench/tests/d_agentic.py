@@ -34,8 +34,8 @@ Metrics produced (suffixed _c{concurrency}, plus top-level summary keys):
   uptime                      Fraction of successful requests
   total_queries / failed_queries
 
-Note: output_cps_mean is characters/sec (not vocab tokens/sec).  TTFT and ITL are
-directly comparable to GuideLLM-derived equivalents in b_realworld.py.
+A visible text delta may contain several tokens. Output CPS measures characters
+per second. TTFT and ITL refer to text deltas here, not tokenizer boundaries.
 """
 from __future__ import annotations
 
@@ -43,15 +43,18 @@ import os
 import sys
 import time
 import threading
+from collections import Counter
+from functools import partial
 from pathlib import Path
 from queue import Empty, Queue
 from statistics import mean
 from traceback import format_exc
 from typing import Dict, List
 
+from bench.modules.base import BenchmarkCancelled
 from bench.result import TestResult
 from bench.tests.base import BaseTest
-from utils.api import join_endpoint, to_base_url
+from utils.api import join_endpoint
 from utils.logger import logger
 
 # ---------------------------------------------------------------------------
@@ -88,10 +91,18 @@ def _percentile(values: List[float], p: float) -> float:
 
 
 def _split_samples(samples: list, n: int) -> List[list]:
-    """Contiguous equal-size shards, mirroring throughput_test._split_samples_for_threads."""
-    n = min(n, len(samples))
-    chunk = (len(samples) + n - 1) // n
-    return [samples[i * chunk: min((i + 1) * chunk, len(samples))] for i in range(n)]
+    """Assign every virtual user a contiguous nonempty slice."""
+    if n < 1 or len(samples) < n:
+        raise ValueError(f"Agentic dataset has {len(samples)} samples for concurrency {n}. "
+                         "Supply more samples or reduce concurrency.")
+    size, extra = divmod(len(samples), n)
+    shards = []
+    offset = 0
+    for i in range(n):
+        end = offset + size + (i < extra)
+        shards.append(samples[offset:end])
+        offset = end
+    return shards
 
 
 def _compute_metrics(
@@ -112,8 +123,8 @@ def _compute_metrics(
     """
     # Separate by completion time
     if deadline > 0:
-        in_window = [r for r in records if r.get("queued_at", float('inf')) <= deadline]
-        post_deadline = [r for r in records if r.get("queued_at", float('inf')) > deadline]
+        in_window = [r for r in records if r["completed_at"] <= deadline]
+        post_deadline = [r for r in records if r["completed_at"] > deadline]
     else:
         in_window = records
         post_deadline = []
@@ -222,74 +233,68 @@ class AgenticBenchTest(BaseTest):
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _configure_model_query(self) -> None:
-        """
-        Patch model_query module globals so constructor args (api_url, model,
-        api_key) take precedence over any LLM_PERF_* env vars baked in at import.
-        """
-        _mq.BASE_URL = to_base_url(self.api_url)
-        _mq.MESSAGES_URL = join_endpoint(self.api_url, "messages")
-        _mq.CHAT_COMPLETIONS_URL = join_endpoint(self.api_url, "chat/completions")
-        _mq.MODEL_NAME = self.model
-        _mq.API_KEY = self.api_key
-
-    def _run_bench(self, samples: list, *, evidence: dict | None = None) -> Dict[str, float]:
-        """
-        Spin up CONCURRENCY Executor threads, drain their output for MAX_SECONDS,
-        then stop everything and compute metrics.
-
-        Records are tagged with queued_at timestamp to distinguish:
-        - In-window: completed before deadline → counted in uptime
-        - Incomplete: completed after deadline → excluded from total
-        """
+    def _run_bench(
+        self, samples: list, *, evidence: dict, cancel_event=None,
+    ) -> Dict[str, float]:
+        """Use a private stop event, query target and queue for this run."""
         stop_event = threading.Event()
+        target = _mq.QueryTarget(
+            messages_url=join_endpoint(self.api_url, "messages"),
+            chat_url=join_endpoint(self.api_url, "chat/completions"),
+            model=self.model, api_key=self.api_key,
+        )
+        query = partial(_mq.query_model, target=target, stop_event=stop_event)
         q: Queue = Queue()
         records: List[dict] = []
-
         shards = _split_samples(samples, self.CONCURRENCY)
-        threads = [
-            Executor(f"T-{i:03d}", stop_event, {"mode": "conversation_dir", "samples": shard}, q)
-            for i, shard in enumerate(shards)
-        ]
+        threads = []
+        deadline = time.monotonic() + self.MAX_SECONDS
+        try:
+            for i, shard in enumerate(shards):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise BenchmarkCancelled()
+                t = Executor(
+                    f"T-{i:03d}", stop_event, {"mode": "conversation_dir", "samples": shard},
+                    q, query=query, cancel_event=cancel_event, deadline=deadline,
+                )
+                t.start()
+                threads.append(t)
+            while (remaining := deadline - time.monotonic()) > 0:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise BenchmarkCancelled()
+                try:
+                    records.append(q.get(timeout=min(0.1, remaining)))
+                except Empty:
+                    pass
+        finally:
+            stop_event.set()
+            # One shared drain budget also bounds a group of stalled users.
+            drain = time.monotonic() + _mq.CONNECT_TIMEOUT + _mq.READ_TIMEOUT + 1
+            for t in threads:
+                t.join(timeout=max(0, drain - time.monotonic()))
 
-        for t in threads:
-            t.start()
-
-        deadline = time.time() + self.MAX_SECONDS
-        while time.time() < deadline:
-            try:
-                record = q.get(timeout=1.0)
-                record["queued_at"] = time.time()
-                records.append(record)
-            except Empty:
-                pass
-
-        stop_event.set()
-
-        join_timeout = max(int(_mq.READ_TIMEOUT) + 10, 30)
-        for t in threads:
-            t.join(timeout=join_timeout)
-
-        # Drain any records that arrived after the time window closed
-        # These are "incomplete" - the test ended before they finished
+        if cancel_event is not None and cancel_event.is_set():
+            raise BenchmarkCancelled()
+        if any(t.is_alive() for t in threads):
+            raise RuntimeError("Agentic users still running after the drain timeout")
         while True:
             try:
-                record = q.get_nowait()
-                record["queued_at"] = time.time()
-                records.append(record)
+                records.append(q.get_nowait())
             except Empty:
                 break
 
-        if evidence is not None:
-            # Empty shards exit without issuing a request, even if a thread was created.
-            evidence["nonempty_shards"] = sum(bool(shard) for shard in shards)
+        counts = Counter(record["tid"] for record in records)
+        evidence["nonempty_shards"] = sum(bool(shard) for shard in shards)
+        evidence["requests_by_user"] = [counts[f"T-{i:03d}"] for i in range(len(shards))]
         return _compute_metrics(records, deadline, evidence=evidence)
 
     # ------------------------------------------------------------------
     # Public interface
     # ------------------------------------------------------------------
 
-    def run(self) -> TestResult:
+    def run(self, cancel_event=None) -> TestResult:
+        if cancel_event is not None and cancel_event.is_set():
+            raise BenchmarkCancelled()
         if not self.DATASET_PATH:
             return TestResult(
                 name=self.name,
@@ -299,29 +304,29 @@ class AgenticBenchTest(BaseTest):
             )
 
         dataset_path = Path(self.DATASET_PATH)
-        if not dataset_path.exists():
+        if not dataset_path.is_dir():
             return TestResult(
                 name=self.name,
                 passed=False,
                 metrics={},
-                error=f"Dataset path not found: {dataset_path}",
+                error=f"Agentic dataset directory not found: {dataset_path}",
             )
 
         try:
-            self._configure_model_query()
-
             test_set = parse_testset(dataset_path)
             samples = test_set["samples"]
-            if not samples:
-                raise RuntimeError(f"No samples loaded from {dataset_path}")
-
             logger.info(
                 "[%s] dataset=%s  samples=%d  concurrency=%d  duration=%ds",
                 self.name, dataset_path, len(samples), self.CONCURRENCY, self.MAX_SECONDS,
             )
 
             evidence = {}
-            m = self._run_bench(samples, evidence=evidence)
+            m = self._run_bench(samples, evidence=evidence, cancel_event=cancel_event)
+            if 0 in evidence["requests_by_user"]:
+                return TestResult(
+                    name=self.name, passed=False, metrics={"window_evidence": evidence},
+                    error="Agentic did not receive a request record from every virtual user",
+                )
             conc = self.CONCURRENCY
 
             # Store per-concurrency metrics (consistent with b_realworld.py _cN convention)
@@ -353,6 +358,10 @@ class AgenticBenchTest(BaseTest):
 
             return TestResult(name=self.name, passed=True, metrics=metrics)
 
+        except BenchmarkCancelled:
+            raise
+        except ValueError as exc:
+            return TestResult(name=self.name, passed=False, error=str(exc))
         except Exception:
             err = format_exc()
             logger.error("[%s] failed:\n%s", self.name, err)

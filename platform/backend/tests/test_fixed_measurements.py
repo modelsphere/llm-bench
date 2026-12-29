@@ -34,7 +34,7 @@ MODULES = [
 
 
 def test_all_modules_have_catalog_and_producer():
-    configs = [(n, c.default_params()) for n, c in MODULE_REGISTRY.items()]
+    configs = [(n, AGENTIC if n == "agentic" else c.default_params()) for n, c in MODULE_REGISTRY.items()]
     bench = seal(make_bench(*configs))
     catalog = MetricCatalog.model_validate(bench.metric_catalog_json["catalog"])
     assert all(i.capabilities for i in catalog.instances)
@@ -46,7 +46,7 @@ def test_all_modules_have_catalog_and_producer():
 @pytest.mark.parametrize("module", MODULES)
 def test_fixed_frozen_producers(monkeypatch, module):
     cls = get_module(module)
-    bench = seal(make_bench((module, cls.default_params())))
+    bench = seal(make_bench((module, AGENTIC if module == "agentic" else cls.default_params())))
     sub, runs = submit(monkeypatch, bench)
     assert submitted_modules(sub, runs)[0].measurement_binding
     monkeypatch.setattr(cls, "measurement_sources", cls.measurement_sources[:-1])
@@ -71,12 +71,12 @@ def agentic_window(records, active=2):
 
 
 def sample_records():
-    good = dict(queued_at=1, success=True, ts_token=[1.0, 2.0], tokens=["中文", "text"])
+    good = dict(completed_at=1, success=True, ts_token=[1.0, 2.0], tokens=["中文", "text"])
     return [
         good,
-        {**good, "queued_at": 5},
-        dict(queued_at=1, success=False, err_msg="HTTP"),
-        dict(queued_at=1, success=False, err_msg="response without valid token"),
+        {**good, "completed_at": 5},
+        dict(completed_at=1, success=False, err_msg="HTTP"),
+        dict(completed_at=1, success=False, err_msg="response without valid token"),
     ]
 
 
@@ -108,7 +108,7 @@ def test_window_with_no_completed_requests():
 @pytest.mark.parametrize("times", [[0.0], [0.0, 0.0]])
 def test_real_zero_interval_is_not_no_sample(times):
     raw = agentic_window(
-        [dict(queued_at=1, success=True, ts_token=times, tokens=["x"] * len(times))]
+        [dict(completed_at=1, success=True, ts_token=times, tokens=["x"] * len(times))]
     )
     m = produce("agentic", AGENTIC, raw)
     assert reading(m, "agentic.time_to_first_text", "mean").value == 0
@@ -199,7 +199,8 @@ def test_all_errors_do_not_prove_truncation(monkeypatch, tmp_path):
 def fixed_detail(monkeypatch, tmp_path, mode):
     if mode in ("agentic", "underfilled"):
 
-        def run(self, samples, *, evidence):
+        def run(self, samples, *, evidence, cancel_event=None):
+            evidence["requests_by_user"] = [2, 2]
             evidence["nonempty_shards"] = 1 if mode == "underfilled" else 2
             return d_agentic._compute_metrics(
                 sample_records(), deadline=4, evidence=evidence
@@ -208,9 +209,6 @@ def fixed_detail(monkeypatch, tmp_path, mode):
         monkeypatch.setattr(d_agentic.AgenticBenchTest, "_run_bench", run)
         monkeypatch.setattr(
             d_agentic, "parse_testset", lambda path: {"samples": [{}, {}]}
-        )
-        monkeypatch.setattr(
-            d_agentic.AgenticBenchTest, "_configure_model_query", lambda self: None
         )
         return exercise(
             monkeypatch,

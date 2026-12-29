@@ -69,10 +69,10 @@ def test_request_mean_deployment_rate_and_concurrency_rate_are_distinct():
 def test_agentic_counts_characters_and_excludes_incomplete_queries():
     from bench.tests.d_agentic import _compute_metrics
 
-    row = dict(queued_at=1, success=True, ts_token=[1.0, 2.0], tokens=["la", "test"])
+    row = dict(completed_at=1, success=True, ts_token=[1.0, 2.0], tokens=["la", "test"])
     result = _compute_metrics([
-        row, {**row, "queued_at": 5}, dict(queued_at=1, success=False, err_msg="HTTP"),
-        dict(queued_at=1, success=False, err_msg="response without valid token"),
+        row, {**row, "completed_at": 5}, dict(completed_at=1, success=False, err_msg="HTTP"),
+        dict(completed_at=1, success=False, err_msg="response without valid token"),
     ], deadline=4)
     assert result["incomplete_queries"] == 2
     assert result["total_queries"] == 2
