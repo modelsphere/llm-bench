@@ -301,7 +301,11 @@ def test_grid_uses_submitted_case_concurrency(monkeypatch, tmp_path, mode):
 @pytest.mark.parametrize("report", ["peak", "fixed", "slo_best"])
 def test_guide_grid_keeps_each_point(monkeypatch, tmp_path, report):
     def levels(*args, **kwargs):
-        return {f"{k}_c{c}": v for c in [1, 4] for k, v in guide(c, c == 1).items()}
+        raw = {f"{k}_c{c}": v for c in [1, 4] for k, v in guide(c, c == 1).items()}
+        # CLI selected c1. A native peak report at c4 must not inherit c1's TPOT.
+        del raw["tpot_mean_ms_c4"]
+        raw.update(reported_concurrency=1, tpot_mean_ms=raw["tpot_mean_ms_c1"])
+        return raw
 
     doc = exercise(
         monkeypatch,
@@ -315,6 +319,11 @@ def test_guide_grid_keeps_each_point(monkeypatch, tmp_path, report):
     points = run["measurement"]["points"]
     assert [p["axes"]["concurrency"] for p in points] == [1, 4]
     assert run["native_report"]["reported_point_id"] == (2 if report == "peak" else 1)
+    raw = run["metrics_json"]
+    if report == "peak":
+        assert "tpot_mean_ms" not in raw
+    else:
+        assert raw["tpot_mean_ms"] == raw["c1"]["tpot_mean_ms"]
 
 
 @pytest.mark.parametrize(

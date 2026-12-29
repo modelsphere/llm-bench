@@ -49,6 +49,7 @@
     "searchTargets": "搜索阈值和最终读数",
     "observed": "实测",
     "fallback": "没有最终确认点。原生计分回退使用了测量点 #{id}。",
+    "fixedFallback": "指定的并发 {requested} 没有可用测量，原生报告实际采用了并发 {reported}。",
     "partialGrid": "请求的 {total} 档中有 {count} 档完成测量，其他档位请查看下方详情。",
     "retryQueued": "第 {count} 次执行中断，正在等待按原配置重试，进度已重置。",
     "currentAttempt": "当前只展示第 {count} 次执行的结果，日志可能包含早先的执行记录。",

@@ -1163,9 +1163,14 @@ def _nest_level_metrics(metrics: dict) -> None:
     `ttft_p99_ms_c8` → metrics["c8"]["ttft_p99_ms"]. The flat suffixed keys are
     removed; MetricConfig rules address the nested values with dotted keys
     ("c8.ttft_p99_ms") which the evaluator and frontend both resolve."""
+    # RealWorldTest also copies one level to flat keys for the CLI. Discard
+    # that entire summary before native selection or measurement-only output.
+    # Keep run-wide diagnostics such as http_status_200.
+    metrics.pop("reported_concurrency", None)
     for key in [k for k in metrics if _LEVEL_KEY_RE.search(k)]:
         m = _LEVEL_KEY_RE.search(key)
         base = key[: m.start()]
+        metrics.pop(base, None)
         metrics.setdefault(f"c{m.group(1)}", {})[base] = metrics.pop(key)
 
 
@@ -1324,9 +1329,8 @@ _UNPROMOTED_LEVEL_KEYS = {
 
 
 def _promote_canonical(metrics: dict, level: int, p: "PerfGuidellmSweepParams") -> None:
-    """Copy the chosen level's metrics to flat top-level keys (overwriting the
-    legacy promotion RealWorldTest did with its hardcoded REDLINES — the
-    param-driven selection here is authoritative), plus the input_tps/output_tps
+    """Copy the chosen level's metrics to flat top-level keys,
+    plus the input_tps/output_tps
     aliases the default score terms use, the chosen level, and whether it meets
     the configured SLOs."""
     level_metrics = metrics[f"c{level}"]

@@ -41,6 +41,20 @@ Use a disposable [measurement-only test](measurements.md#verify-a-deployment)
 to verify the new release. If a sealed implementation or its defaults have
 changed, review a new definition and seal it. Preserve the original version.
 
+### Review sealed definitions after 0.5.0-rc.1
+
+The following module implementations changed. Drain queued and running
+work before the upgrade. On each affected benchmark, **Clone**, choose a new
+version and slug, review the metric preview, seal and verify a submission.
+Update external consumers to use the new definition. An old seal with a changed
+implementation will reject a new submission with HTTP 409. Existing reports
+remain unchanged.
+
+- `perf_guidellm_sweep` discards the CLI summary before reporting a grid.
+  Previously a missing metric on the reported level could come from another
+  level. Verify older native summaries against their per-level readings.
+  The implementation identity covers both grid and auto.
+
 ### Verify submission readiness
 
 Run the migration hook before replacing the API and worker images.
