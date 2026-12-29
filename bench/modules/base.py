@@ -254,8 +254,10 @@ class TestModule(ABC):
     measurement_provider: ClassVar[Callable | None] = None
     # Optional selector of (provider, source files) for a frozen capability set.
     sealed_producer: ClassVar[Callable | None] = None
-    # Additional producer files, pinned only for structured measurements.
+    # Additional producer files pinned for structured measurements.
     measurement_sources: ClassVar[tuple[Path, ...]] = ()
+    # Native grading can also depend on shared sources before a producer is bound.
+    legacy_execution_sources: ClassVar[Callable[[dict], tuple[Path, ...]] | None] = None
     # Single-point modules default to the resolved parameter of each declared axis.
     point_plan: ClassVar[Callable[[BaseModel], dict] | None] = None
 

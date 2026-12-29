@@ -52,6 +52,21 @@ the missing migration before resuming work. A successful capability check
 does not exercise the worker. Verify one keyed test submission, replay
 the same request and check the original ID and a single completed run.
 
+### OpenCompass and GPQA grading
+
+Drain queued and running OpenCompass jobs before replacing the API and workers
+together. GPQA now validates the selected CSV rows and requires a complete answer
+letter. Verify the authorized dataset mount and create a new benchmark version
+for every definition that includes GPQA, including the default task selection.
+Older native submissions without a measurement producer also depend on the
+grading code. Old seals reject new submissions and old queued snapshots cannot
+run under the revised grader.
+
+Structured OpenCompass tasks share a producer file. Clone and seal those
+benchmarks too, including IFEval-only tasks, even when the metric preview is
+unchanged. Native tasks without a producer that exclude GPQA retain their
+existing seals. Completed reports keep their original evidence and verdicts.
+
 ### Rollback
 
 Reverting application images leaves the database at its migrated revision.
