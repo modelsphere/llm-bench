@@ -120,6 +120,19 @@ For academic suites, run `scripts/fetch_academic_datasets.py` and copy
 `dataset/opencompass/data` to the corresponding path on the volume.
 Provide replay captures in JSONL format.
 
+## Hostnames outside cluster DNS
+
+If a private target cannot be resolved by cluster DNS, the optional Helm
+value `hostAliases` adds entries to the API, worker and dataset builder Pods.
+It defaults to an empty list. Keep any required mappings in the release
+values when upgrading a deployment that previously used a custom template.
+
+```yaml
+hostAliases:
+  - ip: "192.0.2.10"
+    hostnames: ["target.example.test"]
+```
+
 ## Rolling replay datasets
 
 `datasetBuilder.enabled` adds the collector: it samples live gateway traffic

@@ -231,15 +231,18 @@ jobs:
           helm template ci deploy/helm/llm-bench "${STUBS[@]}" > /dev/null
           # No values at all: every secret generated, the service key too.
           helm template ci deploy/helm/llm-bench --set secrets.serviceAccount=true > /dev/null
-          helm template ci deploy/helm/llm-bench "${STUBS[@]}" \
+          with_aliases=$(helm template ci deploy/helm/llm-bench "${STUBS[@]}" \
             --set datasets.enabled=true --set datasetBuilder.enabled=true \
             --set datasetBuilder.bodylog.hostPath=/data/bodylog \
-            --set secrets.serviceApiKey=llmb_ci > /dev/null
+            --set secrets.serviceApiKey=llmb_ci \
+            --set 'hostAliases[0].ip=192.0.2.10,hostAliases[0].hostnames[0]=target.example.test')
+          test "$(grep -c 'target.example.test' <<< "$with_aliases")" = 3
           # The wait for Postgres is bounded and says which address it gave up
           # on; without that an install that cannot reach the database hangs
           # until helm's own timeout, which reports nothing useful. The hook
           # Jobs are collected after they finish; helm leaves them otherwise.
           rendered=$(helm template ci deploy/helm/llm-bench "${STUBS[@]}")
+          if grep -q 'hostAliases:' <<< "$rendered"; then exit 1; fi
           echo "$rendered" | grep -q "did not answer in" \
             || { echo "the wait for Postgres lost its timeout"; exit 1; }
           jobs=$(echo "$rendered" | grep -c "ttlSecondsAfterFinished")
