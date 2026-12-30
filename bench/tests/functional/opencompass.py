@@ -702,12 +702,24 @@ def _load_aime2025(data_dir: str, cap: int) -> List[Dict]:
 def _load_gpqa_diamond(data_dir: str, cap: int) -> List[Dict]:
     import csv
     path = Path(data_dir) / "gpqa" / "gpqa_diamond.csv"
+    required = ("Question", "Correct Answer", "Incorrect Answer 1",
+                "Incorrect Answer 2", "Incorrect Answer 3")
     rows = []
-    with open(path, newline="", encoding="utf-8") as f:
+    with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
+        header = reader.fieldnames or []
+        if any(header.count(name) != 1 for name in required):
+            raise ValueError("GPQA Diamond CSV has missing or duplicate required columns")
         for row in reader:
+            # Validate the entire selected prefix before inference. Skipping a
+            # malformed item would change the denominator of the quality check.
+            question, *choices = ((row.get(key) or "").strip() for key in required)
+            if None in row or not question or not all(choices) or len(set(choices)) != 4:
+                raise ValueError(f"Invalid GPQA Diamond item at CSV line {reader.line_num}")
             rows.append(row)
-    return rows[:cap] if cap else rows
+            if cap and len(rows) >= cap:
+                break
+    return rows
 
 
 def _load_ifeval(data_dir: str, cap: int) -> List[Dict]:
@@ -800,7 +812,7 @@ def _extract_integer(text: str) -> Optional[int]:
 
 # OpenAI simple-evals ANSWER_PATTERN_MULTICHOICE — matches the required
 # "Answer: $LETTER" final line (case-insensitive, tolerant of $...$ wrapping).
-_MC_ANSWER_RE = re.compile(r"(?i)Answer[ \t]*:[ \t]*\$?([A-D])\$?")
+_MC_ANSWER_RE = re.compile(r"(?i)Answer[ \t]*:[ \t]*\$?([A-D])\b\$?")
 
 
 def _extract_mc_answer(text: str) -> Optional[str]:
@@ -1739,8 +1751,6 @@ def _run_gpqa_diamond(api_url, model, api_key, data_dir, max_workers, timeout, s
             row.get("Incorrect Answer 2", "").strip(),
             row.get("Incorrect Answer 3", "").strip(),
         ]
-        if not q or not correct:
-            continue
         # Deterministic shuffle based on question hash to avoid position bias.
         all_opts = [correct] + wrongs
         seed = int(hashlib.md5(q.encode()).hexdigest()[:8], 16)
