@@ -345,7 +345,9 @@ HealthPath = Annotated[str, Field(max_length=512, pattern=r"^/(?:[A-Za-z0-9._~-]
 
 class VideoPreflightParams(BaseModel):
     """Platform-only settings, independent of the sealed video measurement."""
-    MODULES: ClassVar[frozenset[str]] = frozenset({"perf_video", "perf_phanmovie"})
+    MODULES: ClassVar[frozenset[str]] = frozenset({
+        "perf_video", "perf_phanmovie", "perf_phanmovie_frames", "perf_phanmovie_msr",
+    })
     health_path: HealthPath = Field(
         "/health",
         description="GET path from the server root, e.g. /health or /v1/ready. Used only by Test connection.",

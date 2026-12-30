@@ -19,11 +19,12 @@ URL = BASE + "vid_abc123.mp4"
 PATH = "/submissions/5/runs/7/videos/"
 
 
-def test_worker_persists_private_links_separately_from_metrics(monkeypatch):
+@pytest.mark.parametrize("module", sorted(submissions.VideoPreflightParams.MODULES))
+def test_worker_persists_private_links_separately_from_metrics(monkeypatch, module):
     monkeypatch.setattr(settings, "VIDEO_DOWNLOAD_BASE_URL", BASE)
     publish = MagicMock()
     monkeypatch.setattr(jobs, "_publish_run_event", publish)
-    run = SubmissionRun(id=7, submission_id=5, module_name="perf_phanmovie", params_json={})
+    run = SubmissionRun(id=7, submission_id=5, module_name=module, params_json={})
     result = ModuleResult(metrics={"e2e_ms": [123]}, video_urls=[URL], error="line 2 failed")
     jobs._complete_run(MagicMock(), run, result, measurement_only=True)
     assert run.metrics_json == {"e2e_ms": [123]}

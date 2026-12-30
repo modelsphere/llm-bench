@@ -148,7 +148,7 @@ test('retain boolean false, zero, precision, and explicit missing values without
 
 test('only video end-to-end latency in ms is displayed in seconds, in both summary and detail', () => {
   const latency = Object.freeze({ id: 'e2e_latency', stat: 'mean', value: 135390.7193641644 })
-  for (const module of ['perf_video', 'perf_phanmovie']) {
+  for (const module of ['perf_video', 'perf_phanmovie', 'perf_phanmovie_frames', 'perf_phanmovie_msr']) {
     assert.equal(runReadingValue(module, latency, 'ms', true), '≈135.39 s')
     assert.equal(runReadingValue(module, latency, 'ms'), '135.3907193641644 s')
     assert.equal(runReadingValue(module, { ...latency, value: 0 }, 'ms'), '0 s')

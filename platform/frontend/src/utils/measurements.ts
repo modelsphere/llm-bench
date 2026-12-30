@@ -1,4 +1,5 @@
 import type { Benchmark, SubmissionDetail, SubmissionRun } from '@/api/client'
+import { isVideoModule } from './benchmark.ts'
 
 type Axes = Record<string, string | number>
 
@@ -192,7 +193,7 @@ export function readingValue(value: Reading['value'], unit?: string, compact = f
 
 export function runReadingValue(moduleName: string, reading: Reading, unit?: string, compact = false) {
   // Video and LLM runs share the same sealed latency definition in milliseconds.
-  const video = moduleName === 'perf_video' || moduleName === 'perf_phanmovie'
+  const video = isVideoModule(moduleName)
   if (video && reading.id === 'e2e_latency' && unit === 'ms' && typeof reading.value === 'number') {
     return readingValue(reading.value / 1000, 's', compact)
   }

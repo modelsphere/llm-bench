@@ -22,7 +22,10 @@ const benchmark = {
 test('only video benchmarks use the health check, including older sealed versions', () => {
   const video = { module_name: 'perf_video', params_json: {} }
   assert.equal(videoHealthPath([video]), '/health')
-  assert.equal(videoHealthPath([{ module_name: 'perf_phanmovie', params_json: {} }]), '/health')
+  for (const module_name of ['perf_phanmovie', 'perf_phanmovie_frames', 'perf_phanmovie_msr']) {
+    assert.equal(videoHealthPath([{ module_name, params_json: {} }]), '/health')
+    assert.equal(videoHealthPath([{ module_name, params_json: { health_path: '/ready' } }]), '/ready')
+  }
   assert.equal(videoHealthPath([{ ...video, params_json: { health_path: '/api/ready' } }]), '/api/ready')
   assert.equal(videoHealthPath([bfcl]), undefined)
   assert.equal(videoHealthPath([video, bfcl]), undefined)

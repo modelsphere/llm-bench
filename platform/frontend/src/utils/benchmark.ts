@@ -37,8 +37,12 @@ export function standaloneBfcl(benchmark: Benchmark) {
   return benchmark.modules.length === 1 && benchmark.modules[0].module_name === 'bfcl_v4'
 }
 
+export function isVideoModule(name: string) {
+  return ['perf_video', 'perf_phanmovie', 'perf_phanmovie_frames', 'perf_phanmovie_msr'].includes(name)
+}
+
 export function videoHealthPath(modules: Pick<DraftModule, 'module_name' | 'params_json'>[]) {
-  if (!modules.length || !modules.every(m => ['perf_video', 'perf_phanmovie'].includes(m.module_name))) return undefined
+  if (!modules.length || !modules.every(m => isVideoModule(m.module_name))) return undefined
   // Older sealed benchmarks predate the platform's health check setting.
   return modules[0].params_json.health_path ?? '/health'
 }

@@ -65,6 +65,21 @@ outcome uncertain. Check **My Submissions** before submitting again. The
 benchmark link opens the current definition. **Submitted config** identifies
 the configuration used for that submission when its hash was recorded.
 
+### Phanmovie V3 image inputs
+
+Prepare a [separate ZIP](../bench/examples/README.md#phanmovie-image-datasets)
+for each mode and place it on shared storage visible to the worker.
+Create a measurement-only benchmark with **First & Last Frames** or **MSR**.
+Point **Dataset Path** at the ZIP. Use a new filename for each dataset
+version because sealing records the path only.
+
+After sealing and enabling the benchmark, submit the Phanmovie base URL
+without `/v1` and model `phan-m1`. **Test connection** calls `/health` by
+default. The worker processes samples in order and times each request
+through the first valid video URL. ZIP reading, image encoding and downloads
+are outside the measured interval. The result shows mean latency in seconds
+and downloads in sample order.
+
 ## Interpret a result
 
 | Where to look | How to read it |

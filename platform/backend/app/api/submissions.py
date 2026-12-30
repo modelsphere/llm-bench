@@ -56,6 +56,7 @@ from app.schemas.benchmarks import (
     SubmissionResponse,
     SubmissionRunResponse,
     VideoOutput,
+    VideoPreflightParams,
 )
 from app.core.measurements import measurement_only
 from app.core.metric_configs import merge_display_defaults
@@ -1032,7 +1033,7 @@ async def download_video(
         select(Submission.user_id, SubmissionRun.point_context_json)
         .join(SubmissionRun, SubmissionRun.submission_id == Submission.id)
         .where(Submission.id == submission_id, SubmissionRun.id == run_id,
-               SubmissionRun.module_name.in_(("perf_video", "perf_phanmovie")))
+               SubmissionRun.module_name.in_(VideoPreflightParams.MODULES))
     )).one_or_none()
     if row is None:
         raise HTTPException(404, "Video run not found")

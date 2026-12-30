@@ -48,6 +48,29 @@ LLMBench 榜单。需要 LLMBench 的原生计分和红线时，保留默认模�
 此操作保留当前端点输入。提交后若网络中断，请先在**我的提交**核对是否已经入队，避免重复运行。
 基准链接打开当前定义。对于已保存配置哈希的任务，可通过**提交时配置哈希**核对历史版本。
 
+### 用图片评测 Phanmovie V3
+
+首尾帧和 MSR 各用一个 ZIP。在 ZIP 根目录放 UTF-8 编码的 `dataset.jsonl`，
+每行一个样本。图片可用包内相对路径，也可用 `{"base64":"图片文件的原始 Base64"}`
+替代任意图片路径。支持 PNG、JPEG 和 WebP，不接受远程 URL。
+
+| 模块 | `dataset.jsonl` 单行示例 |
+|---|---|
+| First & Last Frames | `{"first_frame":"images/first.png","last_frame":"images/last.png","prompt":"红球向右滚动"}` |
+| MSR | `{"prompt":"Image1 中的红球原地弹跳","reference_images":["images/ball.png"],"background_image":"images/ground.png"}` |
+
+首尾帧必须成对提供，提示词可省略。MSR 需要提示词和至少一张图，最多支持四张有序主体图和一张背景图。
+`Image1`、`Image2` 等按主体图列表顺序编号。省略背景图时，主体图不会被自动当作背景。
+
+1. 在含清单和 `images/` 的目录执行 `zip -r ../first-last-v1.zip dataset.jsonl images/`。
+   将 ZIP 放到 Worker 可读的共享存储。也可以用[样例生成脚本](../bench/examples/video_zips.py)生成两份示例。
+2. 创建**仅测量**基准，选择对应模块。将 **Dataset Path** 设为 ZIP 路径，例如
+   `/app/dataset/video/first-last-v1.zip` 或 `/app/dataset/video/msr-v1.zip`。
+   封存只固定路径。更新数据时建议新建版本并使用新文件名。
+3. 封存并启用后，提交 Phanmovie 服务根地址（不带 `/v1`）和模型名 `phan-m1`。
+   测试连接默认只请求 `/health`。每条请求按顺序执行，从发出请求到获得视频 URL 计时。
+   读取 ZIP、编码图片和下载均不计时。结果页以秒显示平均耗时，并按成功样本顺序提供下载入口。
+
 ## 读懂结果
 
 | 位置 | 核对内容 |
