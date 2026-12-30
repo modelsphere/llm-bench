@@ -76,3 +76,57 @@ def test_collector_freeze_bad_name_raises(roots):
     with pytest.raises(ValueError):
         service.Collector().freeze(name="Bad/Name", profile="daily",
                                    build_id="20260804T071349Z")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,body,visible", [
+    (200, "<html>Sign in</html>", False), (200, '{"removed":false}', False),
+    (200, '{"removed":1}', False), (204, "", False), (307, "", False),
+    (404, "", True), (200, '{"removed":true}', True),
+])
+async def test_deletion_needs_a_valid_receipt_and_no_sample(roots, monkeypatch, status, body, visible):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import HTTPException
+
+    from app.api import replay_datasets as api
+
+    if visible:
+        _make_build(roots)
+        service.Collector().freeze(name="busy", profile="daily", build_id="20260804T071349Z")
+    monkeypatch.setattr(api, "collector_base_url", lambda: "http://collector")
+    monkeypatch.setattr(api, "_collector_call", AsyncMock(return_value=httpx.Response(
+        status, text=body,
+    )))
+    with pytest.raises(HTTPException) as refused:
+        await api._delete_file("busy")
+    assert refused.value.status_code == 502
+    assert not body or body not in str(refused.value.detail)
+    assert bool(dataset_feed.resolve_frozen(None, "busy")) is visible
+
+
+@pytest.mark.asyncio
+async def test_collector_deletion_and_retry_use_the_shared_volume(roots, monkeypatch):
+    import httpx
+
+    from app.api import replay_datasets as api
+
+    _make_build(roots)
+    service.Collector().freeze(name="ready", profile="daily", build_id="20260804T071349Z")
+    monkeypatch.setenv("DATASET_BUILDER_TOKEN", "local-test")
+    monkeypatch.setattr(api, "collector_base_url", lambda: "http://collector")
+    statuses = []
+
+    async def dispatch(method, path):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=service.app),
+                                     base_url="http://collector") as client:
+            response = await client.request(method, path, headers=api._builder_headers())
+            statuses.append(response.status_code)
+            return response
+
+    monkeypatch.setattr(api, "_collector_call", dispatch)
+    await api._delete_file("ready")
+    assert not dataset_feed.resolve_frozen(None, "ready")
+    await api._delete_file("ready")
+    assert statuses == [200, 404]
