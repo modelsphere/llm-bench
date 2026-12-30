@@ -30,21 +30,22 @@ def _digest(data):
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def _implementation(cls):
+def _implementation(cls, files=()):
     source = Path(inspect.getfile(cls))
-    return f"{cls.__module__}.{cls.__qualname__}:{hashlib.sha256(source.read_bytes()).hexdigest()}"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    identity = f"{cls.__module__}.{cls.__qualname__}:{digest}"
+    if not files:
+        return identity  # Preserve the identity of already sealed providers.
+    try:
+        sources = [hashlib.sha256(p.read_bytes()).hexdigest() for p in files]
+        return _digest([identity, *sources])
+    except OSError as exc:
+        raise SnapshotError("Measurement implementation unavailable") from exc
 
 
 def _measurement_implementation(cls, item):
     measure, files = producer_for(cls, (c["id"] for c in item.get("capabilities") or []))
-    provider = _implementation(measure)
-    if not files:
-        return provider  # Preserve the identity of already sealed providers.
-    try:
-        sources = [hashlib.sha256(p.read_bytes()).hexdigest() for p in files]
-        return _digest([provider, *sources])
-    except OSError as exc:
-        raise SnapshotError("Measurement implementation unavailable") from exc
+    return _implementation(measure, files)
 
 
 def check_measurement_modules(modules):
@@ -59,10 +60,13 @@ def check_measurement_modules(modules):
             )
 
 
-def _execution_identity(cls, measurement_only):
+def _execution_identity(cls, measurement_only, params, version):
     # Older workers compare the bare source identity. They must refuse new work
     # instead of running with a native evaluator they cannot disable.
-    identity = _implementation(cls)
+    files = ()
+    if version is None and cls.legacy_execution_sources:
+        files = cls.legacy_execution_sources(params)
+    identity = _implementation(cls, files)
     return f"measurement_only:v1:{identity}" if measurement_only else identity
 
 
@@ -82,7 +86,6 @@ def definition(benchmark):
             "id": mod.id, "module_name": mod.module_name,
             "order_index": mod.order_index, "weight": str(mod.weight),
             "skip_if_prev_failed": bool(mod.skip_if_prev_failed),
-            "implementation": _execution_identity(cls, only),
             "params_json": params.model_dump(mode="json"),
             "metric_configs_json": [] if only else deepcopy(mod.metric_configs_json) or [
                 asdict(rule) for rule in cls.default_metric_configs
@@ -111,6 +114,10 @@ def definition(benchmark):
                     raise SnapshotError("Unsupported measurement producer")
                 mod["measurement_version"] = version
                 mod["measurement_implementation"] = _measurement_implementation(cls, item)
+    for mod in modules:
+        mod["implementation"] = _execution_identity(
+            get_module(mod["module_name"]), only, mod["params_json"], mod.get("measurement_version")
+        )
     if only:
         if not all(m.get("measurement_version") == 1 for m in modules):
             raise SnapshotError("Measurement-only requires a sealed producer for every module")
@@ -242,7 +249,10 @@ def submitted_modules(submission, runs):
         if not run or run.module_name != mod["module_name"] or run.submission_id != submission.id:
             raise SnapshotError("Missing or mismatched submission run")
         cls = get_module(mod["module_name"])
-        if mod["implementation"] != _execution_identity(cls, only):
+        doc_params = decrypt_api_key(mod.pop("params_enc"))
+        frozen_params = json.loads(doc_params)
+        identity = _execution_identity(cls, only, frozen_params, mod.get("measurement_version"))
+        if mod["implementation"] != identity:
             raise SnapshotError("Worker module implementation changed. Please re-submit.")
         if mod.get("measurement_version") is not None and (
             cls.measurement_provider is None
@@ -251,11 +261,10 @@ def submitted_modules(submission, runs):
             )
         ):
             raise SnapshotError("Worker measurement implementation changed. Please re-submit.")
-        doc_params = decrypt_api_key(mod.pop("params_enc"))
         params = cls.ParamsSchema.model_validate_json(doc_params)
         mod["params_json"] = params.model_dump(mode="json")
         # Reject a validation or deployment change that would silently alter the inputs.
-        if mod["params_json"] != json.loads(doc_params):
+        if mod["params_json"] != frozen_params:
             raise SnapshotError("Frozen module parameters no longer validate identically")
         mod["measurement_binding"] = bindings.get(run.id)
         result.append(SimpleNamespace(**mod))

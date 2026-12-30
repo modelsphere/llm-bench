@@ -78,6 +78,11 @@ OpenCompassModule.measurement_provider = staticmethod(measure_opencompass)
 OpenCompassModule.measurement_sources = (
     Path(__file__).resolve().parents[1] / "tests/functional/opencompass.py",
 )
+# The GPQA grading change also affects native runs with no measurement producer.
+OpenCompassModule.legacy_execution_sources = staticmethod(
+    lambda params: OpenCompassModule.measurement_sources
+    if "gpqa_diamond" in params.get("selected_benchmarks", ()) else ()
+)
 
 for _module in (PerfGuidellmModule, PerfGuidellmSweepModule):
     _module.metric_namespace = "guidellm"
