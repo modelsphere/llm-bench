@@ -405,7 +405,7 @@ import { currentSession } from '@/stores/session'
 import HelpTip from '@/components/HelpTip.vue'
 import ModuleParameters from '@/components/ModuleParameters.vue'
 import MeasurementPoints from '@/components/MeasurementPoints.vue'
-import { canceledRun, concurrencyUnit, measurementSummary, progressFraction, verifiedWeights } from '@/utils/measurements'
+import { canceledRun, concurrencyUnit, guideFixedFallback, measurementSummary, progressFraction, verifiedWeights } from '@/utils/measurements'
 import { formatDate, formatEndDate, submissionDate } from '@/utils/submissionTime'
 import MetricCard from '@/components/MetricCard.vue'
 import SubmissionCharts from '@/components/SubmissionCharts.vue'
@@ -487,6 +487,8 @@ const warnings = computed(() => {
     if (run.canceled || !['done', 'failed'].includes(run.status)) continue
     const row = measurementSummary(run, submission.value?.measurement_manifest?.bindings)
     const add = (message: string) => result.push({ id: run.id, label: run.label, message })
+    const fallback = !submission.value?.measurement_only && guideFixedFallback(run)
+    if (fallback) add(t('evidence.fixedFallback', fallback))
     if (row.collectionIssues.size) {
       add(t('evidence.collectionWarning', { ids: [...row.collectionIssues.keys()].map(id => '#' + id).join(', ') }))
     }

@@ -132,6 +132,20 @@ export function guideDiagnostics(run: SubmissionRun, point: MeasurementPoint) {
   }
 }
 
+// A standalone grid can fall back from an empty fixed level. Compare only
+// recorded values, including on standalone runs without a measurement.
+export function guideFixedFallback(run: SubmissionRun) {
+  if (run.module_name !== 'perf_guidellm_sweep' || run.status !== 'done') return
+  const params = run.params_json
+  if (params?.search_mode !== 'grid' || params.report_level !== 'fixed') return
+  const requested = params.fixed_level
+  const reported = run.metrics_json?.reported_concurrency
+  if (Number.isSafeInteger(requested) && requested > 0 &&
+      Number.isSafeInteger(reported) && reported > 0 && reported !== requested) {
+    return { requested, reported }
+  }
+}
+
 // Native BFCL records execution and scoring separately. An observed level
 // can lack required scoring inputs, or have inputs but miss a native rule.
 // Never reconstruct a verdict from readings or select a point here.

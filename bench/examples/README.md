@@ -1,8 +1,13 @@
 # Example datasets
 
-Small, hand-written inputs the modules default to, so every module runs on a
-fresh checkout with nothing downloaded. They prove the pipeline works; they
-say nothing about how a real service performs.
+The three modules below include small, hand-written smoke inputs. They
+verify that a request reaches the endpoint and the module collects a result.
+Use a representative workload before drawing performance conclusions.
+
+The backend image includes the dependencies. For a local Python environment,
+run `uv sync --frozen --project platform/backend` from the project root.
+The tool-call probe requires `jsonschema` and `referencing` before it can
+start sending requests. It validates arguments without executing tools.
 
 | File | Used by | What it is |
 |---|---|---|
@@ -12,7 +17,7 @@ say nothing about how a real service performs.
 
 `model` in each request is replaced with the model under test at run time.
 
-For real measurements, point the modules at your own data: a captured request
+For real measurements, point the modules at your own data. Use a captured request
 for the two probes (`dataset_path`), and a replay file or a rolling collection
 profile for `replay` — see `docs/replay-datasets.md`. The academic suites
 behind `opencompass` are public and fetched with

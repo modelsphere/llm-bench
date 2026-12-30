@@ -2,22 +2,15 @@
 Type B: Real-Request Simulation Test (§5.2)
 
 Purpose : Simulate real-world traffic patterns; detect red-line violations.
-Dataset : ShareGPT (local file). Pass the path via the `dataset_path`
-          constructor kwarg. The legacy `SHAREGPT_DATASET_PATH` env var still
-          works as a fallback for CLI usage but is deprecated for the
-          platform path — long-lived worker processes capture it at module
-          import time, so mutating os.environ between submissions has no
-          effect. Always pass dataset_path explicitly from callers.
-Profile : poisson  (inter-arrival times follow a Poisson process)
-Rates   : avg concurrency [8, 32]
-Duration: 8 min × 2 rounds per concurrency level
-Warmup  : 30 s
+Dataset : Synthetic tokens. File-backed datasets are unsupported.
+Profile : Fixed concurrent streams for the platform, configurable via the CLI.
 Outputs : ttft/tpot/itl at p50, p90 and p99, plus uptime  → p99/p50 and uptime
           feed the red-line gate + S_latency / S_stability; p90 is informational
 """
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from bench.result import TestResult
@@ -39,15 +32,8 @@ _PROMOTION_CEILINGS: dict[str, float] = {
     "uptime": 0.90,          # successful_requests / total_requests
 }
 
-# Legacy fallback for CLI usage only. Platform callers MUST pass dataset_path
-# via the constructor — see the docstring for why.
+# Only direct CLI callers read load values from the environment.
 _DEFAULT_SHAREGPT_DATASET_PATH = os.getenv("SHAREGPT_DATASET_PATH")
-
-# Input length distribution matching ShareGPT (short 30%, medium 50%, long 20%)
-# Expressed as a weighted-average token count passed to GuideLLM's data spec.
-# GuideLLM will sample from the file; these values are used as fallback fixed tokens
-# if the dataset file is not found.
-# Defaults for GuideLLM backend (read at __init__ time to allow CLI args → env var override)
 _DEFAULT_PROMPT_TOKENS = 50000
 _DEFAULT_OUTPUT_TOKENS = 1500
 _DEFAULT_RATE = 50.0
@@ -61,11 +47,23 @@ _DEFAULT_RAMPUP = 30.0
 _DEFAULT_ROUNDS = 1
 _DEFAULT_PROFILE = "concurrent"
 
+
+@dataclass(frozen=True)
+class ModuleLoad:
+    """Explicit module inputs, including durations smaller than a second."""
+
+    input_tokens: int
+    output_tokens: int
+    max_seconds: float
+    request_timeout: float
+    warmup_seconds: float
+
+
 class RealWorldTest(GuideLLMBaseTest):
     """
     §5.2 B. 模拟真实请求测试
 
-    Drives GuideLLM with a Poisson arrival profile and ShareGPT data.
+    Drives GuideLLM with synthetic prompt and output lengths.
     Red-line metrics (TTFT P99, TPOT P99, ITL P99, uptime) are extracted
     and checked by the BenchmarkRunner after this test returns.
     """
@@ -75,6 +73,7 @@ class RealWorldTest(GuideLLMBaseTest):
     def __init__(self, *args, dataset_path: Optional[str] = None,
                  processor_path: Optional[str] = None,
                  rates: Optional[list] = None,
+                 module_load: Optional[ModuleLoad] = None,
                  requests_per_concurrency: Optional[int] = None,
                  random_seed: Optional[int] = None,
                  warmup_fraction: Optional[float] = None,
@@ -88,11 +87,28 @@ class RealWorldTest(GuideLLMBaseTest):
                                 else float(warmup_fraction))
         self.cooldown_fraction = (_DEFAULT_COOLDOWN_FRACTION if cooldown_fraction is None
                                   else float(cooldown_fraction))
+        if module_load is not None:
+            if not rates or dataset_path:
+                raise ValueError("A module requires concurrency levels and synthetic tokens")
+            self.dataset_path = None
+            self.prompt_tokens = module_load.input_tokens
+            self.output_tokens = module_load.output_tokens
+            self.RATES = rates
+            self.MAX_SECONDS = module_load.max_seconds
+            self.TIMEOUT = module_load.request_timeout
+            # GuideLLM interprets a bare float below 1 as a fraction.
+            self.WARMUP = {"value": module_load.warmup_seconds, "mode": "duration"}
+            self.REQUESTS_PER_CONCURRENCY = requests_per_concurrency
+            self.RAMPUP = _DEFAULT_RAMPUP
+            self.ROUNDS = _DEFAULT_ROUNDS
+            self.PROFILE = _DEFAULT_PROFILE
+            return
+
         # Per-slot request target: level c stops after c × this many requests
         # (or at MAX_SECONDS, whichever first). Fixed sample size per slot
         # means wall-clock adapts to the service's real throughput instead of
-        # a fixed duration under- or over-sampling it. Explicit kwarg wins
-        # (platform path); env var covers CLI use; 0/unset → duration-only.
+        # a fixed duration under- or over-sampling it. An explicit CLI value
+        # takes precedence over the environment. Zero/unset means duration-only.
         if requests_per_concurrency is not None:
             _rpc: Optional[int] = int(requests_per_concurrency)
         else:
@@ -123,16 +139,9 @@ class RealWorldTest(GuideLLMBaseTest):
         self.dataset_path = dataset_path if dataset_path else _DEFAULT_SHAREGPT_DATASET_PATH
 
     def _make_config(self) -> BenchConfig:
-        # Use ShareGPT file as the dataset if it exists; fall back to random tokens
-        if self.dataset_path and os.path.exists(self.dataset_path):
-            dataset = self.dataset_path
-        else:
-            logger.warning(
-                "ShareGPT dataset not found at %s — falling back to random tokens. "
-                "Pass dataset_path to RealWorldTest or set SHAREGPT_DATASET_PATH (CLI only).",
-                self.dataset_path,
-            )
-            dataset = "random"
+        # Preserve an explicit unsupported path for validation in _build_data_spec.
+        # A missing mount must never silently turn a file workload into synthetic data.
+        dataset = self.dataset_path or "random"
 
         # Count-limited runs cap each level at concurrency × per-slot target.
         # A count-limited level lasts only as long as those requests take —

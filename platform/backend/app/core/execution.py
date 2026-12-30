@@ -82,6 +82,10 @@ def definition(benchmark):
             params = cls.ParamsSchema(**(mod.params_json or {}))
         except (KeyError, ValueError, TypeError) as exc:
             raise SnapshotError(f"Invalid parameters or unavailable module: {mod.module_name}") from exc
+        # An unresolved Agentic path is allowed as an editor placeholder only.
+        # A worker must never choose its own default after the definition is frozen.
+        if mod.module_name == "agentic" and not params.dataset_path:
+            raise SnapshotError("Set agentic dataset_path or AGENTIC_TEST_DATASET_PATH before sealing")
         modules.append({
             "id": mod.id, "module_name": mod.module_name,
             "order_index": mod.order_index, "weight": str(mod.weight),

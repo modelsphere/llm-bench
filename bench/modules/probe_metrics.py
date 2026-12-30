@@ -56,8 +56,8 @@ TOOL_DEFINITIONS = (
         "tool_call_success.valid_response_rate",
         "Valid tool-call response rate",
         "Responses with one or more calls, all valid, divided by all requests including errors. "
-        "Names must be nonempty and match the declared list when present. Nonblank "
-        "arguments must parse as JSON. No schema validation or execution.",
+        "Every call must name a declared tool and supply a JSON object matching its "
+        "parameter schema. No tools are executed.",
         category="quality",
     ),
     ratio(
@@ -109,8 +109,7 @@ def measure_judge(params, result):
         or counts["reasoning_only_count"] > completed
     ):
         raise ValueError("inconsistent judge population")
-    # The native report uses zero hallucinations and a perfect complement for
-    # an empty denominator. Neither value is evidence of model quality.
+    # An empty denominator supplies no evidence of model quality.
     missing = None
     if result.error:
         missing = "insufficient_coverage"

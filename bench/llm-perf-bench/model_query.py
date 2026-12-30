@@ -2,6 +2,7 @@
 
 import json
 import os
+from dataclasses import dataclass, field
 
 import requests
 
@@ -16,6 +17,14 @@ TOP_P = float(os.environ.get("LLM_PERF_TOP_P", "1.0"))
 CONNECT_TIMEOUT = float(os.environ.get("LLM_PERF_CONNECT_TIMEOUT", "10"))
 READ_TIMEOUT = float(os.environ.get("LLM_PERF_READ_TIMEOUT", "600"))
 MAX_TOKENS_CAP = int(os.environ.get("LLM_PERF_MAX_TOKENS_CAP", "0"))
+
+
+@dataclass(frozen=True)
+class QueryTarget:
+    messages_url: str = MESSAGES_URL
+    chat_url: str = CHAT_COMPLETIONS_URL
+    model: str = MODEL_NAME
+    api_key: str = field(default=API_KEY, repr=False)
 
 
 class FailedQueryError(Exception):
@@ -35,7 +44,7 @@ def prepare_messages(prompt):
     return [{"role": "user", "content": prompt}]
 
 
-def build_messages_payload(messages, max_resp_tokens):
+def build_messages_payload(messages, max_resp_tokens, model=MODEL_NAME):
     system_parts = []
     normal_messages = []
     for msg in messages:
@@ -47,7 +56,7 @@ def build_messages_payload(messages, max_resp_tokens):
         normal_messages.append({"role": role, "content": content})
 
     payload = {
-        "model": MODEL_NAME,
+        "model": model,
         "messages": normal_messages,
         "stream": True,
         "max_tokens": max_resp_tokens,
@@ -57,9 +66,9 @@ def build_messages_payload(messages, max_resp_tokens):
     return payload
 
 
-def build_chat_completions_payload(messages, max_resp_tokens):
+def build_chat_completions_payload(messages, max_resp_tokens, model=MODEL_NAME):
     return {
-        "model": MODEL_NAME,
+        "model": model,
         "messages": messages,
         "stream": True,
         "max_tokens": max_resp_tokens,
@@ -122,9 +131,9 @@ def post_stream(url, payload, headers):
     )
 
 
-def try_messages_api(messages, max_resp_tokens, headers):
-    payload = build_messages_payload(messages, max_resp_tokens)
-    response = post_stream(MESSAGES_URL, payload, headers)
+def try_messages_api(messages, max_resp_tokens, headers, target):
+    payload = build_messages_payload(messages, max_resp_tokens, target.model)
+    response = post_stream(target.messages_url, payload, headers)
     if response.status_code == 200:
         return response, iter_messages_stream
     body = response.text[:1000]
@@ -134,9 +143,9 @@ def try_messages_api(messages, max_resp_tokens, headers):
     raise FailedQueryError(f"http {response.status_code}: {body}")
 
 
-def try_chat_completions_api(messages, max_resp_tokens, headers):
-    payload = build_chat_completions_payload(messages, max_resp_tokens)
-    response = post_stream(CHAT_COMPLETIONS_URL, payload, headers)
+def try_chat_completions_api(messages, max_resp_tokens, headers, target):
+    payload = build_chat_completions_payload(messages, max_resp_tokens, target.model)
+    response = post_stream(target.chat_url, payload, headers)
     if response.status_code == 200:
         return response, iter_chat_completions_stream
     body = response.text[:1000]
@@ -144,24 +153,28 @@ def try_chat_completions_api(messages, max_resp_tokens, headers):
     raise FailedQueryError(f"http {response.status_code}: {body}")
 
 
-def query_model(prompt, max_resp_tokens):
+def query_model(prompt, max_resp_tokens, *, target=QueryTarget(), stop_event=None):
     if MAX_TOKENS_CAP > 0:
         max_resp_tokens = min(max_resp_tokens, MAX_TOKENS_CAP)
     messages = prepare_messages(prompt)
     headers = {
-        "Authorization": f"Bearer {API_KEY}",
+        "Authorization": f"Bearer {target.api_key}",
         "Content-Type": "application/json",
-        "x-api-key": API_KEY,
+        "x-api-key": target.api_key,
         "anthropic-version": "2023-06-01",
     }
 
     try:
-        response, stream_iter = try_messages_api(messages, max_resp_tokens, headers)
+        response, stream_iter = try_messages_api(messages, max_resp_tokens, headers, target)
         if response is None:
-            response, stream_iter = try_chat_completions_api(messages, max_resp_tokens, headers)
+            if stop_event is not None and stop_event.is_set():
+                return
+            response, stream_iter = try_chat_completions_api(messages, max_resp_tokens, headers, target)
 
         with response:
             for token_text in stream_iter(response):
+                if stop_event is not None and stop_event.is_set():
+                    return
                 yield token_text
     except requests.RequestException as exc:
         raise FailedQueryError(str(exc))

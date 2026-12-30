@@ -235,3 +235,57 @@ def test_immutable_binding(monkeypatch):
     assert sub.execution_snapshot_json == doc
     modules = submitted_modules(sub, runs[::-1])
     assert [m.measurement_binding[1] for m in modules] == ["replay", "replay#2"]
+
+
+def test_retry_readings_never_guess_from_the_legacy_label(tmp_path):
+    raw = aggregate(tmp_path)
+    raw["retried_requests"] = 42
+    m = produce({}, raw)
+    assert reading(m, "replay.client_retried_requests").value == 0
+    assert not any(r.id == "replay.origin_retried_requests" for r in m.points[0].readings)
+    raw.pop("client_retried_requests")
+    raw["origin_retried_requests"] = None
+    m = produce({"schedule": "timed"}, raw)
+    assert reading(m, "replay.client_retried_requests").reason == "collection_failed"
+    assert reading(m, "replay.origin_retried_requests").reason == "insufficient_coverage"
+
+
+def test_replay_judge_reader_is_part_of_the_seal(monkeypatch, tmp_path):
+    cls = get_module("replay")
+    sources = cls.measurement_sources
+    helper = next(path for path in sources if path.name == "fixed_request_probe.py")
+    bench = seal(make_bench(("replay", {})))
+    sub, runs = submit(monkeypatch, bench)
+    replacement = tmp_path / helper.name
+    replacement.write_text("# changed reader")
+    changed = tuple(replacement if p == helper else p for p in sources)
+    monkeypatch.setattr(cls, "measurement_sources", changed)
+    with pytest.raises(ValueError, match="measurement implementation"):
+        submitted_modules(sub, runs)
+    assert definition_digest(definition(bench)) != bench.sealed_digest
+
+
+def test_replay_retry_coverage_never_inferred_from_legacy_alias(tmp_path):
+    raw = aggregate(tmp_path)
+    raw.update(retried_requests=17, client_retried_requests=0, origin_retried_requests=None)
+    timed = produce({"schedule": "timed"}, raw)
+    assert reading(timed, "replay.client_retried_requests").value == 0
+    assert reading(timed, "replay.origin_retried_requests").reason == "insufficient_coverage"
+    del raw["client_retried_requests"]
+    del raw["origin_retried_requests"]
+    timed = produce({"schedule": "timed"}, raw)
+    assert reading(timed, "replay.client_retried_requests").reason == "collection_failed"
+    assert reading(timed, "replay.origin_retried_requests").reason == "collection_failed"
+    closed = produce({}, raw)
+    assert not any(r.id == "replay.origin_retried_requests" for r in closed.points[0].readings)
+
+
+def test_persisted_timed_readings_are_already_in_public_units(tmp_path):
+    raw = aggregate(tmp_path)
+    raw.update(equivalent_tpm=180, schedule_lag_p99_s=0.125, fell_behind=0)
+    result = produce({"schedule": "timed"}, raw)
+    assert reading(result, "equivalent_token_rate").value == 3
+    assert reading(result, "schedule_lag", "p99").value == 125
+    assert reading(result, "request_output_token_rate", "mean").value == 55
+    assert raw["equivalent_tpm"] == 180
+    assert raw["schedule_lag_p99_s"] == 0.125

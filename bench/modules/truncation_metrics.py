@@ -83,7 +83,7 @@ def measure(params, result):
     if total == errors:
         missing = "no_samples"
     elif reported != total - errors:
-        # A chunk can contain many tokens. Keep the proxy in the legacy report only.
+        # A chunk can contain many tokens. Only final usage can establish length.
         missing = "insufficient_coverage"
     return single_point(
         axes,

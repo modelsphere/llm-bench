@@ -56,7 +56,7 @@ DEFINITIONS = (
         "agentic.uptime",
         "In-window success rate",
         "Successful requests divided by successful plus errored requests. "
-        "Excludes empty streams and records received after the deadline.",
+        "Excludes empty streams and requests completed after the deadline.",
     ),
     count(
         "agentic.total_queries",
@@ -71,7 +71,7 @@ DEFINITIONS = (
     count(
         "agentic.incomplete_queries",
         "Incomplete requests",
-        "Empty streams in the window and all records received after the deadline.",
+        "Empty streams in the window and all requests completed after the deadline.",
     ),
 )
 
@@ -86,11 +86,10 @@ def describe(params):
 
 def measure(params, result):
     raw = result.metrics
-    if result.error and not raw:
+    if result.error:
         return None
     window = raw.get("window_evidence") or {}
-    # The native runner labels results with requested concurrency even when a
-    # short dataset left some virtual users without work. Never publish that point.
+    # Never publish a requested concurrency when some users had no work.
     if (
         raw.get("reported_concurrency") != params.concurrency
         or checked_count(window, "nonempty_shards") != params.concurrency
