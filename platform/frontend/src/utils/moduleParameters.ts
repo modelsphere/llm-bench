@@ -10,6 +10,18 @@ export function paramText(key: string, value: unknown): string {
   return typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
 
+// Keep invalid edits in the draft so preview/save cannot silently reuse a
+// previous valid template. The server validates the object and its mappings.
+export function jsonObjectInput(text: string): Record<string, unknown> | string {
+  try {
+    const value = JSON.parse(text)
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+  } catch {
+    // The user may still be editing the JSON.
+  }
+  return text
+}
+
 // Pydantic Optional[list[int]] stores items under an anyOf branch. BFCL
 // requires JSON integers. Keep invalid input intact for server validation.
 export function arrayInput(text: string, schema: Record<string, any>) {

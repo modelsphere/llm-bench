@@ -8,11 +8,80 @@ from zipfile import ZipFile
 import httpx
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from bench.examples.video_zips import main
-from bench.modules import get_module, perf_phanmovie_images, perf_video, video_dataset
+from bench.modules import get_module, perf_video, video_dataset
 from bench.modules.base import BenchmarkCancelled, EndpointConfig
-from bench.modules.perf_phanmovie import TASKS
+
+TASKS = "/api/v3/contents/generations/tasks"
+
+
+@pytest.mark.parametrize("mode", ["flf2v", "r2v"])
+def test_nested_api_with_data_uris_and_read_only_post_status(monkeypatch, tmp_path, inputs, mode):
+    module = get_module("perf_video_" + mode)()
+    row = {"prompt": 'a "literal" {{model}}'}
+    template = {"engine": "{{model}}", "inputs": {"caption": "{{prompt}}"},
+                "options": {"duration": 8, "fps": 25, "resolution": "720p", "audio": False}}
+    if mode == "flf2v":
+        row.update(first_frame={"base64": inputs[0]}, last_frame={"base64": inputs[1]})
+        template["inputs"]["frames"] = ["{{first_frame}}", "{{last_frame}}"]
+        expected = inputs
+    else:
+        expected = inputs * 3
+        row["reference_images"] = [{"base64": img} for img in expected]
+        template["inputs"]["frames"] = "{{reference_images}}"
+    path = tmp_path / "custom.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("dataset.jsonl", json.dumps(row))
+    params = module.ParamsSchema(
+        dataset_path=str(path), submit_path="/create", status_path="/query",
+        request_template=template, status_template={"query": {"job": "{{id}}"}},
+        image_encoding="data_uri", task_id_field="data.job", status_field="state.code",
+        success_status="ready", failure_statuses=["aborted"], video_url_field="files.0.src",
+        poll_interval=0.001,
+    )
+    calls = []
+    task_id = 42 if mode == "r2v" else "video/1"
+
+    def handle(request):
+        assert request.method == "POST"
+        assert request.headers["content-type"] == "application/json"
+        calls.append(request.url.path)
+        body = json.loads(request.content)
+        if request.url.path == "/v2/create":
+            assert body == {
+                "engine": "another-model",
+                "inputs": {"caption": row["prompt"], "frames": ["data:image/png;base64," + x for x in expected]},
+                "options": template["options"],
+            }
+            return httpx.Response(202, json={"data": {"job": task_id}})
+        assert body == {"query": {"job": task_id}}
+        if len(calls) == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"state": {"code": "ready"}, "files": [{"src": "https://cdn.test/movie"}]})
+
+    monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handle)))
+    result = module.run(EndpointConfig("https://example.test/v2", "another-model"), params, str(tmp_path))
+    assert not result.error, result.error
+    assert calls == ["/v2/create", "/v2/query", "/v2/query"]
+    assert result.video_urls == ["https://cdn.test/movie"]
+
+
+@pytest.mark.parametrize("mode,override", [
+    ("t2v", {"request_template": {"prompt": "{{missing}}"}}),
+    ("t2v", {"request_template": {"prompt": "{{prompt}}", "extra": {"api_key": "forbidden"}}}),
+    ("t2v", {"status_path": "/query"}),
+    ("t2v", {"status_template": {"job": "{{model}}"}}),
+    ("t2v", {"request_template": {"prompt": "{{prompt}}", "parts": [{"$each": "reference_images"}]}}),
+    ("flf2v", {"request_template": {"frame": "{{first_frame}}"}}),
+    ("flf2v", {"image_encoding": "url"}),
+    ("r2v", {"request_template": {"prompt": "{{prompt}}", "images": [{"$each": "reference_images", "item": 1}]}}),
+    ("r2v", {"max_reference_images": 0}),
+])
+def test_invalid_api_mapping_rejected_by_schema(mode, override):
+    with pytest.raises(ValidationError):
+        get_module("perf_video_" + mode).ParamsSchema(**override)
 
 
 @pytest.fixture
@@ -79,7 +148,7 @@ def test_timing_and_serial_requests(tmp_path, inputs, monkeypatch, mode):
     assert progress == [1] and requests == ["POST", "GET"] and clock[0] == 24
     assert result.metrics == {"e2e_mean_ms": 4000, "e2e_ms": [4000]}
     assert result.video_urls == ["https://cdn.test/a.mp4"]
-    module = get_module(f"perf_phanmovie_{mode}")
+    module = get_module("perf_video_flf2v" if mode == "frames" else "perf_video_r2v")
     point, = module.measurement_provider(module.ParamsSchema(), result).points
     assert point.readings[0].value == 4000
 
@@ -174,13 +243,12 @@ def test_reject_before_post(monkeypatch, tmp_path, inputs):
     def reject(_):
         pytest.fail("unexpected API call")
 
-    assert "phan-m1" in run(monkeypatch, tmp_path, "frames", reject, model="wrong").error
     cancel = Event()
     cancel.set()
     with pytest.raises(BenchmarkCancelled):
         run(monkeypatch, tmp_path, "frames", reject, cancel=cancel)
-    monkeypatch.setattr(perf_phanmovie_images, "MAX_REQUEST_BYTES", sum(map(len, inputs)) + 1)
-    assert "line 1: encoded V3 request" in run(monkeypatch, tmp_path, "frames", reject).error
+    monkeypatch.setattr(perf_video, "MAX_REQUEST_BYTES", sum(map(len, inputs)) + 1)
+    assert "line 1: encoded request" in run(monkeypatch, tmp_path, "frames", reject).error
     (tmp_path / "msr-v1.zip").write_bytes(b"bad")
     assert "msr-v1.zip" in run(monkeypatch, tmp_path, "msr", reject).error
 

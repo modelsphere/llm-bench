@@ -6,11 +6,22 @@ version: "1"
 status: draft
 measurement_only: true
 modules:
-  - module_name: perf_phanmovie
+  - module_name: perf_video_t2v
     weight: 0
     order_index: 0
     params:
       dataset_path: bench/examples/video.jsonl
       health_path: /health
+      submit_path: /api/v3/contents/generations/tasks
+      status_path: /api/v3/contents/generations/tasks/{id}
+      task_id_field: task_id
+      status_field: status
+      success_status: succeeded
+      failure_statuses: [failed]
+      video_url_field: content.video_url
+      request_template:
+        model: "{{model}}"
+        content:
+          - {type: text, text: "{{prompt}}"}
       poll_interval: 2
       request_timeout: 600

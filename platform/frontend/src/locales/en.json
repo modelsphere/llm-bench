@@ -820,6 +820,7 @@
     "groupTagFillAbove": "Fill in the level above first"
   },
   "paramForm": {
+    "jsonObjectError": "Enter a valid JSON object.",
     "onePerLine": "Enter one value per line."
   },
   "storeErrors": {

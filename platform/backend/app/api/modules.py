@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.module_caps import supports_concurrency_override, supports_dataset_feed
+from app.core.module_caps import retired_video_module, supports_concurrency_override, supports_dataset_feed
 from app.db.models import TestModule, get_async_session
 from app.schemas.benchmarks import VideoPreflightParams
 from app.schemas.modules import ModuleDescriptor, ModuleListResponse
@@ -71,7 +71,7 @@ async def list_modules(session: AsyncSession = Depends(get_async_session)):
     """Return all registered module descriptors (schema from live code; see _to_descriptor)."""
     result = await session.execute(select(TestModule))
     modules = result.scalars().all()
-    return ModuleListResponse(modules=[_to_descriptor(m) for m in modules])
+    return ModuleListResponse(modules=[_to_descriptor(m) for m in modules if not retired_video_module(m)])
 
 
 @router.get("/{name}", response_model=ModuleDescriptor)
@@ -79,6 +79,6 @@ async def get_module(name: str, session: AsyncSession = Depends(get_async_sessio
     """Return a single module descriptor by name."""
     result = await session.execute(select(TestModule).where(TestModule.name == name))
     m = result.scalar_one_or_none()
-    if m is None:
+    if m is None or retired_video_module(m):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Module {name!r} not found")
     return _to_descriptor(m)

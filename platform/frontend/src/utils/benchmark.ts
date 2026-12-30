@@ -38,7 +38,7 @@ export function standaloneBfcl(benchmark: Benchmark) {
 }
 
 export function isVideoModule(name: string) {
-  return ['perf_video', 'perf_phanmovie', 'perf_phanmovie_frames', 'perf_phanmovie_msr'].includes(name)
+  return ['perf_video_t2v', 'perf_video_flf2v', 'perf_video_r2v'].includes(name)
 }
 
 export function videoHealthPath(modules: Pick<DraftModule, 'module_name' | 'params_json'>[]) {

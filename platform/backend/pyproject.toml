@@ -32,7 +32,7 @@ dependencies = [
     "prometheus-client>=0.20",
     # bench layer (treat as library)
     "pyyaml",
-    # Validate image contents before sending Phanmovie dataset samples.
+    # Validate image contents before submitting video generation samples.
     "pillow>=12.2",
     "aiohttp",
     "requests>=2.28",

@@ -135,6 +135,6 @@ function refLabel(r: Reading) {
 }
 function value(r: Reading, compact = false) {
   if (r.value == null && r.reason) return reason(r.reason)
-  return runReadingValue(props.run.module_name, r, definitions.value.get(r.id)?.unit, compact)
+  return runReadingValue(props.run.module_name, r, definitions.value.get(r.id)?.unit, compact, !!props.run.videos?.length)
 }
 </script>

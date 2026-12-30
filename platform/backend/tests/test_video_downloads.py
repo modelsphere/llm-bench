@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.video_downloads import proxy_filename
 from app.db.models import SubmissionRun, UserRole
 from app.queue import jobs
+from app.schemas.benchmarks import VideoPreflightParams
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -19,7 +20,7 @@ URL = BASE + "vid_abc123.mp4"
 PATH = "/submissions/5/runs/7/videos/"
 
 
-@pytest.mark.parametrize("module", sorted(submissions.VideoPreflightParams.MODULES))
+@pytest.mark.parametrize("module", sorted(VideoPreflightParams.MODULES))
 def test_worker_persists_private_links_separately_from_metrics(monkeypatch, module):
     monkeypatch.setattr(settings, "VIDEO_DOWNLOAD_BASE_URL", BASE)
     publish = MagicMock()
@@ -107,7 +108,7 @@ def test_partial_video_links_stay_private_on_stop(monkeypatch, timeout):
     timed_out = Event()
     if timeout:
         timed_out.set()
-    run = SubmissionRun(id=7, submission_id=5, module_name="perf_video", params_json={})
+    run = SubmissionRun(id=7, submission_id=5, module_name="perf_video_t2v", params_json={})
     exc = BenchmarkCancelled()
     exc.partial_result = ModuleResult(error="Canceled", metrics={"e2e_ms": [123]}, video_urls=[URL])
     publish = MagicMock()

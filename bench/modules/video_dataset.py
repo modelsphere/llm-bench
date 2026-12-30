@@ -16,10 +16,13 @@ from typing import Literal
 
 from PIL import Image
 
+from bench.replay_test.jsonl_io import count_lines, open_text
+
 MAX_IMAGE_BYTES = 24 * 1024 * 1024
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 MANIFEST = "dataset.jsonl"
-Mode = Literal["frames", "msr"]
+Mode = Literal["t2v", "flf2v", "r2v"]
+Encoding = Literal["base64", "data_uri"]
 
 
 @dataclass(frozen=True)
@@ -27,7 +30,7 @@ class VideoSample:
     line_no: int
     progress: float
     prompt: str
-    # Ordered (Phanmovie role, Base64) pairs. Do not log image data.
+    # Ordered (input role, encoded image) pairs. Do not log image data.
     images: list[tuple[str, str]] = field(repr=False)
 
 
@@ -44,7 +47,7 @@ def _unique_keys(pairs):
     return data
 
 
-def _image(archive: zipfile.ZipFile, source) -> str:
+def _image(archive: zipfile.ZipFile, source, encoding: Encoding) -> str:
     if isinstance(source, str):
         if not _safe_path(source):
             raise ValueError("expected an image path inside the ZIP")
@@ -76,25 +79,27 @@ def _image(archive: zipfile.ZipFile, source) -> str:
             image.verify()
         with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as image:
             image.load()
+            mime = image.get_format_mimetype()
     except (OSError, SyntaxError, EOFError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise ValueError("invalid or oversized image (expected PNG, JPEG or WebP)") from None
-    return base64.b64encode(raw).decode("ascii")
+    prefix = f"data:{mime};base64," if encoding == "data_uri" else ""
+    return prefix + base64.b64encode(raw).decode("ascii")
 
 
-def _sources(row: dict, mode: Mode):
-    if mode == "frames":
+def _sources(row: dict, mode: Mode, max_references: int):
+    if mode == "flf2v":
         if row.keys() - {"prompt", "first_frame", "last_frame"}:
             raise ValueError("expected only prompt, first_frame and last_frame")
         for role in ("first_frame", "last_frame"):
             if role not in row:
                 raise ValueError(f"missing {role}")
             yield role, role, row[role]
-    elif mode == "msr":
+    elif mode == "r2v":
         if row.keys() - {"prompt", "reference_images", "background_image"}:
             raise ValueError("expected only prompt, reference_images and background_image")
         refs = row.get("reference_images", [])
-        if not isinstance(refs, list) or len(refs) > 4:
-            raise ValueError("reference_images must be a list of at most 4 images")
+        if not isinstance(refs, list) or len(refs) > max_references:
+            raise ValueError(f"reference_images must be a list of at most {max_references} images")
         if not refs and "background_image" not in row:
             raise ValueError("missing reference_images or background_image")
         for i, source in enumerate(refs):
@@ -105,7 +110,8 @@ def _sources(row: dict, mode: Mode):
         raise ValueError("unknown video dataset mode")
 
 
-def _parse(archive: zipfile.ZipFile, line: bytes, mode: Mode, line_no: int, progress: float) -> VideoSample:
+def _parse(archive: zipfile.ZipFile, line: bytes, mode: Mode, line_no: int,
+           progress: float, encoding: Encoding, max_references: int) -> VideoSample:
     try:
         row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_keys)
     except (UnicodeError, json.JSONDecodeError, RecursionError):
@@ -113,12 +119,12 @@ def _parse(archive: zipfile.ZipFile, line: bytes, mode: Mode, line_no: int, prog
     if not isinstance(row, dict):
         raise TypeError("expected a JSON object")
     prompt = row.get("prompt", "")
-    if not isinstance(prompt, str) or (mode == "msr" and not prompt.strip()):
+    if not isinstance(prompt, str) or (mode == "r2v" and not prompt.strip()):
         raise ValueError("invalid prompt")
     images = []
-    for key, role, source in _sources(row, mode):
+    for key, role, source in _sources(row, mode, max_references):
         try:
-            encoded = _image(archive, source)
+            encoded = _image(archive, source, encoding)
         except ValueError as exc:
             raise ValueError(f"{key}: {exc}") from None
         images.append((role, encoded))
@@ -127,8 +133,33 @@ def _parse(archive: zipfile.ZipFile, line: bytes, mode: Mode, line_no: int, prog
     return VideoSample(line_no, progress, prompt.strip(), images)
 
 
-def video_samples(path: Path, mode: Mode) -> Iterator[VideoSample]:
+def _prompts(path: Path) -> Iterator[VideoSample]:
+    total = count_lines(path)
+    if not total:
+        raise ValueError("Empty video dataset")
+    with open_text(path) as rows:
+        count = 0
+        for line_no, line in enumerate(rows, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line, object_pairs_hook=_unique_keys)
+                if not isinstance(row, dict) or row.keys() != {"prompt"}:
+                    raise ValueError
+                if not isinstance(row["prompt"], str) or not row["prompt"].strip():
+                    raise ValueError
+            except (ValueError, RecursionError):
+                raise ValueError(f"line {line_no}: expected only a non-empty text prompt") from None
+            count += 1
+            yield VideoSample(line_no, count / total, row["prompt"], [])
+
+
+def video_samples(path: Path, mode: Mode, *, encoding: Encoding = "base64",
+                  max_references: int = 16) -> Iterator[VideoSample]:
     """Paths resolve only against members of this archive, never the host filesystem."""
+    if mode == "t2v":
+        yield from _prompts(path)
+        return
     with zipfile.ZipFile(path) as archive:
         seen = set()
         for item in archive.infolist():
@@ -151,7 +182,8 @@ def video_samples(path: Path, mode: Mode) -> Iterator[VideoSample]:
                 if not line.strip():
                     continue
                 try:
-                    sample = _parse(archive, line, mode, line_no, rows.tell() / manifest.file_size)
+                    sample = _parse(archive, line, mode, line_no, rows.tell() / manifest.file_size,
+                                    encoding, max_references)
                 except (ValueError, TypeError) as exc:
                     raise ValueError(f"{MANIFEST} line {line_no}: {exc}") from None
                 found = True

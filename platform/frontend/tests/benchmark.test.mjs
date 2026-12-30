@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import {
   acceptsSubmissions, benchmarkPins, benchmarkVersion, errorDetail, modulePayload, parseBfclGrid, standaloneBfcl, videoHealthPath,
 } from '../src/utils/benchmark.ts'
-import { arrayInput, paramText } from '../src/utils/moduleParameters.ts'
+import { arrayInput, jsonObjectInput, paramText } from '../src/utils/moduleParameters.ts'
+
+test('video templates preserve nested JSON types and incomplete edits', () => {
+  const template = { content: [{ text: '{{prompt}}' }], duration: 5, sound: false }
+  assert.deepEqual(jsonObjectInput(JSON.stringify(template)), template)
+  for (const raw of ['{', 'null', '"test"', '[]', '42']) assert.equal(jsonObjectInput(raw), raw)
+})
 
 const bfcl = {
   module_name: 'bfcl_v4',
@@ -20,9 +26,9 @@ const benchmark = {
 }
 
 test('only video benchmarks use the health check, including older sealed versions', () => {
-  const video = { module_name: 'perf_video', params_json: {} }
+  const video = { module_name: 'perf_video_t2v', params_json: {} }
   assert.equal(videoHealthPath([video]), '/health')
-  for (const module_name of ['perf_phanmovie', 'perf_phanmovie_frames', 'perf_phanmovie_msr']) {
+  for (const module_name of ['perf_video_t2v', 'perf_video_flf2v', 'perf_video_r2v']) {
     assert.equal(videoHealthPath([{ module_name, params_json: {} }]), '/health')
     assert.equal(videoHealthPath([{ module_name, params_json: { health_path: '/ready' } }]), '/ready')
   }

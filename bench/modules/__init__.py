@@ -21,9 +21,7 @@ from bench.modules.bfcl_v4 import BFCLV4Module
 from bench.modules.base import TestModule  # noqa: F401 (re-exported)
 from bench.modules.perf_guidellm import PerfGuidellmModule
 from bench.modules.perf_guidellm_sweep import PerfGuidellmSweepModule
-from bench.modules.perf_video import PerfVideoModule
-from bench.modules.perf_phanmovie import PhanmovieModule
-from bench.modules.perf_phanmovie_images import PhanmovieFramesModule, PhanmovieMsrModule
+from bench.modules.perf_video import FirstLastFrameVideoModule, PerfVideoModule, ReferenceVideoModule
 from bench.modules.case_truncation import CaseTruncationModule
 from bench.modules.opencompass import OpenCompassModule
 from bench.modules.replay import ReplayModule
@@ -105,9 +103,8 @@ MODULE_REGISTRY: Dict[str, Type[TestModule]] = {
     PerfGuidellmModule.name:      PerfGuidellmModule,
     PerfGuidellmSweepModule.name: PerfGuidellmSweepModule,
     PerfVideoModule.name:         PerfVideoModule,
-    PhanmovieModule.name:         PhanmovieModule,
-    PhanmovieFramesModule.name:   PhanmovieFramesModule,
-    PhanmovieMsrModule.name:      PhanmovieMsrModule,
+    FirstLastFrameVideoModule.name: FirstLastFrameVideoModule,
+    ReferenceVideoModule.name: ReferenceVideoModule,
     CaseTruncationModule.name: CaseTruncationModule,
     OpenCompassModule.name:    OpenCompassModule,
     ReplayModule.name:  ReplayModule,

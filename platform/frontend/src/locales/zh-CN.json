@@ -820,6 +820,7 @@
     "groupTagFillAbove": "请先填写上一级"
   },
   "paramForm": {
+    "jsonObjectError": "请输入有效的 JSON 对象。",
     "onePerLine": "每行输入一个值。"
   },
   "storeErrors": {

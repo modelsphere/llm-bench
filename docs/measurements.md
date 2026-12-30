@@ -65,20 +65,52 @@ outcome uncertain. Check **My Submissions** before submitting again. The
 benchmark link opens the current definition. **Submitted config** identifies
 the configuration used for that submission when its hash was recorded.
 
-### Phanmovie V3 image inputs
+### Video generation
 
-Prepare a [separate ZIP](../bench/examples/README.md#phanmovie-image-datasets)
-for each mode and place it on shared storage visible to the worker.
-Create a measurement-only benchmark with **First & Last Frames** or **MSR**.
-Point **Dataset Path** at the ZIP. Use a new filename for each dataset
-version because sealing records the path only.
+Choose one measurement-only module per input format. Use `perf_video_t2v` for
+JSONL prompts, `perf_video_flf2v` for first and last frames or `perf_video_r2v`
+for ordered reference images. Put each [image ZIP](../bench/examples/README.md#video-image-datasets)
+on shared storage and set **Dataset Path** to the worker-visible path.
+Sealing records the path only. Give each dataset version its own filename.
 
-After sealing and enabling the benchmark, submit the Phanmovie base URL
-without `/v1` and model `phan-m1`. **Test connection** calls `/health` by
-default. The worker processes samples in order and times each request
-through the first valid video URL. ZIP reading, image encoding and downloads
-are outside the measured interval. The result shows mean latency in seconds
-and downloads in sample order.
+**Request Template** maps each sample to the JSON body of a POST to **Submit Path**.
+Use whole-value placeholders for the submitted model and the sample inputs.
+Set fixed generation options using the provider's field names and JSON types.
+Keep secrets out of this public configuration. Supply the API key at submission.
+
+```json
+{
+  "engine": "{{model}}",
+  "input": {"text": "{{prompt}}", "frames": ["{{first_frame}}", "{{last_frame}}"]},
+  "options": {"duration": 8, "fps": 25, "resolution": "720p"}
+}
+```
+
+- **Image Encoding** selects raw Base64 or a data URI. Configure the reference
+  count limit separately from the background.
+- Use `{{reference_images}}` for an array of images. Inside a list, use
+  `{"$each":"reference_images","item":{"url":"{{image}}"}}` for one object per image.
+- Missing optional values are omitted. To omit a whole block, use
+  `{"$if":"background_image","then":{"url":"{{background_image}}"}}`.
+  An optional `else` supplies a fallback.
+- Set **Task Id Field** to the ID in the submit response. The default poll
+  uses GET with a **Status Path** like `/tasks/{id}`. For a read-only POST
+  poll, configure the query path and set **Status Template** to a body such
+  as `{"job":"{{id}}"}`. Only status queries are retried.
+- Set the status field, success and failure values, and video URL field.
+  Response paths support array indices such as `files.0.src`.
+
+Submit the service base URL and model name after sealing and activating the
+benchmark. **Test connection** calls `/health` by default. Samples run serially.
+Latency includes submission through the first valid URL. Reading the ZIP,
+encoding images and downloading videos are outside the timed interval.
+
+The Phanmovie V3 [text](../benchmarks/phanmovie-v3.yaml),
+[frame pair](../benchmarks/phanmovie-frames-v1.yaml) and
+[MSR](../benchmarks/phanmovie-msr-v1.yaml) examples use the same modules.
+For those examples, use the server root without `/v1` and model `phan-m1`.
+When upgrading a preview deployment, import the new definitions under
+unused slugs and seal them. Historical submissions retain their video links.
 
 ## Interpret a result
 

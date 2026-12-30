@@ -191,9 +191,9 @@ export function readingValue(value: Reading['value'], unit?: string, compact = f
   return [shown === value ? shown : '≈' + shown, unit].filter(v => v != null && v !== '').join(' ')
 }
 
-export function runReadingValue(moduleName: string, reading: Reading, unit?: string, compact = false) {
+export function runReadingValue(moduleName: string, reading: Reading, unit?: string, compact = false, hasVideos = false) {
   // Video and LLM runs share the same sealed latency definition in milliseconds.
-  const video = isVideoModule(moduleName)
+  const video = hasVideos || isVideoModule(moduleName)
   if (video && reading.id === 'e2e_latency' && unit === 'ms' && typeof reading.value === 'number') {
     return readingValue(reading.value / 1000, 's', compact)
   }

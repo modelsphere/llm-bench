@@ -1,12 +1,14 @@
-"""Measure async text-to-video requests serially, stopping at the first result URL."""
+"""Measure async video generation requests serially, stopping at the first result URL."""
 
 import json
 import logging
+import zipfile
+import zlib
 from pathlib import Path
 from statistics import fmean
 from threading import Event
 from time import monotonic
-from typing import ClassVar
+from typing import Any, ClassVar
 from urllib.parse import quote
 
 import httpx
@@ -21,7 +23,8 @@ from bench.modules.base import (
     _noop_progress,
 )
 from bench.modules.point_metrics import reading, single_point
-from bench.replay_test.jsonl_io import count_lines, open_text
+from bench.modules.video_dataset import MAX_REQUEST_BYTES, Encoding, Mode, video_samples
+from bench.modules.video_template import request_body, status_body, validate_template
 
 logger = logging.getLogger(__name__)
 _POLL_RETRIES = 2
@@ -33,13 +36,29 @@ def _video_client(endpoint):
     return httpx.Client(base_url=endpoint.api_url, headers=headers, limits=httpx.Limits(max_keepalive_connections=0))
 
 
+def _template(default: dict, fields: str):
+    return Field(
+        default,
+        description=f"JSON request body. Placeholders: {fields}. Add fixed API parameters here. Never include secrets.",
+        json_schema_extra={"x-json-editor": True},
+    )
+
+
 class PerfVideoParams(BaseModel, str_min_length=1, str_strip_whitespace=True, allow_inf_nan=False):
+    mode: ClassVar[Mode] = "t2v"
     dataset_path: str = Field("bench/examples/video.jsonl", pattern=r"\.jsonl(\.gz)?$",
                               description='One JSON object per line: {"prompt": "a text description"}')
     submit_path: str = Field("/videos", pattern=r"^/[^/]", description="POST path relative to the endpoint.")
-    status_path: str = Field("/videos/{id}", pattern=r"^/[^/{}][^{}]*\{id\}[^{}]*$",
-                             description="GET path relative to the endpoint. {id} is the task ID.")
-    prompt_field: str = Field("prompt", description="Request field for the prompt, e.g. input.text")
+    status_path: str = Field("/videos/{id}", pattern=r"^/[^/]",
+                             description="Status path relative to the endpoint. {id} is the URL-encoded task ID.")
+    request_template: dict[str, Any] = _template(
+        {"model": "{{model}}", "prompt": "{{prompt}}"}, "{{model}}, {{prompt}}",
+    )
+    status_template: dict[str, Any] = Field(
+        default={},
+        description='Leave {} for GET. For a read-only POST query, supply a body such as {"job": "{{id}}"}.',
+        json_schema_extra={"x-json-editor": True},
+    )
     task_id_field: str = "id"
     status_field: str = "status"
     success_status: str = "completed"
@@ -50,24 +69,49 @@ class PerfVideoParams(BaseModel, str_min_length=1, str_strip_whitespace=True, al
 
     @model_validator(mode="after")
     def validate_mapping(self):
-        keys = self.prompt_field.split(".")
-        if keys[0] == "model" or not all(keys):
-            raise ValueError("Prompt path must not overwrite model or contain empty keys")
+        validate_template(self.request_template, self.mode)
+        if self.status_template:
+            validate_template(self.status_template, "status")
+        elif "{id}" not in self.status_path:
+            raise ValueError("GET status_path must contain {id}")
+        if any(c in self.status_path.replace("{id}", "") for c in "{}"):
+            raise ValueError("Only {id} is allowed in status_path")
         if self.success_status in self.failure_statuses:
             raise ValueError("Success and failure statuses must be distinct")
+        for path in (self.task_id_field, self.status_field, self.video_url_field):
+            if not all(path.split(".")):
+                raise ValueError("Response paths must not contain empty keys")
         return self
 
 
-def _body(line, model, prompt_field):
-    row = json.loads(line)
-    if not isinstance(row, dict) or row.keys() != {"prompt"}:
-        raise ValueError("Expected a text-to-video object with only a prompt field")
-    value = row["prompt"]
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("Expected a non-empty text prompt")
-    for key in reversed(prompt_field.split(".")):
-        value = {key: value}
-    return {**value, "model": model}
+class ImageVideoParams(PerfVideoParams):
+    image_encoding: Encoding = Field("base64", description="Raw Base64 or a data URI with the detected image MIME type.")
+
+
+class FirstLastFrameParams(ImageVideoParams):
+    mode = "flf2v"
+    dataset_path: str = Field(
+        "/app/dataset/video/first-last-v1.zip", pattern=r"\.zip$",
+        description="Shared ZIP with dataset.jsonl, first_frame, last_frame and optional prompts.",
+    )
+    request_template: dict[str, Any] = _template(
+        {"model": "{{model}}", "prompt": "{{prompt}}", "first_frame": "{{first_frame}}", "last_frame": "{{last_frame}}"},
+        "{{model}}, {{prompt}}, {{first_frame}}, {{last_frame}}",
+    )
+
+
+class ReferenceVideoParams(ImageVideoParams):
+    mode = "r2v"
+    dataset_path: str = Field(
+        "/app/dataset/video/msr-v1.zip", pattern=r"\.zip$",
+        description="Shared ZIP with dataset.jsonl, prompts, reference_images and/or background_image.",
+    )
+    request_template: dict[str, Any] = _template(
+        {"model": "{{model}}", "prompt": "{{prompt}}", "reference_images": "{{reference_images}}",
+         "background_image": "{{background_image}}"},
+        "{{model}}, {{prompt}}, {{reference_images}}, {{background_image}}",
+    )
+    max_reference_images: int = Field(16, ge=1, le=64, description="Maximum ordered subjects, excluding the background.")
 
 
 def _field(data, path):
@@ -78,10 +122,15 @@ def _field(data, path):
         raise ValueError(f"Missing response field: {path}") from None
     if type(data) not in (str, int) or not str(data).strip():
         raise ValueError(f"Invalid response field: {path}")
-    return str(data)
+    return data
 
 
 def _generate(client, body, params, cancel):
+    # Serialize exactly once, before timing. The byte limit includes the template
+    # and any data URI prefixes, not only the encoded image data.
+    payload = json.dumps(body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    if len(payload) > MAX_REQUEST_BYTES:
+        raise ValueError("encoded request exceeds 32 MiB")
     start = monotonic()
 
     def elapsed():
@@ -100,31 +149,37 @@ def _generate(client, body, params, cancel):
         cancel.wait(min(params.poll_interval, params.request_timeout - elapsed()))
 
     # A lost response to POST does not mean the server didn't create a job.
-    response = client.post(params.submit_path, json=body, timeout=http_timeout())
+    response = client.post(params.submit_path, content=payload, headers={"Content-Type": "application/json"},
+                           timeout=http_timeout())
     task_id = _field(response.raise_for_status().json(), params.task_id_field)
-    path = params.status_path.replace("{id}", quote(task_id, safe=""))
+    path = params.status_path.replace("{id}", quote(str(task_id), safe=""))
+    query = status_body(params.status_template, task_id) if params.status_template else None
     while True:
         for attempt in range(_POLL_RETRIES + 1):
             try:
-                response = client.get(path, timeout=http_timeout())
+                # Only status queries are retried. A configured POST here must be read-only.
+                if query is None:
+                    response = client.get(path, timeout=http_timeout())
+                else:
+                    response = client.post(path, json=query, timeout=http_timeout())
                 if response.status_code not in (502, 503, 504):
                     break
                 if attempt == _POLL_RETRIES:
                     response.raise_for_status()
-                logger.warning("Video status GET returned %d, retry %d/%d",
+                logger.warning("Video status query returned %d, retry %d/%d",
                                response.status_code, attempt + 1, _POLL_RETRIES)
             except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
                 if attempt == _POLL_RETRIES:
                     raise
-                logger.warning("Video status GET failed (%s), retry %d/%d",
+                logger.warning("Video status query failed (%s), retry %d/%d",
                                type(exc).__name__, attempt + 1, _POLL_RETRIES)
             wait_for_poll()
         data = response.raise_for_status().json()
-        status = _field(data, params.status_field)
+        status = str(_field(data, params.status_field))
         if status in params.failure_statuses:
             raise ValueError(f"Video task {status}")
         if status == params.success_status:
-            raw_url = _field(data, params.video_url_field)
+            raw_url = str(_field(data, params.video_url_field))
             url = httpx.URL(raw_url)
             if url.scheme not in ("http", "https") or not url.host or url.userinfo or "\\" in raw_url:
                 raise ValueError("Invalid video URL")
@@ -139,7 +194,10 @@ def _partial_video_result(latencies, urls, error):
 
 
 class PerfVideoModule(TestModule):
-    name = "perf_video"
+    name = "perf_video_t2v"
+    measurement_sources = tuple(Path(__file__).with_name(name) for name in (
+        "video_dataset.py", "video_template.py",
+    ))
     display_name = "Text-to-Video Latency"
     description = "Submit JSONL prompts sequentially and time each until a video URL is returned."
     ParamsSchema = PerfVideoParams
@@ -159,33 +217,46 @@ class PerfVideoModule(TestModule):
         if not result.error:
             return single_point({}, [reading("e2e_latency", result.metrics["e2e_mean_ms"], stat="mean")])
 
-    @staticmethod
-    def request_body(line, model, params):
-        return _body(line, model, params.prompt_field)
-
     def run(self, endpoint, params, output_dir, progress_cb=_noop_progress, cancel_event=None):
         path = Path(__file__).resolve().parents[2] / params.dataset_path
         cancel = cancel_event or Event()
-        latencies = []
-        urls = []
-        line_no = 0
+        latencies, urls = [], []
+        where = params.dataset_path
         try:
-            total = count_lines(path)
-            if not total:
-                return ModuleResult(error="Empty video dataset")
-            with open_text(path) as rows, _video_client(endpoint) as client:
-                for line_no, line in enumerate(rows, 1):
-                    if not line.strip():
-                        continue
-                    body = self.request_body(line, endpoint.model, params)
+            samples = video_samples(
+                path, params.mode,
+                encoding=getattr(params, "image_encoding", "base64"),
+                max_references=getattr(params, "max_reference_images", 16),
+            )
+            with _video_client(endpoint) as client:
+                for sample in samples:
+                    if cancel.is_set():
+                        raise BenchmarkCancelled()
+                    where = f"line {sample.line_no}"
+                    body = request_body(params.request_template, params.mode, sample, endpoint.model)
                     latency, url = _generate(client, body, params, cancel)
                     latencies.append(latency)
                     urls.append(url)
-                    progress_cb(len(latencies) / total, f"Video {len(latencies)}/{total}: {latency / 1000:.2f} s")
+                    progress_cb(sample.progress, f"Video {len(urls)}: {latency / 1000:.2f} s")
+                    where = params.dataset_path
         except BenchmarkCancelled as exc:
             exc.partial_result = _partial_video_result(latencies, urls, "Canceled")
             raise
-        except (OSError, ValueError, httpx.HTTPError, httpx.InvalidURL) as exc:
-            where = f"line {line_no}" if line_no else params.dataset_path
-            return _partial_video_result(latencies, urls, f"Video JSONL {where}: {exc}")
+        except (OSError, EOFError, ValueError, zipfile.BadZipFile, NotImplementedError, zlib.error,
+                httpx.HTTPError, httpx.InvalidURL) as exc:
+            return _partial_video_result(latencies, urls, f"Video {where}: {exc}")
         return ModuleResult(metrics={"e2e_mean_ms": fmean(latencies), "e2e_ms": latencies}, video_urls=urls)
+
+
+class FirstLastFrameVideoModule(PerfVideoModule):
+    name = "perf_video_flf2v"
+    display_name = "First & Last Frames to Video"
+    description = "Submit frame pairs from a ZIP and measure time to the first video URL."
+    ParamsSchema = FirstLastFrameParams
+
+
+class ReferenceVideoModule(PerfVideoModule):
+    name = "perf_video_r2v"
+    display_name = "Reference Images to Video"
+    description = "Submit ordered reference images and optional backgrounds from a ZIP."
+    ParamsSchema = ReferenceVideoParams

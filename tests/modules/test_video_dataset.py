@@ -32,8 +32,8 @@ def pack(tmp_path, row, **images):
 def test_example_archives_and_mixed_modes(tmp_path):
     main(tmp_path)
     for mode, filename, roles in [
-        ("frames", "first-last-v1.zip", ["first_frame", "last_frame"]),
-        ("msr", "msr-v1.zip", ["reference_image", "background_image"]),
+        ("flf2v", "first-last-v1.zip", ["first_frame", "last_frame"]),
+        ("r2v", "msr-v1.zip", ["reference_image", "background_image"]),
     ]:
         path = tmp_path / filename
         sample, = video_samples(path, mode)
@@ -41,7 +41,7 @@ def test_example_archives_and_mixed_modes(tmp_path):
         assert [r for r, _ in sample.images] == roles
         assert sample.images[0][1] not in repr(sample)
         with pytest.raises(ValueError, match="line 1"):
-            list(video_samples(path, "msr" if mode == "frames" else "frames"))
+            list(video_samples(path, "r2v" if mode == "flf2v" else "flf2v"))
     assert len(list(tmp_path.iterdir())) == 2
 
 
@@ -51,7 +51,7 @@ def test_file_and_inline_bytes_round_trip(tmp_path, fmt):
     data = base64.b64encode(raw).decode()
     row = {"first_frame": "images/f", "last_frame": {"base64": data}}
     path = pack(tmp_path, row, **{"images/f": raw})
-    sample, = video_samples(path, "frames")
+    sample, = video_samples(path, "flf2v")
     assert sample.prompt == ""
     assert sample.images == [("first_frame", data), ("last_frame", data)]
 
@@ -69,14 +69,14 @@ def test_file_and_inline_bytes_round_trip(tmp_path, fmt):
 def test_bad_records(tmp_path, row, match):
     path = pack(tmp_path, row, ok=image(), bad=image("JPEG")[:-20])
     with pytest.raises(ValueError, match=match):
-        list(video_samples(path, "frames"))
+        list(video_samples(path, "flf2v"))
 
 
 @pytest.mark.parametrize("source", ["https://example.test/a", "file:///a", "/tmp/a", "../a", "a/../b", "a\\b"])
 def test_never_follow_paths_outside_the_archive(tmp_path, source):
     path = pack(tmp_path, {"first_frame": source, "last_frame": "ok"})
     with pytest.raises(ValueError, match="line 2: first_frame"):
-        list(video_samples(path, "frames"))
+        list(video_samples(path, "flf2v"))
 
 
 @pytest.mark.parametrize("kind", ["duplicate", "symlink", "traversal"])
@@ -93,7 +93,7 @@ def test_unsafe_archive(tmp_path, kind):
         else:
             archive.writestr("../ok", "x")
     with pytest.raises(ValueError, match="unsafe|duplicate"):
-        list(video_samples(path, "frames"))
+        list(video_samples(path, "flf2v"))
 
 
 @pytest.mark.parametrize("row,match", [
@@ -106,7 +106,7 @@ def test_unsafe_archive(tmp_path, kind):
 ])
 def test_invalid_msr(tmp_path, row, match):
     with pytest.raises(ValueError, match=f"line 2: .*{match}"):
-        list(video_samples(pack(tmp_path, row, ok=image()), "msr"))
+        list(video_samples(pack(tmp_path, row, ok=image()), "r2v", max_references=4))
 
 
 def test_size_limits(tmp_path, monkeypatch):
@@ -114,10 +114,10 @@ def test_size_limits(tmp_path, monkeypatch):
     path = pack(tmp_path, {"first_frame": "ok", "last_frame": "ok"}, ok=raw)
     monkeypatch.setattr(dataset, "MAX_REQUEST_BYTES", 5)
     with pytest.raises(ValueError, match="line 2: record"):
-        list(video_samples(path, "frames"))
+        list(video_samples(path, "flf2v"))
     monkeypatch.setattr(dataset, "MAX_REQUEST_BYTES", len(raw) * 2)
     with pytest.raises(ValueError, match="last_frame: encoded images"):
-        list(video_samples(path, "frames"))
+        list(video_samples(path, "flf2v"))
     monkeypatch.setattr(dataset, "MAX_IMAGE_BYTES", len(raw) - 1)
     with pytest.raises(ValueError, match="first_frame: image exceeds"):
-        list(video_samples(path, "frames"))
+        list(video_samples(path, "flf2v"))

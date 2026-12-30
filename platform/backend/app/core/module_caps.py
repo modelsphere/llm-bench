@@ -8,6 +8,14 @@ bench layer is only on sys.path after main.py inserts BENCH_MODULES_PATH.
 from __future__ import annotations
 
 
+def retired_video_module(module) -> bool:
+    """Old video rows can still be referenced by sealed definitions and results."""
+    from bench.modules import MODULE_REGISTRY
+
+    return (module.name not in MODULE_REGISTRY
+            and "video_url_field" in module.params_schema_json.get("properties", {}))
+
+
 def supports_concurrency_override(module_name: str) -> bool:
     """True if `module_name`'s module accepts the submission-level concurrency
     override (its ParamsSchema declares a `concurrency` field). Single source of

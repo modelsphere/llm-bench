@@ -1,4 +1,4 @@
-"""Build two small, self-contained Phanmovie test inputs in a new directory."""
+"""Build two small, self-contained video generation test inputs in a new directory."""
 
 import argparse
 import json

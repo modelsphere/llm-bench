@@ -1,5 +1,6 @@
 """Round-trip the definition through JSON, admin YAML, preview, seal and submission."""
 
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -102,4 +103,74 @@ def test_preview_create_export_import_and_seal(monkeypatch):
             session.commit()
         board = client.get("/leaderboard/" + slug)
         assert board.status_code == 200 and board.json()["rows"] == []
+        client.portal.call(_async_engine.dispose)
+
+
+@pytest.mark.skipif(not _services_available(), reason="requires test PostgreSQL")
+def test_video_templates_round_trip_and_seal(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.api import submissions
+    from app.core.execution import submitted_modules
+    from app.db.models import Submission, SubmissionRun, TestModule, _async_engine, get_sync_session
+    from app.schemas.benchmarks import VideoPreflightParams
+
+    monkeypatch.setattr(submissions, "_reject_if_cordoned", AsyncMock())
+    monkeypatch.setattr(submissions, "_enforce_submission_quota", AsyncMock())
+    monkeypatch.setattr(jobs, "enqueue_submission", lambda *args: None)
+    examples = Path(__file__).resolve().parents[3] / "benchmarks"
+    with TestClient(app) as client:
+        client.headers.update(_auth_header(_mk_user()))
+        old = "old-video-" + uuid4().hex[:10]
+        with get_sync_session() as session:
+            session.add(TestModule(name=old, display_name="Retired", description="", default_params_json={},
+                                   params_schema_json={"properties": {"video_url_field": {}}}))
+            session.commit()
+        modules = {m["name"]: m for m in client.get("/modules").json()["modules"]}
+        assert old not in modules and client.get("/modules/" + old).status_code == 404
+        body = {"endpoint_url": "https://example.test", "model": "custom-model"}
+        assert client.post(f"/submissions/modules/{old}/submit", json=body).status_code == 404
+        base = "/benchmarks/admin/benchmarks"
+        seen = set()
+        for filename in ("video-smoke-v1", "phanmovie-v3", "phanmovie-frames-v1", "phanmovie-msr-v1"):
+            data = yaml.safe_load((examples / f"{filename}.yaml").read_text())
+            data["slug"] += "-" + uuid4().hex[:8]
+            mod, = data["modules"]
+            name = mod["module_name"]
+            seen.add(name)
+            descriptor = modules[name]
+            assert descriptor["default_params"]["health_path"] == "/health"
+            assert descriptor["params_schema"]["properties"]["request_template"]["x-json-editor"]
+            imported = client.post(base + "/import", files={"file": ("test.yaml", yaml.safe_dump(data))})
+            assert imported.status_code == 201, imported.text
+            b = imported.json()
+            assert b["modules"][0]["params_json"] == mod["params"]
+            url = f"{base}/{b['id']}"
+            assert yaml.safe_load(client.get(url + "/export").text)["modules"][0]["params"] == mod["params"]
+            preview = client.post(base + "/metric-preview", json={"measurement_only": True, "modules": b["modules"]})
+            assert preview.status_code == 200, preview.text
+            sealed = client.put(url + "/seal", params={"expected_config_hash": b["config_hash"],
+                                                       "expected_preview_digest": preview.json()["preview_digest"]})
+            assert sealed.status_code == 200, sealed.text
+            assert client.put(url, json={"status": "active"}).status_code == 200
+            submitted = client.post(f"/submissions/benchmarks/{data['slug']}/submit", json=body)
+            assert submitted.status_code == 202, submitted.text
+            with get_sync_session() as session:
+                record = session.get(Submission, submitted.json()["id"])
+                assert record.endpoint_model == body["model"]
+                run = session.get(SubmissionRun, record.execution_snapshot_json["modules"][0]["run_id"])
+                frozen, = submitted_modules(record, [run])
+                assert frozen.params_json["request_template"] == mod["params"]["request_template"]
+                if filename == "video-smoke-v1":
+                    # Retired preview runners must not be required for historical downloads.
+                    video = "https://cdn.test/old.mp4"
+                    download = f"/submissions/{record.id}/runs/{run.id}/videos/0"
+                    run.module_name = old
+                    run.point_context_json = {"video_urls": [video]}
+                    session.commit()
+                    stream = AsyncMock(return_value={"ok": True})
+                    monkeypatch.setattr(submissions, "stream_video", stream)
+                    assert client.get(download).status_code == 200
+                    stream.assert_awaited_once_with(video)
+        assert seen == VideoPreflightParams.MODULES
         client.portal.call(_async_engine.dispose)

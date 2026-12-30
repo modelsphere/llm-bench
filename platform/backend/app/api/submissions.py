@@ -28,6 +28,7 @@ from app.api.auth import (
 )
 from app.core.config import clamp_concurrency_override, settings
 from app.core.execution import SnapshotError, freeze_submission
+from app.core.module_caps import retired_video_module
 from app.core.security import encrypt_api_key
 from app.core.video_downloads import proxy_filename, stream_video
 from app.db.models import (
@@ -56,7 +57,6 @@ from app.schemas.benchmarks import (
     SubmissionResponse,
     SubmissionRunResponse,
     VideoOutput,
-    VideoPreflightParams,
 )
 from app.core.measurements import measurement_only
 from app.core.metric_configs import merge_display_defaults
@@ -542,7 +542,8 @@ async def submit_module(
     await _reject_if_cordoned()
     from app.db.models import TestModule
     result = await session.execute(select(TestModule).where(TestModule.name == name))
-    if result.scalar_one_or_none() is None:
+    module_desc = result.scalar_one_or_none()
+    if module_desc is None or retired_video_module(module_desc):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Module {name!r} not found")
 
     _reject_unknown_override_modules(body.extra_params, {name})
@@ -572,8 +573,6 @@ async def submit_module(
     await session.flush()
 
     # Create a single pending run using the module's default params
-    result = await session.execute(select(TestModule).where(TestModule.name == name))
-    module_desc = result.scalar_one()
     from app.core.frozen import check_frozen_paths
     await check_frozen_paths(session, [module_desc.default_params_json])
     run = SubmissionRun(
@@ -1033,7 +1032,8 @@ async def download_video(
         select(Submission.user_id, SubmissionRun.point_context_json)
         .join(SubmissionRun, SubmissionRun.submission_id == Submission.id)
         .where(Submission.id == submission_id, SubmissionRun.id == run_id,
-               SubmissionRun.module_name.in_(VideoPreflightParams.MODULES))
+               # Keep private links on completed runs after their module is retired.
+               SubmissionRun.point_context_json["video_urls"].is_not(None))
     )).one_or_none()
     if row is None:
         raise HTTPException(404, "Video run not found")

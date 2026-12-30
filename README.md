@@ -16,9 +16,9 @@ definition and execution inputs before it enters the queue.
 |---|---|
 | `perf_guidellm_sweep` | Throughput and latency (TTFT, TPOT, ITL at p50/p90/p99) across concurrency levels, via [guidellm](https://github.com/vllm-project/guidellm). Grid mode, or **auto** mode: it searches for the highest concurrency that still meets your SLO — doubling, then binary search, then a confirmation run — with each probe isolated in its own process. |
 | `perf_guidellm` | The same measurement at one concurrency level. |
-| [`perf_video`](benchmarks/video-smoke-v1.yaml) | Submits [text prompts](bench/examples/video.jsonl) one at a time and measures mean latency until the first video URL for each task. The mock returns a placeholder URL. No video is downloaded. |
-| [`perf_phanmovie`](benchmarks/phanmovie-v3.yaml) | Measures Phanmovie V3 text-to-video latency, including prompt rewriting and queueing. Use the Server or Router base URL without `/v1` and model `phan-m1`. Stops at `content.video_url` without downloading the video. |
-| [`perf_phanmovie_frames`](benchmarks/phanmovie-frames-v1.yaml), [`perf_phanmovie_msr`](benchmarks/phanmovie-msr-v1.yaml) | Phanmovie V3 latency with first and last frames or ordered MSR references. Set `dataset_path` to a [shared ZIP](bench/examples/README.md#phanmovie-image-datasets). Image preparation completes before timing starts. |
+| [`perf_video_t2v`](benchmarks/video-smoke-v1.yaml) | Text to video from one prompt per JSONL row. |
+| `perf_video_flf2v` | First and last frames to video from [paired images](bench/examples/README.md#video-image-datasets) and an optional prompt. |
+| `perf_video_r2v` | Reference images to video from an ordered list of subjects and an optional background. |
 | `bfcl_v4` | Tool-use quality and streaming performance on a pinned BFCL subset. Request one concurrency or a grid of levels. |
 | `replay` | Replays captured production requests and reports what the endpoint actually does with real traffic: errors, TTFT by input length, truncation, repetition, throughput, cache hits, and an optional LLM judge. The dataset can be a fixed file or a **rolling** one rebuilt from live gateway traffic, with every run pinned to — and recording — the exact build it replayed. |
 | `functional_acceptance` | 56 pass/fail checks: streaming, tool calling, reasoning switches, structured output, sampling-parameter boundaries, auth, multimodal, request validation. Detects a bare engine vs a gateway and adjusts. [Catalog.](docs/functional-acceptance-checks.md) |
@@ -30,13 +30,26 @@ definition and execution inputs before it enters the queue.
 Some modules also display **card-normalized** throughput. LLMBench uses the
 reported GPU count to scale supported legacy metrics to a common card count.
 
+### Video generation
+
+Use the same three modules for different asynchronous JSON APIs. Configure
+[request templates and response mappings](docs/measurements.md#video-generation)
+when creating the benchmark. The endpoint and model come from the submission.
+Each sample runs serially from submission to the first valid video URL.
+The UI shows mean latency in seconds.
+
+Phanmovie V3 examples for [text](benchmarks/phanmovie-v3.yaml),
+[frame pairs](benchmarks/phanmovie-frames-v1.yaml) and
+[references](benchmarks/phanmovie-msr-v1.yaml) use a typed content array.
+The [mock example](benchmarks/video-smoke-v1.yaml) uses a flat JSON request.
+
 ### Downloading generated videos
 
 Submission owners and admins can find **Generated videos** below the measurement
 points. LLMBench saves each URL in prompt order. The provider retains the files
 and controls their expiration. Downloads happen only on click, outside the timed run.
 
-For a cluster-only Phanmovie router, set the backend's `VIDEO_DOWNLOAD_BASE_URL`
+For a cluster-only video server, set the backend's `VIDEO_DOWNLOAD_BASE_URL`
 to its trusted output directory, for example `http://router:8080/download/output/`.
 LLMBench streams MP4 files directly under that directory to the authenticated user.
 Other links open directly in the browser and must be reachable from the user's device.

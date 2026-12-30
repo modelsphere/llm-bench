@@ -35,7 +35,7 @@ def test_video_smoke_benchmark(mock_endpoint, tmp_path):
 def run_video(monkeypatch, tmp_path, handler, **config):
     client = partial(httpx.Client, transport=httpx.MockTransport(handler))
     monkeypatch.setattr(httpx, "Client", client)
-    module = get_module("perf_video")()
+    module = get_module("perf_video_t2v")()
     endpoint = EndpointConfig("https://example.test/v1", "t2v", "test-key")
     return module.run(endpoint, module.ParamsSchema(**config), str(tmp_path))
 
@@ -102,9 +102,11 @@ def test_phanmovie_recovers_from_disconnected_poll(tmp_path):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            module = get_module("perf_phanmovie")()
+            spec = yaml.safe_load((Path(__file__).resolve().parents[2] / "benchmarks/phanmovie-v3.yaml").read_text())
+            entry, = spec["modules"]
+            module = get_module(entry["module_name"])()
             endpoint = EndpointConfig(f"http://127.0.0.1:{server.server_port}", "phan-m1")
-            result = module.run(endpoint, module.ParamsSchema(poll_interval=0.01), str(tmp_path))
+            result = module.run(endpoint, module.ParamsSchema(**{**entry["params"], "poll_interval": 0.01}), str(tmp_path))
         finally:
             server.shutdown()
             thread.join()
@@ -194,7 +196,8 @@ def test_serial_video_latency(monkeypatch, tmp_path):
     config = {
         "dataset_path": str(path), "submit_path": "/jobs", "status_path": "/tasks/{id}",
         "task_id_field": "job.id", "status_field": "state", "success_status": "done",
-        "video_url_field": "out.0.url", "prompt_field": "input.text", "poll_interval": 0.001,
+        "video_url_field": "out.0.url", "poll_interval": 0.001,
+        "request_template": {"model": "{{model}}", "input": {"text": "{{prompt}}"}},
     }
     result = run_video(monkeypatch, tmp_path, handle, **config)
     assert not result.error
@@ -203,7 +206,7 @@ def test_serial_video_latency(monkeypatch, tmp_path):
     assert result.metrics == {"e2e_ms": [80000, 10000], "e2e_mean_ms": 45000}
     assert result.video_urls == ["https://cdn.test/80.mp4?sig=a%2Fb", "https://cdn.test/90.mp4?sig=a%2Fb"]
     assert "sig=" not in json.dumps(result.to_dict())
-    module = get_module("perf_video")
+    module = get_module("perf_video_t2v")
     catalog = build_catalog([SimpleNamespace(module_name=module.name, params_json=config, order_index=0)])
     module.measurement_provider(module.ParamsSchema(**config), result).validate_for(catalog, module.name)
 
@@ -279,7 +282,7 @@ def test_cancel_keeps_only_completed_video_samples(monkeypatch, tmp_path):
         return httpx.Response(200, json={"status": "completed", "url": "https://cdn.test/1.mp4"})
 
     monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handle)))
-    module = get_module("perf_video")()
+    module = get_module("perf_video_t2v")()
     with pytest.raises(BenchmarkCancelled) as canceled:
         module.run(EndpointConfig("https://example.test", "model"),
                    module.ParamsSchema(dataset_path=str(dataset)), str(tmp_path), cancel_event=cancel)

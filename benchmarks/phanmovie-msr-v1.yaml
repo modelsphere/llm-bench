@@ -5,11 +5,36 @@ version: "1"
 status: draft
 measurement_only: true
 modules:
-  - module_name: perf_phanmovie_msr
+  - module_name: perf_video_r2v
     weight: 0
     order_index: 0
     params:
       dataset_path: /app/dataset/video/msr-v1.zip
       health_path: /health
+      submit_path: /api/v3/contents/generations/tasks
+      status_path: /api/v3/contents/generations/tasks/{id}
+      task_id_field: task_id
+      status_field: status
+      success_status: succeeded
+      failure_statuses: [failed]
+      video_url_field: content.video_url
+      image_encoding: base64
+      max_reference_images: 4
+      request_template:
+        model: "{{model}}"
+        content:
+          - {type: text, text: "{{prompt}}"}
+          - $each: reference_images
+            item:
+              type: image_url
+              role: reference_image
+              image_url: {url: "{{image}}"}
+          - $if: background_image
+            then:
+              type: image_url
+              role: background_image
+              image_url: {url: "{{background_image}}"}
+        # Prevent automatic classification of a subject as the background.
+        background_image: {$if: background_image, else: skipped}
       poll_interval: 2
       request_timeout: 600

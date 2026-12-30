@@ -48,28 +48,56 @@ LLMBench 榜单。需要 LLMBench 的原生计分和红线时，保留默认模�
 此操作保留当前端点输入。提交后若网络中断，请先在**我的提交**核对是否已经入队，避免重复运行。
 基准链接打开当前定义。对于已保存配置哈希的任务，可通过**提交时配置哈希**核对历史版本。
 
-### 用图片评测 Phanmovie V3
+### 视频生成评测
 
-首尾帧和 MSR 各用一个 ZIP。在 ZIP 根目录放 UTF-8 编码的 `dataset.jsonl`，
-每行一个样本。图片可用包内相对路径，也可用 `{"base64":"图片文件的原始 Base64"}`
-替代任意图片路径。支持 PNG、JPEG 和 WebP，不接受远程 URL。
+新建**仅测量**基准，按输入类型选一个模块。模型名和服务根地址在提交任务时填写。选择模块不会绑定厂商。
 
-| 模块 | `dataset.jsonl` 单行示例 |
-|---|---|
-| First & Last Frames | `{"first_frame":"images/first.png","last_frame":"images/last.png","prompt":"红球向右滚动"}` |
-| MSR | `{"prompt":"Image1 中的红球原地弹跳","reference_images":["images/ball.png"],"background_image":"images/ground.png"}` |
+| 模块 | 数据格式 | 单行样本 |
+|---|---|---|
+| `perf_video_t2v` 文生视频 | JSONL 或 JSONL.gz | `{"prompt":"红球向右滚动"}` |
+| `perf_video_flf2v` 首尾帧 | ZIP | `{"first_frame":"images/first.png","last_frame":"images/last.png","prompt":"红球向右滚动"}` |
+| `perf_video_r2v` 参考图 | ZIP | `{"prompt":"Image1 中的红球原地弹跳","reference_images":["images/ball.png"],"background_image":"images/ground.png"}` |
 
-首尾帧必须成对提供，提示词可省略。MSR 需要提示词和至少一张图，最多支持四张有序主体图和一张背景图。
-`Image1`、`Image2` 等按主体图列表顺序编号。省略背景图时，主体图不会被自动当作背景。
+首尾帧和参考图分别打包。将 UTF-8 编码的 `dataset.jsonl` 放在 ZIP 根目录，每行一个样本。
+在含清单和 `images/` 的目录执行 `zip -r ../first-last-v1.zip dataset.jsonl images/`，也可用
+[样例脚本](../bench/examples/video_zips.py)生成两份 ZIP。把数据放到 Worker 可读的共享存储，
+将 **Dataset Path** 指向文件，例如 `/app/dataset/video/first-last-v1.zip`。封存固定路径，换数据时请换文件名并发布新版本。
 
-1. 在含清单和 `images/` 的目录执行 `zip -r ../first-last-v1.zip dataset.jsonl images/`。
-   将 ZIP 放到 Worker 可读的共享存储。也可以用[样例生成脚本](../bench/examples/video_zips.py)生成两份示例。
-2. 创建**仅测量**基准，选择对应模块。将 **Dataset Path** 设为 ZIP 路径，例如
-   `/app/dataset/video/first-last-v1.zip` 或 `/app/dataset/video/msr-v1.zip`。
-   封存只固定路径。更新数据时建议新建版本并使用新文件名。
-3. 封存并启用后，提交 Phanmovie 服务根地址（不带 `/v1`）和模型名 `phan-m1`。
-   测试连接默认只请求 `/health`。每条请求按顺序执行，从发出请求到获得视频 URL 计时。
-   读取 ZIP、编码图片和下载均不计时。结果页以秒显示平均耗时，并按成功样本顺序提供下载入口。
+图片可以是包内相对路径，或 `{"base64":"图片文件的原始 Base64"}`。支持 PNG、JPEG 和 WebP，拒绝远程 URL。
+首尾帧需要两张图片，提示词可省略。参考图需要提示词和至少一张主体图或背景图。主体图按清单顺序发送，
+`max_reference_images` 可按服务限制设置，背景图单独计数。**Image Encoding** 可选原始 Base64 或带 MIME 前缀的 Data URI。
+
+#### 配置视频接口
+
+在 **Request Template** 填写服务要求的 JSON 请求体。字段名和嵌套结构由服务决定，
+时长、帧率、分辨率等固定参数可以直接写在模板中。举例来说，首尾帧接口可以使用以下模板。
+
+```json
+{
+  "engine": "{{model}}",
+  "input": {"text": "{{prompt}}", "frames": ["{{first_frame}}", "{{last_frame}}"]},
+  "options": {"duration": 8, "fps": 25, "resolution": "720p"}
+}
+```
+
+- 占位符必须占满整个 JSON 值。模型名用 `{{model}}`，提示词用 `{{prompt}}`。缺少可选输入时会省略对应字段。
+  模板随基准公开，凭证只填在任务提交页。
+- `{{reference_images}}` 生成有序图片数组。`{"$each":"reference_images","item":{"url":"{{image}}"}}`
+  放在数组中可逐张生成对象。`{"$if":"background_image","then":{"url":"{{background_image}}"}}`
+  在有背景图时才生成对象。可通过 `else` 设置缺省值。
+- **Submit Path** 接收 POST 请求。**Task Id Field** 指向返回的任务 ID。
+  默认使用 GET 轮询 **Status Path**，例如 `/jobs/{id}`。若状态接口接受只读 POST，
+  将 **Status Template** 从 `{}` 改为 `{"job":"{{id}}"}`，并填写对应查询路径。
+- 用 **Status Field**、**Success Status** 和 **Failure Statuses** 配置状态判断。
+  **Video URL Field** 支持嵌套对象和数组，例如 `files.0.src`。测试连接默认只请求 `/health`。
+
+保存、预览、封存并启用后提交。样本逐条执行，从发出请求到首次获得有效视频 URL 计时。
+读取 ZIP、编码图片和下载均不计时。结果页以秒显示平均耗时，并按成功样本顺序提供下载入口。
+
+接入 Phanmovie V3 时可直接导入 [文生视频](../benchmarks/phanmovie-v3.yaml)、
+[首尾帧](../benchmarks/phanmovie-frames-v1.yaml) 或 [MSR](../benchmarks/phanmovie-msr-v1.yaml)
+的草稿配置。提交时使用不带 `/v1` 的服务根地址和 `phan-m1`。从试用版升级时，请为新模块创建并封存新基准，
+保留原有提交记录。若同名 slug 已存在，导入前修改 slug。
 
 ## 读懂结果
 

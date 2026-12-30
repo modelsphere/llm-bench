@@ -7,7 +7,7 @@ version: "1"
 status: draft
 measurement_only: true
 modules:
-  - module_name: perf_video
+  - module_name: perf_video_t2v
     order_index: 1
     weight: 0
     params:
@@ -15,7 +15,7 @@ modules:
       health_path: /health
       submit_path: /videos
       status_path: /videos/{id}
-      prompt_field: prompt
+      request_template: {model: "{{model}}", prompt: "{{prompt}}"}
       task_id_field: id
       status_field: status
       success_status: completed
