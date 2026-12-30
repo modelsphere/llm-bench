@@ -130,3 +130,22 @@ async def test_collector_deletion_and_retry_use_the_shared_volume(roots, monkeyp
     assert not dataset_feed.resolve_frozen(None, "ready")
     await api._delete_file("ready")
     assert statuses == [200, 404]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', [200, 404])
+async def test_collector_delete_allows_short_visibility_lag(roots, monkeypatch, status):
+    from unittest.mock import AsyncMock, Mock
+
+    import httpx
+
+    from app.api import replay_datasets as api
+
+    collector = AsyncMock(return_value=httpx.Response(status, json={"removed": True}))
+    visibility = Mock(side_effect=[object(), object(), None])
+    monkeypatch.setattr(api, "collector_base_url", lambda: "http://collector")
+    monkeypatch.setattr(api, "_collector_call", collector)
+    monkeypatch.setattr(api, "_resolve_frozen", visibility)
+    await api._delete_file("sample")
+    collector.assert_awaited_once_with("DELETE", "/frozen/sample")
+    assert visibility.call_count == 3
