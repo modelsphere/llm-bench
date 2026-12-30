@@ -1,5 +1,6 @@
 """Queue/retry regressions. No broker, HTTP endpoint or GPU is needed."""
 import asyncio
+import errno
 import hashlib
 import json
 import threading
@@ -195,6 +196,42 @@ def test_rolling_profile_uses_first_build_even_on_retry(tmp_path, monkeypatch):
     Path(first.path).unlink()
     with pytest.raises(SnapshotError, match="unavailable"):
         resolve()
+
+
+@pytest.mark.parametrize("code", [errno.EROFS, errno.EACCES, errno.EXDEV])
+def test_rolling_snapshot_pin_failure_is_actionable_and_private(tmp_path, monkeypatch, code):
+    monkeypatch.setenv("REPLAY_FEED_ROOT", str(tmp_path))
+    staged = tmp_path / "example.jsonl"
+    raw = b"{}\n"
+    staged.write_bytes(raw)
+    dataset_feed.builds_dir(tmp_path, "private-profile").mkdir(parents=True)
+    build = dataset_feed.publish(
+        tmp_path, "private-profile", staged, build_id="private-build", records=1,
+        sha256=hashlib.sha256(raw).hexdigest(), built_at=datetime.now(timezone.utc),
+    )
+    sub, runs = submit(monkeypatch, make_bench(("replay", {
+        "dataset_source": "auto", "dataset_profile": "private-profile"})))
+    before = json.dumps([sub.execution_snapshot_json, runs[0].params_json])
+    mod = submitted_modules(sub, runs)[0]
+    cls = get_module("replay")
+    session = MagicMock()
+    warning = MagicMock()
+    monkeypatch.setattr(jobs.logger, "warning", warning)
+    failure = OSError(code, "private-detail", str(build.path))
+    monkeypatch.setattr(dataset_feed.os, "link", MagicMock(side_effect=failure))
+    with pytest.raises(SnapshotError) as error:
+        jobs._resolve_dataset_feed(session, runs[0], cls, cls.ParamsSchema(**mod.params_json),
+                                   "replay", mod.dataset)
+    message = str(error.value)
+    assert errno.errorcode[code] in message and "worker" in message and "hard link" in message
+    if code == errno.EROFS:
+        assert "read-only" in message
+    assert "private-" not in message and str(tmp_path) not in message
+    assert error.value.__suppress_context__
+    warning.assert_not_called()
+    session.commit.assert_not_called()
+    assert json.dumps([sub.execution_snapshot_json, runs[0].params_json]) == before
+    assert Path(build.path).read_bytes() == raw
 
 
 def test_seal_is_idempotent_and_blocks_edits_unlock_and_delete(monkeypatch):

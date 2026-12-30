@@ -923,12 +923,27 @@ async def _delete_file(name: str) -> None:
         await asyncio.to_thread(dataset_feed.delete_frozen, None, name)
         return
     resp = await _collector_call("DELETE", f"/frozen/{name}")
-    if resp.status_code == 404:
-        return
     if resp.status_code in (400, 403, 409):
         raise HTTPException(status_code=resp.status_code, detail=_collector_detail(resp))
-    if resp.status_code >= 400:
-        raise HTTPException(status_code=502, detail=f"Collector refused the delete: {resp.text[:300]}")
+    if resp.status_code == 200:
+        try:
+            receipt = resp.json()
+        except ValueError:
+            receipt = None
+        if not isinstance(receipt, dict) or receipt.get("removed") is not True:
+            raise HTTPException(502, "Collector did not confirm deletion")
+    elif resp.status_code != 404:
+        raise HTTPException(502, f"Unexpected collector deletion status ({resp.status_code})")
+    # A retry can find the file gone. A different mount or a gateway 404
+    # cannot acknowledge deletion while the API still sees the sample.
+    # RWX clients can briefly retain a positive lookup after the collector
+    # unlinks the file. Recheck visibility only. Never repeat the deletion.
+    for delay in (0, 0.1, 0.3, 0.6):
+        if delay:
+            await asyncio.sleep(delay)
+        if await asyncio.to_thread(_resolve_frozen, name) is None:
+            return
+    raise HTTPException(502, "Frozen sample is still visible after collector deletion")
 
 
 # ---------------------------------------------------------------------------

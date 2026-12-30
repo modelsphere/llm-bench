@@ -389,7 +389,8 @@ def pins_dir(root: "str | os.PathLike[str] | None", profile: str) -> Path:
 
 
 def pin(
-    root: "str | os.PathLike[str] | None", profile: str, build: FeedBuild, owner: str
+    root: "str | os.PathLike[str] | None", profile: str, build: FeedBuild, owner: str,
+    *, raise_on_error: bool = False,
 ) -> "Path | None":
     """Hard-link a build into `pins/` so a run cannot lose its dataset mid-flight.
 
@@ -407,9 +408,8 @@ def pin(
     copying would multiply both the volume's read I/O and the pod's disk use for
     no added safety.
 
-    Returns the pinned path, or None if the filesystem refuses to link (the
-    caller then falls back to the builds/ path, where the retention guards still
-    apply). Never raises.
+    Return the pinned path or None. Snapshot callers can opt into OSError
+    to report the filesystem error without falling back to an unpinned path.
     """
     try:
         validate_profile(profile)
@@ -424,6 +424,8 @@ def pin(
         os.link(build.path, target)
         return target
     except OSError:
+        if raise_on_error:
+            raise
         return None
     except ValueError:
         return None
