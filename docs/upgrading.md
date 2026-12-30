@@ -50,6 +50,11 @@ Update external consumers to use the new definition. An old seal with a changed
 implementation will reject a new submission with HTTP 409. Existing reports
 remain unchanged.
 
+- `perf_guidellm` fixed concurrency and `perf_guidellm_sweep` grid and auto
+  now bind their load settings and tokenizer reference at definition time.
+  Recreate all three modes even if the preview is unchanged. Clear legacy
+  `dataset_path` values and use the same versioned tokenizer on every worker.
+  See [deployment settings](deploying.md#install).
 - `perf_guidellm_sweep` discards the CLI summary before reporting a grid.
   Previously a missing metric on the reported level could come from another
   level. Verify older native summaries against their per-level readings.
