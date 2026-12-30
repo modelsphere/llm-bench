@@ -9,7 +9,7 @@ from bench.modules.point_metrics import (
     reading,
     single_point,
 )
-from bench.tests.functional.functional_acceptance import TEST_CATALOG
+from bench.tests.functional.functional_acceptance import TEST_CATALOG, selected_checks
 
 _COUNTS = {
     "tests_total": "Checks recorded, including skips",
@@ -18,7 +18,6 @@ _COUNTS = {
     "tests_failed": "Checks that failed",
     "tests_skipped": "Configured or runtime skips",
 }
-_VISION = {"d05_multimodal", "d08_image_url_blocked", "t13_multimodal_base64"}
 _FLAG = "functional_acceptance.check_passed"
 _SUMMARY = (
     *(
@@ -47,23 +46,11 @@ DEFINITIONS = (
 )
 
 
-def _enabled(params):
-    disabled = set(params.skip_tests)
-    if params.multimodal == "off":
-        disabled.update(_VISION)
-    return [
-        key
-        for key, _ in TEST_CATALOG
-        if key not in disabled
-        and (params.run_dimensions if key.startswith("d") else params.run_extended)
-    ]
-
-
 def describe(params):
     from llm_metric_schema import ModuleMetrics
 
     rows = capabilities(_SUMMARY)
-    checks = _enabled(params)
+    checks = selected_checks(params)
     if checks:
         rows.append(dict(id=_FLAG, dimensions={"check": checks}))
     return ModuleMetrics(axes={}, capabilities=rows)
@@ -76,7 +63,7 @@ def measure(params, result):
     counts = {key: checked_count(raw, key) for key in _COUNTS}
     executed = counts["tests_executed"]
     skipped = set(raw["skipped_checks"])
-    checks = _enabled(params)
+    checks = selected_checks(params)
     recorded = {key for key, _ in TEST_CATALOG if key in raw}
     if (
         executed != counts["tests_passed"] + counts["tests_failed"]

@@ -72,13 +72,13 @@ class ToolCallSuccessModule(TestModule):
     description = (
         "Replays one captured tool-enabled request N times and measures how "
         "often the model emits a valid tool call (declared tool name + "
-        "parseable JSON arguments). Default score = tool_call_success_rate "
+        "JSON object matching its schema). Tools are never executed. Default score = tool_call_success_rate "
         "over all requests; admin configures the redline threshold."
     )
     ParamsSchema = ToolCallSuccessParams
 
     metrics_descriptors = [
-        MetricDescriptor("tool_call_success_rate", "Tool-Call Success Rate", "%", "Valid tool calls / total requests", higher_is_better=True),
+        MetricDescriptor("tool_call_success_rate", "Tool-Call Success Rate", "%", "Responses with all calls valid / scheduled requests", higher_is_better=True),
         MetricDescriptor("valid_tool_call_count",  "Valid Tool Calls",       "",  "Responses whose tool calls were all valid", higher_is_better=True),
         MetricDescriptor("invalid_tool_call_count","Invalid Tool Calls",     "",  "Responses with a tool call but bad name/arguments", higher_is_better=False),
         MetricDescriptor("no_tool_call_count",     "No Tool Call",           "",  "Responses that returned text instead of a tool call", higher_is_better=False),
@@ -88,7 +88,7 @@ class ToolCallSuccessModule(TestModule):
         MetricDescriptor("completed_requests",     "Completed",              "",  "Requests that returned a response", higher_is_better=True),
         MetricDescriptor("error_requests",         "Errored",                "",  "Requests that errored (HTTP/transport)", higher_is_better=False),
         MetricDescriptor("error_rate",             "Error Rate",             "%", "Fraction of requests that errored", higher_is_better=False),
-        MetricDescriptor("avg_completion_tokens",  "Avg Completion Tokens",  "",  "Average output tokens per completed request", higher_is_better=False),
+        MetricDescriptor("avg_completion_tokens",  "Avg Completion Tokens",  "",  "Mean final usage.completion_tokens when all completed requests report it", higher_is_better=False),
     ]
 
     default_metric_configs = [
@@ -117,22 +117,16 @@ class ToolCallSuccessModule(TestModule):
         p: ToolCallSuccessParams = params  # type: ignore[assignment]
         os.makedirs(output_dir, exist_ok=True)
 
-        dataset_path = p.dataset_path if (p.dataset_path and os.path.isfile(p.dataset_path)) else TOOL_CALL_DATASET_PATH
-        if p.dataset_path and dataset_path != p.dataset_path:
-            logger.warning("[tool_call_success] dataset_path %s not found — falling back to %s", p.dataset_path, dataset_path)
+        dataset_path = p.dataset_path or TOOL_CALL_DATASET_PATH
         if not os.path.isfile(dataset_path):
             return ModuleResult(error=f"Tool-call dataset not found: {dataset_path}")
 
         progress_cb(0.02, f"Loading captured request from {os.path.basename(dataset_path)}")
         try:
             from bench.tests.functional.fixed_request_probe import (
-                ToolCallProbe, allowed_tool_names, load_capture_request,
+                ToolCallProbe, load_capture_request,
             )
             request = load_capture_request(dataset_path)
-            tools = allowed_tool_names(request)
-            if not tools:
-                logger.warning("[tool_call_success] captured request declares no tools — "
-                               "any returned tool name will be accepted as valid.")
             probe = ToolCallProbe(
                 api_url=endpoint.api_url,
                 model=endpoint.model,
@@ -147,6 +141,8 @@ class ToolCallSuccessModule(TestModule):
                 cancel_event=cancel_event,
             )
             metrics = probe.run()
+        except ValueError as exc:
+            return ModuleResult(error=str(exc))
         except Exception:
             from traceback import format_exc
             err = format_exc()

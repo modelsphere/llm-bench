@@ -552,8 +552,8 @@ class ReplayModule(TestModule):
         MetricDescriptor("cache_hit_rate",               "Cache Hit Rate",        "%",     "Token-weighted cache hit rate among requests reporting both input and cached usage", higher_is_better=True),
         MetricDescriptor("tokens_after_finish_count",    "Tokens After Finish",   "",      "Tokens received after finish_reason was set",     higher_is_better=False),
         MetricDescriptor("repetitive_token_count",       "Repetitive Tokens",     "",      "Requests with 10 identical final tokens",         higher_is_better=False),
-        MetricDescriptor("retried_requests",             "Retried Requests",      "",      "Measured requests the client sent more than once (a connection error, timeout or broken stream, then a retry): each one's latency includes its failed attempts and the waits between them, and the engine saw it more than once", higher_is_better=False),
-        MetricDescriptor("retry_attempts",               "Retry Attempts",        "",      "Extra sends over all measured requests (retried_requests counts the requests)", higher_is_better=False),
+        MetricDescriptor("client_retried_requests",      "Client Retried Requests",      "",      "Measured requests the client sent more than once (a connection error, timeout or broken stream, then a retry): each one's latency includes its failed attempts and the waits between them, and the engine saw it more than once", higher_is_better=False),
+        MetricDescriptor("retry_attempts",               "Retry Attempts",        "",      "Extra sends over all measured requests (client_retried_requests counts the requests)", higher_is_better=False),
         MetricDescriptor("generation_capped_count",      "Generation Capped",     "",      "Requests the client stopped because the server overran the injected max_tokens (runaway output)", higher_is_better=False),
         MetricDescriptor("finish_reason_length_count",   "Truncated Count",       "",      "Requests truncated by length limit",              higher_is_better=False),
         MetricDescriptor("finish_reason_stop_count",     "Normal Stop Count",     "",      "Requests that finished normally (stop)",          higher_is_better=True),
@@ -593,7 +593,7 @@ class ReplayModule(TestModule):
         MetricDescriptor("rejected_error_rate",          "Rejected Error Rate",   "%",     "Timed replay: fraction of the put-back requests that errored on this engine", higher_is_better=False),
         MetricDescriptor("rejected_e2e_p50_ms",          "Rejected E2E P50",      "ms",    "Timed replay: latency of the put-back requests, median (their output lengths are estimated)", higher_is_better=False),
         MetricDescriptor("admitted_e2e_p50_ms",          "Admitted E2E P50",      "ms",    "Timed replay: latency of the requests production served, median, with the put-back ones running alongside", higher_is_better=False),
-        MetricDescriptor("retried_requests",             "Retries Moved",         "",      "Timed replay: measured requests that production served only after rejecting them, sent at their first rejection", higher_is_better=True),
+        MetricDescriptor("origin_retried_requests",      "Production Retries",         "",      "Timed replay: measured requests that production served only after rejecting them, sent at their first rejection", higher_is_better=True),
         MetricDescriptor("cache_flushed",                "Cache Flushed",         "",      "Timed replay: 1 when the engine confirmed a prefix cache flush before the replay", higher_is_better=True),
         # Equivalent throughput (bench/replay_test/equivalent.py). Timed replay
         # only; None when the dataset's timing gives nothing to weight with.
@@ -663,6 +663,8 @@ class ReplayModule(TestModule):
         MetricConfig("input_tpm",                    role="display"),
         MetricConfig("total_requests",               role="display"),
         MetricConfig("attempted_requests",           role="display"),
+        MetricConfig("client_retried_requests",      role="display"),
+        MetricConfig("retry_attempts",               role="display"),
         MetricConfig("not_started_requests",         role="display"),
         MetricConfig("http_200_count",               role="display"),
         MetricConfig("tool_requests_total",          role="display"),
@@ -722,7 +724,7 @@ class ReplayModule(TestModule):
         "session_time_mean_s", "sessions_measured", "measured_requests", "warmup_requests",
         "schedule_s", "replay_s", "schedule_lag_p99_s", "fell_behind", "max_in_flight_hit",
         "in_flight_mean", "in_flight_max", "cache_flushed",
-        "rejected_requests", "rejected_error_rate", "rejected_e2e_p50_ms", "admitted_e2e_p50_ms", "retried_requests",
+        "rejected_requests", "rejected_error_rate", "rejected_e2e_p50_ms", "admitted_e2e_p50_ms", "origin_retried_requests",
         "equivalent_tpm", "equivalent_tpm_logged", "equivalent_coverage", "equivalent_busy_share",
         "equivalent_size_matched", "equivalent_size_r2", "equivalent_little_error", "equivalent_levels",
     )] + [

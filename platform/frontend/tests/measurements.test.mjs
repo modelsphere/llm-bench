@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  canceledRun, concurrencyUnit, coordinates, guideDiagnostics, highlights, measurementEntries, measurementSummary,
+  canceledRun, concurrencyUnit, coordinates, guideDiagnostics, guideFixedFallback, highlights, measurementEntries, measurementSummary,
   nativeBfclLevel, progressFraction, readingValue, searchTargets, verifiedWeights,
 } from '../src/utils/measurements.ts'
 
@@ -259,4 +259,21 @@ test('BFCL execution may complete even if the native score lacks inputs or misse
   assert.equal(nativeBfclLevel(run, point(8), true), undefined)
   assert.equal(nativeBfclLevel(run, { ...point(3), status: 'timed_out' }, false), undefined)
   assert.equal(nativeBfclLevel({ ...run, module_name: 'other' }, point(8), false), undefined)
+})
+
+
+test('native GuideLLM fixed fallback only compares recorded grid levels', () => {
+  const run = {
+    module_name: 'perf_guidellm_sweep', status: 'done',
+    params_json: { search_mode: 'grid', report_level: 'fixed', fixed_level: 4 },
+    metrics_json: { reported_concurrency: 1 },
+  }
+  assert.deepEqual(guideFixedFallback(run), { requested: 4, reported: 1 })
+  assert.equal(guideFixedFallback({ ...run, status: 'failed' }), undefined)
+  assert.equal(guideFixedFallback({ ...run, module_name: 'bfcl_v4' }), undefined)
+  assert.equal(guideFixedFallback({ ...run, metrics_json: {} }), undefined)
+  assert.equal(guideFixedFallback({ ...run, metrics_json: { reported_concurrency: 4 } }), undefined)
+  for (const fields of [{ search_mode: 'auto' }, { report_level: 'peak' }, { fixed_level: null }]) {
+    assert.equal(guideFixedFallback({ ...run, params_json: { ...run.params_json, ...fields } }), undefined)
+  }
 })

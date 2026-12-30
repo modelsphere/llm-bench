@@ -41,6 +41,57 @@ Use a disposable [measurement-only test](measurements.md#verify-a-deployment)
 to verify the new release. If a sealed implementation or its defaults have
 changed, review a new definition and seal it. Preserve the original version.
 
+### Review sealed definitions after 0.5.0-rc.1
+
+The following module implementations changed. Drain queued and running
+work before the upgrade. On each affected benchmark, **Clone**, choose a new
+version and slug, review the metric preview, seal and verify a submission.
+Update external consumers to use the new definition. An old seal with a changed
+implementation will reject a new submission with HTTP 409. Existing reports
+remain unchanged.
+
+- `perf_guidellm` fixed concurrency and `perf_guidellm_sweep` grid and auto
+  now bind their load settings and tokenizer reference at definition time.
+  Recreate all three modes even if the preview is unchanged. Clear legacy
+  `dataset_path` values and use the same versioned tokenizer on every worker.
+  See [deployment settings](deploying.md#install).
+- `perf_guidellm_sweep` discards the CLI summary before reporting a grid.
+  Previously a missing metric on the reported level could come from another
+  level. Verify older native summaries against their per-level readings.
+  The implementation identity covers both grid and auto.
+- `agentic` binds the conversation directory at definition time. Configure
+  an explicit path on a versioned, read-only mount or set
+  `AGENTIC_TEST_DATASET_PATH` on the API before sealing. The path is part of
+  the definition. The file contents are not hashed. Ensure all workers see
+  the same files. Missing directories or fewer samples than concurrent users
+  stop the run before it sends requests.
+- `hallucination` and `tool_call_success` require explicitly selected
+  captures to exist. An empty judge population now gives null rates. For
+  custom native configurations, add a minimum of one `judged_requests` or
+  the minimum appropriate for the benchmark. The new native default requires
+  at least one. A tool capture must declare functions with unique names.
+  Install the locked backend dependencies for JSON Schema validation.
+  Run `uv sync --frozen --project platform/backend` for direct Python use.
+  The same lock installs `jsonschema` and `referencing` in the worker image.
+  Arguments are validated against the tool's schema, with local fragment
+  references only. An explicit judge verdict must occupy the complete answer.
+  A single JSON code block and legacy key-value verdicts are supported.
+  Malformed, empty and over-limit streams count as request errors.
+- `functional_acceptance` no longer sends requests for disabled checks.
+  The native defaults require at least one executed check. Review any custom
+  rules for `tests_executed` when cloning an older benchmark.
+- `replay` exposes separate client and production retry counts.
+  Update custom rules using `retried_requests` to use
+  `client_retried_requests` or `origin_retried_requests` explicitly. The
+  legacy raw alias follows production annotations when available and
+  otherwise follows the client. Never use it to reconstruct missing counts.
+  The optional Replay judge shares the response reader with the fixed
+  probes. Its implementation is now included in the Replay seal.
+- `case_truncation` no longer uses a text chunk count or intermediate usage
+  to claim an output reached its token target. Native scores count errors and
+  missing final usage as misses. Structured length readings remain absent
+  without sufficient coverage.
+
 ### Verify submission readiness
 
 Run the migration hook before replacing the API and worker images.

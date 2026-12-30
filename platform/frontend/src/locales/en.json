@@ -49,6 +49,7 @@
     "searchTargets": "Search thresholds and final readings",
     "observed": "Measured",
     "fallback": "No final confirmation. The native score uses point #{id} as a fallback.",
+    "fixedFallback": "No measurements at the requested concurrency {requested}. The native report used concurrency {reported} instead.",
     "partialGrid": "Completed {count} of {total} requested levels. Check the remaining levels below.",
     "retryQueued": "Attempt {count} was interrupted. Waiting to retry with the same inputs. Progress has been reset.",
     "currentAttempt": "Showing only attempt {count}. The log can include earlier attempts.",

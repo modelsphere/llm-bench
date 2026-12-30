@@ -176,3 +176,12 @@ def test_a_level_stops_at_a_request_count_unless_cleared(monkeypatch, tmp_path, 
 
 def test_requests_per_concurrency_defaults_to_a_count():
     assert get_module("perf_guidellm").ParamsSchema().requests_per_concurrency == 20
+
+
+def test_missing_tokenizer_never_substitutes_the_served_model(tmp_path):
+    from utils.guidellm_args import _tokenizer_ref
+
+    assert _tokenizer_ref("org/custom", "served") == "org/custom"
+    assert _tokenizer_ref(str(tmp_path), "served") == str(tmp_path)
+    with pytest.raises(FileNotFoundError, match="processor_path"):
+        _tokenizer_ref(str(tmp_path / "missing"), "served")

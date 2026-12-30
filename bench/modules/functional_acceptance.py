@@ -145,7 +145,7 @@ def _build_metric_configs():
         MetricConfig("tests_failed",  role="redline", max_val=0.0),
         MetricConfig("pass_rate",     role="display"),
         MetricConfig("tests_total",   role="display"),
-        MetricConfig("tests_executed", role="display"),
+        MetricConfig("tests_executed", role="redline", min_val=1.0),
         MetricConfig("tests_passed",  role="display"),
         MetricConfig("tests_failed",  role="display"),
         MetricConfig("tests_skipped", role="display"),
@@ -172,8 +172,8 @@ class FunctionalAcceptanceModule(TestModule):
         "SSE, JSON output, stop word, auth, multilingual, multimodal, idempotency, "
         "request validation). Each check is a metric (1=PASS, 0=FAIL, —=SKIP). "
         "Thinking params are converted for bare vLLM/SGLang by default. "
-        "Default score = pass_rate; every individual check is its own redline "
-        "(PASS required, SKIP ignored)."
+        "The default score is pass_rate. At least one check must run and every "
+        "executed check must pass. A configured skip sends no check requests."
     )
     ParamsSchema = FunctionalAcceptanceParams
 

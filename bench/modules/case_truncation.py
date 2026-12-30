@@ -2,8 +2,7 @@
 Correctness under stress: Long Output / Truncation Detection
 
 Sends concurrent streaming requests asking the model to produce maximum-length
-output. Checks each response for finish_reason == "stop" and sufficient output
-token count.
+output. Uses the final completion token count to verify the length target.
 
 Score and pass/fail are NOT computed here — the platform evaluator uses
 per-benchmark MetricConfig rules (stored in BenchmarkModule.metric_configs_json).
@@ -29,7 +28,7 @@ class CaseTruncationParams(BaseModel):
     concurrency: int = Field(default=5, ge=1, le=4096, description="Number of concurrent streaming requests")
     output_tokens: int = Field(
         default=65536, ge=1,
-        description="Target max_tokens per request (model must produce this many to pass)"
+        description="Requested max_tokens. The verified threshold is floor(output_tokens × completion_ratio)."
     )
     completion_ratio: float = Field(
         default=0.95, ge=0.0, le=1.0,
@@ -48,16 +47,16 @@ class CaseTruncationModule(TestModule):
     display_name = "Long Output Truncation"
     description = (
         "Detects truncation by sending concurrent requests asking for maximum-length "
-        "output (up to 64k tokens). A request is flagged as truncated if "
-        "finish_reason != 'stop' or output token count falls short of the target. "
-        "Default score = completion_ratio (fraction of non-truncated requests). "
-        "Pass requires zero truncations and zero errors."
+        "output. Both length and stop may meet the target. Final completion tokens "
+        "must reach floor(output_tokens × completion_ratio). Native reports count "
+        "errors and missing final usage as misses. The default score is the fraction "
+        "of confirmed hits. By default, every request must meet the target."
     )
     ParamsSchema = CaseTruncationParams
 
     metrics_descriptors = [
         MetricDescriptor("completion_ratio", "Completion Ratio", "%", "Fraction of requests meeting output length target", higher_is_better=True),
-        MetricDescriptor("truncation_rate",  "Truncation Rate",  "%", "Fraction of requests truncated",                    higher_is_better=False),
+        MetricDescriptor("truncation_rate",  "Truncation Rate",  "%", "Fraction short, unverified or errored",                    higher_is_better=False),
         MetricDescriptor("error_rate",       "Error Rate",       "%", "Fraction of requests that errored",                 higher_is_better=False),
         MetricDescriptor("total_requests",   "Total Requests",   "",  "Total requests sent",                               higher_is_better=True),
     ]

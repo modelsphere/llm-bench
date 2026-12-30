@@ -254,10 +254,12 @@ def test_a_timed_replay_knows_each_recorded_length(tmp_path, monkeypatch):
     assert m["recorded_length_score_factor"] is not None
 
 
-def test_a_timed_replay_forces_the_recorded_lengths(tmp_path, monkeypatch):
+def test_a_timed_replay_forces_the_recorded_lengths(tmp_path, monkeypatch, mock_endpoint):
     from bench.replay_test import log_replay_tool
     ds = _write_timed(tmp_path, [_t(0.0), _t(0.05)], recorded_tokens=[11, 40])
     test = _mk(tmp_path, ds, fixed_output_lengths=True)
+    # This test exercises the real HTTP sender. A closed port incurs the entire retry backoff.
+    test.api_url = mock_endpoint.api_url
     test._preflight_tool_check = lambda make_iter: None
     sent = []
     real = log_replay_tool.build_replay_body
@@ -305,9 +307,36 @@ def test_put_back_requests_are_reported_apart_from_the_admitted_ones():
         {"due_s": 5.0, "success": True, "total_ms": 700.0},
     ]
     m = ReplayTest._rejected_metrics(records, results, list(range(1, 6)))   # line 0 in the warm-up
-    assert m["rejected_requests"] == 3 and m["retried_requests"] == 1
+    assert m["rejected_requests"] == 3 and m["origin_retried_requests"] == 1
     assert m["rejected_error_rate"] == pytest.approx(1 / 3)
     assert m["rejected_e2e_p50_ms"] == pytest.approx(800.0)
     assert m["admitted_e2e_p50_ms"] == pytest.approx(250.0)
     plain = [SimpleNamespace(timing={"at_s": 0.0})]
     assert ReplayTest._rejected_metrics(plain, results[:1], [0]) == {}
+
+
+def test_replay_retries_are_separate_from_recorded_origin(tmp_path, monkeypatch):
+    # The warm-up also contains a retry on both sides and must be excluded.
+    ds = _write_timed(tmp_path, [
+        {**_t(i * 0.02), **({"origin": "retried"} if i < 4 else {})} for i in range(5)
+    ])
+    test = _mk(tmp_path, ds, warmup_s=0.01)
+
+    def send(record, url):
+        return {
+            "request_id": record.request_id, "success": True, "ttft_ms": 10.0,
+            "total_ms": 20.0, "completion_tokens": 11, "prompt_tokens": 5, "status_code": 200,
+            "attempts": 3 if record.request_id in {"r0", "r1", "r4"} else 1,
+        }
+
+    monkeypatch.setattr(test, "_send_request", send)
+    monkeypatch.setattr(test, "_preflight_tool_check", lambda make_iter: None)
+    raw = test.run().metrics
+    assert raw["client_retried_requests"] == 2 and raw["retry_attempts"] == 4
+    assert raw["origin_retried_requests"] == 3
+    assert raw["retried_requests"] == 3  # Preserve the old native alias on marked data.
+    cls = get_module("replay")
+    params = cls.ParamsSchema(schedule="timed")
+    m = cls.measurement_provider(params, ModuleResult(metrics=raw))
+    counts = {r.id: r.value for r in m.points[0].readings if "retried" in r.id}
+    assert counts == {"replay.client_retried_requests": 2, "replay.origin_retried_requests": 3}

@@ -182,10 +182,9 @@ def _tokenizer_ref(processor_path: str, model: str) -> str:
     if processor_path and _REPO_ID.match(processor_path):
         return processor_path
     if processor_path:
-        logger.warning(
-            "Processor %r is neither a local directory nor a Hugging Face repo "
-            "id — falling back to the served model name %r as the tokenizer",
-            processor_path, model,
+        raise FileNotFoundError(
+            "GuideLLM processor_path is unavailable. Mount the tokenizer directory "
+            "on the worker or supply a Hugging Face repo id (org/model)."
         )
     return model
 
@@ -203,10 +202,8 @@ def build_guidellm_args(cfg: BenchConfig, processor_path: str) -> BenchmarkScena
     if constraints:
         spec["constraints"] = constraints
 
-    # The tokenizer: an existing local directory, or a Hugging Face repo id
-    # (`org/name`) that transformers downloads into HF_HOME. A path that does
-    # not exist is neither, and falls back to the served model name — which
-    # only works when that name happens to be a repo id too, hence the warning.
+    # Keep the tokenizer selected in the definition. Falling back to the served
+    # model after a mount failure would change the prompt shape and token counts.
     spec["tokenizer"] = {"kind": "huggingface_auto", "model": _tokenizer_ref(processor_path, cfg.model)}
 
     if cfg.sample_requests is not None:

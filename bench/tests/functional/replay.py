@@ -1441,7 +1441,13 @@ class ReplayTest(BaseTest):
             "in_flight_mean": stats["in_flight_mean"],
             "in_flight_max": stats["in_flight_max"],
         })
-        metrics.update(self._rejected_metrics(records, results, measured_idx))
+        origins = self._rejected_metrics(records, results, measured_idx)
+        metrics.update(origins)
+        metrics.setdefault("origin_retried_requests", None)
+        if origins:
+            # Historical native rules used the production count for marked timed data.
+            # Never use this ambiguous alias for structured readings.
+            metrics["retried_requests"] = origins["origin_retried_requests"]
         metrics.update(self._equivalent_metrics(records, results))
         return metrics
 
@@ -1466,7 +1472,7 @@ class ReplayTest(BaseTest):
             "rejected_error_rate": (sum(1 for r in ran if not r.get("success")) / len(ran)) if ran else None,
             "rejected_e2e_p50_ms": p50(added),
             "admitted_e2e_p50_ms": p50(admitted),
-            "retried_requests": sum(1 for i in measured_idx if origin[i] == "retried"),
+            "origin_retried_requests": sum(1 for i in measured_idx if origin[i] == "retried"),
         }
 
     def _equivalent_metrics(self, records: List[MatchedRequest], results: List[Dict]) -> Dict[str, Any]:
@@ -2596,7 +2602,8 @@ class ReplayTest(BaseTest):
             "tokens_after_finish_count": tokens_after_finish_count,
             "repetitive_token_count": repetitive_token_count,
             "generation_capped_count": generation_capped_count,
-            "retried_requests": retried_requests,
+            "client_retried_requests": retried_requests,
+            "retried_requests": retried_requests,  # legacy alias for custom native rules
             "retry_attempts": retry_attempts,
             "finish_reason_length_count": finish_reasons.count("length"),
             "finish_reason_stop_count": finish_reasons.count("stop"),

@@ -91,14 +91,14 @@ class HallucinationModule(TestModule):
         MetricDescriptor("error_requests",         "Errored",                "",  "Requests that errored (HTTP/transport)", higher_is_better=False),
         MetricDescriptor("empty_response_count",   "Empty/Tool-only",        "",  "Responses with neither content nor reasoning (skipped by judge)", higher_is_better=False),
         MetricDescriptor("reasoning_only_count",   "Reasoning-only",         "",  "Judged replies that had only reasoning_content (content empty — raise max_tokens or disable thinking to get a final answer)", higher_is_better=False),
-        MetricDescriptor("avg_completion_tokens",  "Avg Completion Tokens",  "",  "Average output tokens per completed request", higher_is_better=True),
+        MetricDescriptor("avg_completion_tokens",  "Avg Completion Tokens",  "",  "Mean final usage.completion_tokens when all completed requests report it", higher_is_better=True),
     ]
 
     default_metric_configs = [
         MetricConfig("non_hallucination_rate", role="score",   weight=1.0, formula="passthrough"),
         MetricConfig("hallucination_rate",     role="redline", max_val=0.05),
         MetricConfig("hallucination_count",    role="display"),
-        MetricConfig("judged_requests",        role="display"),
+        MetricConfig("judged_requests",        role="redline", min_val=1),
         MetricConfig("judge_error_count",      role="display"),
         MetricConfig("total_requests",         role="display"),
         MetricConfig("completed_requests",     role="display"),
@@ -119,9 +119,7 @@ class HallucinationModule(TestModule):
         p: HallucinationParams = params  # type: ignore[assignment]
         os.makedirs(output_dir, exist_ok=True)
 
-        dataset_path = p.dataset_path if (p.dataset_path and os.path.isfile(p.dataset_path)) else HALLUCINATION_DATASET_PATH
-        if p.dataset_path and dataset_path != p.dataset_path:
-            logger.warning("[hallucination] dataset_path %s not found — falling back to %s", p.dataset_path, dataset_path)
+        dataset_path = p.dataset_path or HALLUCINATION_DATASET_PATH
         if not os.path.isfile(dataset_path):
             return ModuleResult(error=f"Hallucination dataset not found: {dataset_path}")
 
@@ -159,7 +157,9 @@ class HallucinationModule(TestModule):
             logger.error("[hallucination] test failed: %s", err)
             return ModuleResult(error=err)
 
-        progress_cb(0.99, f"Done — hallucination_rate={metrics.get('hallucination_rate'):.3f}")
+        rate = metrics["hallucination_rate"]
+        progress_cb(0.99, f"Done — hallucination_rate={rate:.3f}" if rate is not None
+                    else "Done — no usable judge verdict")
         logger.info("[hallucination] hallucination_count=%s/%s rate=%s",
                     metrics.get("hallucination_count"), metrics.get("judged_requests"),
                     metrics.get("hallucination_rate"))

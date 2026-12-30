@@ -6,12 +6,15 @@ import threading
 from model_query import FailedQueryError, query_model
 
 class Executor(threading.Thread):
-    def __init__(self, thread_id, stop_event, workload, ret_queue):
+    def __init__(self, thread_id, stop_event, workload, ret_queue, *, query=query_model,
+                 cancel_event=None, deadline=None):
         self._thread_id = thread_id
         self._stop_event = stop_event
         self._workload = workload
         self._queue = ret_queue
-        self._query_model_func = query_model
+        self._query_model_func = query
+        self._cancel_event = cancel_event
+        self._deadline = deadline
         threading.Thread.__init__(self)
     
     def _exec_query(self, prompt, max_resp_tokens):
@@ -36,18 +39,26 @@ class Executor(threading.Thread):
             ret["success"] = False
             ret["err_msg"] = e.get_err_msg()
 
+        ret["completed_at"] = time.monotonic()
         return ret
+
+    def _stopped(self):
+        return (
+            self._stop_event.is_set()
+            or (self._cancel_event is not None and self._cancel_event.is_set())
+            or (self._deadline is not None and time.monotonic() >= self._deadline)
+        )
 
     def _run_random_testset(self):
         import random
 
         testset = self._workload["samples"]
-        while not self._stop_event.is_set():
+        while not self._stopped():
             prompt, max_resp_tokens = random.choice(testset)
             query_record = self._exec_query(prompt, max_resp_tokens)
             self._queue.put(query_record)
             if not query_record["success"]:
-                time.sleep(1)
+                self._stop_event.wait(1)
 
     def _run_conversation_dir(self):
         samples = self._workload["samples"]
@@ -55,7 +66,7 @@ class Executor(threading.Thread):
             return
 
         sample_idx = 0
-        while not self._stop_event.is_set():
+        while not self._stopped():
             sample = samples[sample_idx]
             prompt = sample["prompt"]
             max_resp_tokens = sample["max_resp_tokens"]
@@ -64,7 +75,7 @@ class Executor(threading.Thread):
             query_record["conversation_sample_index"] = sample.get("conversation_sample_index")
             self._queue.put(query_record)
             if not query_record["success"]:
-                time.sleep(1)
+                self._stop_event.wait(1)
 
             sample_idx = (sample_idx + 1) % len(samples)
     
