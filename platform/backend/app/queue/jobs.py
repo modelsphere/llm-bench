@@ -1644,10 +1644,23 @@ def _run_module_loop(
             })
 
 
+def _store_video_urls(run, result):
+    if result.video_urls:
+        # Keep private links out of the leaderboard, measurement payload and progress events.
+        run.point_context_json = {**(run.point_context_json or {}), "video_urls": result.video_urls}
+
+
 def _store_partial(run, exc, binding, module_cls, params, timed_out):
     """A canceled attempt can have observations. Invalid diagnostics never mask the error."""
     result = getattr(exc, "partial_result", None)
-    if not binding or result is None or not (result.observations or result.metrics):
+    if result is None:
+        return
+    if result.video_urls:
+        # Video modules return only completed sample latencies when interrupted.
+        run.metrics_json = result.metrics
+        _store_video_urls(run, result)
+        return
+    if not binding or not (result.observations or result.metrics):
         return
     if result.search_extension and timed_out is not None and timed_out.is_set():
         result.search_extension = {"final_confirmation_point_id": None, "stop_reason": "timed_out"}
@@ -1751,9 +1764,7 @@ def _complete_run(
         store_measurement(run, result)
     else:
         run.measurement_json = run.point_context_json = None
-    if result.video_urls:
-        # Keep private links out of the leaderboard, measurement payload and progress events.
-        run.point_context_json = {**(run.point_context_json or {}), "video_urls": result.video_urls}
+    _store_video_urls(run, result)
     run.status = ModuleRunStatus.FAILED if failed else ModuleRunStatus.DONE
     run.score = result.score
     run.passed = result.passed

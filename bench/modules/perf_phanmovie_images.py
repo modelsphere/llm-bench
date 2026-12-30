@@ -13,7 +13,7 @@ from pydantic import Field
 
 from bench.modules.base import BenchmarkCancelled, ModuleResult, _noop_progress
 from bench.modules.perf_phanmovie import PhanmovieParams
-from bench.modules.perf_video import PerfVideoModule, _generate, _video_client
+from bench.modules.perf_video import PerfVideoModule, _generate, _partial_video_result, _video_client
 from bench.modules.video_dataset import (
     MAX_REQUEST_BYTES,
     Mode,
@@ -81,10 +81,12 @@ class PhanmovieFramesModule(PerfVideoModule):
                     urls.append(url)
                     progress_cb(sample.progress, f"Video {len(urls)}: {latency / 1000:.2f} s")
                     where = params.dataset_path
+        except BenchmarkCancelled as exc:
+            exc.partial_result = _partial_video_result(latencies, urls, "Canceled")
+            raise
         except (OSError, EOFError, ValueError, zipfile.BadZipFile, NotImplementedError, zlib.error,
                 httpx.HTTPError, httpx.InvalidURL) as exc:
-            return ModuleResult(error=f"Video ZIP {where}: {exc}", video_urls=urls,
-                                metrics={"e2e_ms": latencies} if latencies else {})
+            return _partial_video_result(latencies, urls, f"Video ZIP {where}: {exc}")
         return ModuleResult(metrics={"e2e_mean_ms": fmean(latencies), "e2e_ms": latencies}, video_urls=urls)
 
 

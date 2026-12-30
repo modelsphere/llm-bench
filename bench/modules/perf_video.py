@@ -107,13 +107,18 @@ def _generate(client, body, params, cancel):
         for attempt in range(_POLL_RETRIES + 1):
             try:
                 response = client.get(path, timeout=http_timeout())
-                break
+                if response.status_code not in (502, 503, 504):
+                    break
+                if attempt == _POLL_RETRIES:
+                    response.raise_for_status()
+                logger.warning("Video status GET returned %d, retry %d/%d",
+                               response.status_code, attempt + 1, _POLL_RETRIES)
             except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
                 if attempt == _POLL_RETRIES:
                     raise
                 logger.warning("Video status GET failed (%s), retry %d/%d",
                                type(exc).__name__, attempt + 1, _POLL_RETRIES)
-                wait_for_poll()
+            wait_for_poll()
         data = response.raise_for_status().json()
         status = _field(data, params.status_field)
         if status in params.failure_statuses:
@@ -125,6 +130,12 @@ def _generate(client, body, params, cancel):
                 raise ValueError("Invalid video URL")
             return elapsed() * 1000, raw_url
         wait_for_poll()
+
+
+def _partial_video_result(latencies, urls, error):
+    # A partial set is useful for diagnosis but cannot supply a completed run mean.
+    return ModuleResult(error=error, video_urls=urls,
+                        metrics={"e2e_ms": latencies} if latencies else {})
 
 
 class PerfVideoModule(TestModule):
@@ -171,8 +182,10 @@ class PerfVideoModule(TestModule):
                     latencies.append(latency)
                     urls.append(url)
                     progress_cb(len(latencies) / total, f"Video {len(latencies)}/{total}: {latency / 1000:.2f} s")
+        except BenchmarkCancelled as exc:
+            exc.partial_result = _partial_video_result(latencies, urls, "Canceled")
+            raise
         except (OSError, ValueError, httpx.HTTPError, httpx.InvalidURL) as exc:
             where = f"line {line_no}" if line_no else params.dataset_path
-            return ModuleResult(error=f"Video JSONL {where}: {exc}", video_urls=urls,
-                                metrics={"e2e_ms": latencies} if latencies else {})
+            return _partial_video_result(latencies, urls, f"Video JSONL {where}: {exc}")
         return ModuleResult(metrics={"e2e_mean_ms": fmean(latencies), "e2e_ms": latencies}, video_urls=urls)

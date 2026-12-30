@@ -183,3 +183,16 @@ def test_reject_before_post(monkeypatch, tmp_path, inputs):
     assert "line 1: encoded V3 request" in run(monkeypatch, tmp_path, "frames", reject).error
     (tmp_path / "msr-v1.zip").write_bytes(b"bad")
     assert "msr-v1.zip" in run(monkeypatch, tmp_path, "msr", reject).error
+
+
+def test_frames_cancel_keeps_completed_samples(monkeypatch, tmp_path, inputs):
+    row = {"first_frame": {"base64": inputs[0]}, "last_frame": {"base64": inputs[1]}}
+    with ZipFile(tmp_path / "first-last-v1.zip", "w") as archive:
+        archive.writestr("dataset.jsonl", (json.dumps(row) + "\n") * 2)
+    cancel = Event()
+    with pytest.raises(BenchmarkCancelled) as canceled:
+        run(monkeypatch, tmp_path, "frames", success, progress=lambda *_: cancel.set(), cancel=cancel)
+    result = canceled.value.partial_result
+    assert result.video_urls == ["https://cdn.test/a.mp4"]
+    assert len(result.metrics["e2e_ms"]) == 1 and "e2e_mean_ms" not in result.metrics
+    assert result.error

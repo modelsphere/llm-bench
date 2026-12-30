@@ -118,6 +118,7 @@ def test_phanmovie_recovers_from_disconnected_poll(tmp_path):
 @pytest.mark.parametrize("failure, expected", [
     ("post", ["POST"]),
     ("timeout", ["POST", "GET", "GET", "GET"]),
+    ("gateway", ["POST", "GET", "GET", "GET"]),
     ("unauthorized", ["POST", "GET"]),
 ])
 def test_video_retries_only_transient_poll_errors(monkeypatch, tmp_path, failure, expected):
@@ -129,6 +130,8 @@ def test_video_retries_only_transient_poll_errors(monkeypatch, tmp_path, failure
             raise httpx.RemoteProtocolError("disconnected")
         if request.method == "POST":
             return httpx.Response(202, json={"id": "task"})
+        if failure == "gateway":
+            return httpx.Response(503)
         if failure == "unauthorized":
             return httpx.Response(401)
         raise httpx.ReadTimeout("timeout")
@@ -139,7 +142,8 @@ def test_video_retries_only_transient_poll_errors(monkeypatch, tmp_path, failure
 
 
 @pytest.mark.parametrize("cancelled", [True, False])
-def test_poll_retry_respects_original_deadline_and_cancellation(monkeypatch, cancelled):
+@pytest.mark.parametrize("gateway_error", [True, False])
+def test_poll_retry_respects_original_deadline_and_cancellation(monkeypatch, cancelled, gateway_error):
     cancel = Event()
     calls = []
     now = 0
@@ -154,6 +158,8 @@ def test_poll_retry_respects_original_deadline_and_cancellation(monkeypatch, can
             cancel.set()
         else:
             now = 10
+        if gateway_error:
+            return httpx.Response(503)
         raise httpx.ReadError("reset")
 
     with (
@@ -238,3 +244,46 @@ def test_failed_missing_url_or_timed_out(monkeypatch, tmp_path, status, message)
 
     result = run_video(monkeypatch, tmp_path, handle, request_timeout=0.02)
     assert "line 1" in result.error and message in result.error and not result.metrics
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_poll_retries_gateway_errors_without_resubmitting(monkeypatch, tmp_path, status):
+    requests = []
+
+    def handle(request):
+        requests.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(202, json={"id": "task"})
+        if len(requests) == 2:
+            return httpx.Response(status)
+        return httpx.Response(200, json={"status": "completed", "url": "https://cdn.test/1.mp4"})
+
+    result = run_video(monkeypatch, tmp_path, handle, poll_interval=0.001)
+    assert result.video_urls == ["https://cdn.test/1.mp4"]
+    assert requests == [("POST", "/v1/videos"), ("GET", "/v1/videos/task"), ("GET", "/v1/videos/task")]
+
+
+def test_cancel_keeps_only_completed_video_samples(monkeypatch, tmp_path):
+    dataset = tmp_path / "items.jsonl"
+    dataset.write_text('{"prompt": "Test"}\n' * 2)
+    cancel = Event()
+    posts = 0
+
+    def handle(request):
+        nonlocal posts
+        if request.method == "POST":
+            posts += 1
+            if posts == 2:
+                cancel.set()
+            return httpx.Response(202, json={"id": "task"})
+        return httpx.Response(200, json={"status": "completed", "url": "https://cdn.test/1.mp4"})
+
+    monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handle)))
+    module = get_module("perf_video")()
+    with pytest.raises(BenchmarkCancelled) as canceled:
+        module.run(EndpointConfig("https://example.test", "model"),
+                   module.ParamsSchema(dataset_path=str(dataset)), str(tmp_path), cancel_event=cancel)
+    result = canceled.value.partial_result
+    assert result.video_urls == ["https://cdn.test/1.mp4"]
+    assert len(result.metrics["e2e_ms"]) == 1 and "e2e_mean_ms" not in result.metrics
+    assert result.error and not module.measurement_provider(None, result)

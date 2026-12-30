@@ -96,3 +96,27 @@ def test_expired_invalid_or_redirected_download(download, code, expected):
     responses.append(httpx.Response(code, headers={"location": "https://other.test/", "content-type": "text/html"}))
     assert client.get(PATH + "1").status_code == expected
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_partial_video_links_stay_private_on_stop(monkeypatch, timeout):
+    from threading import Event
+
+    from bench.modules.base import BenchmarkCancelled
+
+    timed_out = Event()
+    if timeout:
+        timed_out.set()
+    run = SubmissionRun(id=7, submission_id=5, module_name="perf_video", params_json={})
+    exc = BenchmarkCancelled()
+    exc.partial_result = ModuleResult(error="Canceled", metrics={"e2e_ms": [123]}, video_urls=[URL])
+    publish = MagicMock()
+    monkeypatch.setattr(jobs, "_publish_run_event", publish)
+    jobs._store_partial(run, exc, None, None, None, timed_out)
+    jobs._fail_run(MagicMock(), run, "Time limit" if timeout else "Canceled", measurement_only=True)
+    assert run.metrics_json == {"e2e_ms": [123]}
+    assert run.measurement_json is None and run.score is None and run.passed is None
+    assert run.point_context_json == {"video_urls": [URL]}
+    assert URL not in str(publish.call_args)
+    hidden = submissions._build_run_response(run, redact_secrets=True, only=True)
+    assert URL not in hidden.model_dump_json()
