@@ -429,6 +429,19 @@ def test_only_the_sampling_account_can_release_a_verified_idle_sample(client, tm
         patch.setattr(api, "_delete_file", collector_down)
         assert client.post(url + "/release", headers=own_headers, json=release).status_code == 502
         assert dataset_feed.resolve_frozen(None, "managed")
+
+    # A login page from the collector gateway must not become a 204 to the caller.
+    with monkeypatch.context() as patch:
+        from unittest.mock import AsyncMock
+
+        patch.setattr(api, "collector_base_url", lambda: "http://collector")
+        patch.setattr(api, "_collector_call", AsyncMock(return_value=httpx.Response(
+            200, text="<html>Sign in</html>",
+        )))
+        response = client.post(url + "/release", headers=own_headers, json=release)
+        assert response.status_code == 502 and "<html>" not in response.text
+        assert dataset_feed.resolve_frozen(None, "managed")
+
     for _ in range(2):
         released = client.post(url + "/release", headers=own_headers, json=release)
         assert released.status_code == 204, released.text

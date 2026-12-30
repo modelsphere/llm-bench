@@ -314,7 +314,8 @@ app:
 # An always-on pod (backend image, own resource limits) that samples gateway
 # traffic — from the bodylog listener's files, or a VictoriaLogs store — and
 # publishes replay datasets onto the datasets volume.
-# Requires datasets.enabled — it writes where the workers read.
+# Requires datasets.enabled. The collector publishes builds and workers create
+# temporary hard links on the same feed mount. Use ReadWriteMany across nodes.
 #
 # Collection POLICY (which traffic, how much, how often) lives in the database
 # and is edited on the admin "Replay Datasets" page, not here. Only wiring and
@@ -378,8 +379,8 @@ datasetBuilder:
 # ---------------------------------------------------------------------------
 # Datasets PVC
 # ---------------------------------------------------------------------------
-# ReadOnlyMany lets multiple workers on different nodes share the same
-# datasets.  Your cluster storage class must support ROM (e.g. NFS,
+# ReadOnlyMany lets workers share academic datasets and fixed replay inputs.
+# Your cluster storage class must support ROX (e.g. NFS,
 # EFS, Azure Files, or any RWX-capable provisioner).  If yours does
 # not, override to ReadWriteOnce and pin workers to a single node
 # with nodeSelector / affinity.
