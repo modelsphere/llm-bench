@@ -1,6 +1,7 @@
 """Dramatiq jobs: run_submission actor."""
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -597,7 +598,23 @@ def _resolve_dataset_feed(
     # retention deleting builds/<id>.jsonl underneath it cannot break the run,
     # rather than merely being unlikely to. Released in _run_module_loop's
     # finally, and swept if the worker dies first.
-    pinned = dataset_feed.pin(None, profile, build, dataset_pin_owner(submission_id, run))
+    try:
+        pinned = dataset_feed.pin(
+            None, profile, build, dataset_pin_owner(submission_id, run),
+            raise_on_error=bool(dataset),
+        )
+    except OSError as exc:
+        # The raw exception can include both paths. Only surface the errno.
+        code = errno.errorcode.get(exc.errno, "I/O error")
+        hint = ("The worker feed mount is read-only." if exc.errno == errno.EROFS
+                else "Check the worker feed mount and permissions.")
+        raise SnapshotError(
+            f"Cannot pin the submitted dataset build ({code}). {hint} "
+            "Rolling replay requires the worker to create hard links from builds/ "
+            "to pins/ on the same filesystem."
+        ) from None
+    if dataset and pinned is None:
+        raise SnapshotError("Cannot pin the submitted dataset build")
     dataset_path = str(pinned) if pinned is not None else build.path
     if pinned is None:
         logger.warning(
@@ -629,8 +646,6 @@ def _resolve_dataset_feed(
     )
 
     if dataset:
-        if pinned is None:
-            raise SnapshotError("Cannot pin the submitted dataset build")
         verify_dataset(dataset_path, build.sha256)
     # Replay's CLI path resolves latest again while source == auto.
     params = params.model_copy(update={fields.path: dataset_path, fields.source: "fixed"})

@@ -55,7 +55,9 @@ the throughput modules size their prompts with.
 **Datasets.** Check which inputs the selected module and task set require.
 For the academic suites, fetch the public datasets into `dataset/` first:
 `uv run --project platform/backend python scripts/fetch_academic_datasets.py`.
-For replaying your own traffic, see [docs/replay-datasets.md](docs/replay-datasets.md).
+Compose mounts `./dataset` read-only for academic suites and fixed replay.
+[Rolling replay](docs/deploying.md#rolling-replay-datasets) requires a collector
+and a writable feed mount on each worker. See [docs/replay-datasets.md](docs/replay-datasets.md).
 
 ## On Kubernetes
 
