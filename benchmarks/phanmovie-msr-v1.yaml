@@ -9,7 +9,7 @@ modules:
     weight: 0
     order_index: 0
     params:
-      dataset_path: /app/dataset/video/msr-v1.zip
+      dataset_path: /app/dataset/video/msr-v2.zip
       health_path: /health
       submit_path: /api/v3/contents/generations/tasks
       status_path: /api/v3/contents/generations/tasks/{id}

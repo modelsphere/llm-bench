@@ -30,6 +30,7 @@ _UNITS = (
     {"token/s": 1, "token/min": 1 / 60},
     {"token/s/GPU": 1, "token/min/GPU": 1 / 60},
     {"request/s": 1, "request/min": 1 / 60},
+    {"MPix/s": 1},
     {"cases/h": 1},
     {"ratio": 1, "percent": 0.01},
     {"count": 1},

@@ -160,6 +160,11 @@ catalog. Zero and false are valid. Null with a reason indicates an unavailable
 observation. An unsupported reference falls outside the declared capabilities.
 Use the catalog and the plan validators in the metric schema package.
 
+- Video modules publish `e2e_latency` (mean, ms) over successful generations,
+  `success_rate` (ratio) and `video.output_pixel_rate` (MPix/s, metric schema
+  package 0.3.2). Pixel throughput uses the [whole generation window](../measurements.md#video-generation).
+  Missing output coverage yields a null rate with `insufficient_coverage`.
+  A failed point with `all_requests_failed` carries only `success_rate = 0`.
 - For GuideLLM Auto (`perf_guidellm_sweep`), use
   `measurement.extension.final_confirmation_point_id` and `stop_reason`.
   A null ID leaves the search unconfirmed. An intermediate confirmation or a

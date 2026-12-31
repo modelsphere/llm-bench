@@ -3,13 +3,16 @@ import io
 import json
 import stat
 import zipfile
+from pathlib import Path
 
 import pytest
+import yaml
 from PIL import Image
 
 from bench.examples.video_zips import main
-from bench.modules import video_dataset as dataset
+from bench.modules import get_module, video_dataset as dataset
 from bench.modules.video_dataset import video_samples
+from bench.modules.video_template import request_body
 
 
 def image(fmt="PNG"):
@@ -43,6 +46,41 @@ def test_example_archives_and_mixed_modes(tmp_path):
         with pytest.raises(ValueError, match="line 1"):
             list(video_samples(path, "r2v" if mode == "flf2v" else "flf2v"))
     assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_versioned_phanmovie_datasets(tmp_path):
+    source = tmp_path / "source"
+    assets = source / "assets"
+    (assets / "wan2_2_i2v").mkdir(parents=True)
+    for name in ("first.jpg", "last.jpg", "reference.jpg"):
+        (assets / name).write_bytes(image("JPEG"))
+    rows = []
+    for name in ("02_wooden_boat.jpg", "03_laptop_coffee.jpg", "07_robot_arm.png", "09_cat_window.jpg"):
+        path = assets / "wan2_2_i2v" / name
+        path.write_bytes(image("PNG" if name.endswith(".png") else "JPEG"))
+        rows.append({"prompt": name, "media": [path.relative_to(source).as_posix()]})
+    inputs = {"first_last": {"prompt": "Pan to the sea"}, "image": rows[::-1]}
+    (source / "phanmovie.json").write_text(json.dumps({"inputs": inputs}))
+    main(tmp_path, source)
+
+    root = Path(__file__).resolve().parents[2]
+    for filename in ("phanmovie-v3.yaml", "phanmovie-frames-v1.yaml", "phanmovie-msr-v1.yaml"):
+        template = root / "benchmarks" / filename
+        spec, = yaml.safe_load(template.read_text())["modules"]
+        cls = get_module(spec["module_name"])
+        params = cls.ParamsSchema(**spec["params"])
+        assert params.dataset_path != cls.ParamsSchema().dataset_path
+        path = root / params.dataset_path if params.mode == "t2v" else tmp_path / Path(params.dataset_path).name
+        samples = list(video_samples(path, params.mode, max_references=4))
+        assert len(samples) == len({s.prompt for s in samples}) == 6
+        assert samples[-1].progress == 1
+        for sample in samples:
+            body = request_body(params.request_template, params.mode, sample, "phan-m1")
+            assert body["content"][0] == {"type": "text", "text": sample.prompt}
+            assert [b["role"] for b in body["content"][1:]] == [role for role, _ in sample.images]
+        if params.mode == "r2v":
+            assert [s.prompt for s in samples[1:5]] == [row["prompt"] for row in rows]
+            assert [role for role, _ in samples[-1].images] == ["reference_image"] * 2
 
 
 @pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP"])

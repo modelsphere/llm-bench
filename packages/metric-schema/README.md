@@ -16,6 +16,10 @@ separate rows for the overall statistic and per-bucket statistics.
 An undeclared module returns null capabilities. Empty capabilities explicitly
 declare no metrics. A declared metric may still lack observations at runtime.
 
+Package 0.3.2 adds the unit `MPix/s` for `video.output_pixel_rate`. This
+counts millions of delivered pixels across every successful MP4 per second
+of generation wall time. It has no conversion to token or request rates.
+
 Package 0.3.1 adds the unit `cases/h`. A BFCL case can span multiple
 requests, so this unit has no conversion to request rate. Newly sealed BFCL
 catalogs declare `bfcl.passed_cases_per_hour`. Each completed point records

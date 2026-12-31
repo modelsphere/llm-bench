@@ -26,11 +26,11 @@ x-backend: &backend
     SECRET_KEY: ${SECRET_KEY:?set in .env}
     PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:?set in .env}
     BFCL_ARTIFACT_DIR: /var/lib/llmbench/bfcl
+    VIDEO_DOWNLOAD_BASE_URL: ${VIDEO_DOWNLOAD_BASE_URL:-}
     ROOT_PATH: /api
     ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8080}
   volumes:
-    # Fetched datasets (scripts/fetch_academic_datasets.py) and your own replay
-    # captures. The examples every module defaults to are inside the image.
+    # Fetched datasets, replay captures and the two generated video ZIPs.
     - ./dataset:/app/dataset:ro
     - bfcl_artifacts:/var/lib/llmbench/bfcl
 

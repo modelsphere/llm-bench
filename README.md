@@ -35,24 +35,29 @@ reported GPU count to scale supported legacy metrics to a common card count.
 Use the same three modules for different asynchronous JSON APIs. Configure
 [request templates and response mappings](docs/measurements.md#video-generation)
 when creating the benchmark. The endpoint and model come from the submission.
-Each sample runs serially from submission to the first valid video URL.
-The UI shows mean latency in seconds.
+The worker runs samples serially and reports mean latency for successful
+requests (seconds), success rate and output pixel throughput (MPix/s).
+It times generation locally, then reads the delivered MP4s with `ffprobe`.
 
 Phanmovie V3 examples for [text](benchmarks/phanmovie-v3.yaml),
 [frame pairs](benchmarks/phanmovie-frames-v1.yaml) and
-[references](benchmarks/phanmovie-msr-v1.yaml) use a typed content array.
-The [mock example](benchmarks/video-smoke-v1.yaml) uses a flat JSON request.
+[references](benchmarks/phanmovie-msr-v1.yaml) each use six samples.
+[Prepare the two image ZIPs](bench/examples/README.md#video-image-datasets)
+on shared storage before using the image examples. The single-prompt
+[mock example](benchmarks/video-smoke-v1.yaml) returns no playable MP4,
+so its pixel throughput is unavailable.
 
 ### Downloading generated videos
 
 Submission owners and admins can find **Generated videos** below the measurement
 points. LLMBench saves each URL in prompt order. The provider retains the files
-and controls their expiration. Downloads happen only on click, outside the timed run.
+and controls their expiration. The worker removes each temporary MP4 after inspection.
 
-For a cluster-only video server, set the backend's `VIDEO_DOWNLOAD_BASE_URL`
+For pixel throughput, set `VIDEO_DOWNLOAD_BASE_URL` on the API and worker
 to its trusted output directory, for example `http://router:8080/download/output/`.
-LLMBench streams MP4 files directly under that directory to the authenticated user.
-Other links open directly in the browser and must be reachable from the user's device.
+The API can also stream files directly under that directory to the authenticated user.
+Other links open in the browser. If any successful file cannot be measured,
+latency and success rate remain available.
 
 ## Quickstart — one machine, no GPU
 

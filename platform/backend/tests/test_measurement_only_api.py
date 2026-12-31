@@ -149,6 +149,11 @@ def test_video_templates_round_trip_and_seal(monkeypatch):
             assert yaml.safe_load(client.get(url + "/export").text)["modules"][0]["params"] == mod["params"]
             preview = client.post(base + "/metric-preview", json={"measurement_only": True, "modules": b["modules"]})
             assert preview.status_code == 200, preview.text
+            catalog = preview.json()["metric_catalog"]
+            assert {d["id"]: d["unit"] for d in catalog["definitions"]} == {
+                "e2e_latency": "ms", "success_rate": "ratio", "video.output_pixel_rate": "MPix/s",
+            }
+            assert catalog["instances"][0]["capabilities"][0]["statistics"] == ["mean"]
             sealed = client.put(url + "/seal", params={"expected_config_hash": b["config_hash"],
                                                        "expected_preview_digest": preview.json()["preview_digest"]})
             assert sealed.status_code == 200, sealed.text

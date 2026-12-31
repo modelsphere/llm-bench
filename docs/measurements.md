@@ -102,15 +102,39 @@ Keep secrets out of this public configuration. Supply the API key at submission.
 
 Submit the service base URL and model name after sealing and activating the
 benchmark. **Test connection** calls `/health` by default. Samples run serially.
-Latency includes submission through the first valid URL. Reading the ZIP,
-encoding images and downloading videos are outside the timed interval.
+The worker measures all three metrics locally. The generation API supplies
+task IDs, status and output links. Request options and response metadata
+never supply dimensions, frame counts or timing.
+
+| Metric | Population and time interval |
+|---|---|
+| Mean latency (`e2e_latency`, `mean`) | Average over successful requests, from submission after encoding to the first valid video URL. Stored in ms and displayed in seconds. |
+| Success rate (`success_rate`) | Successful generations divided by attempted generations. Polls and poll retries do not count as new attempts. |
+| Output pixel throughput (`video.output_pixel_rate`) | Sum of width × height × actual frames across successful MP4s, divided by 1,000,000 and by elapsed seconds from the first submission to the last outcome. The window includes failures and timeouts. |
+
+The worker continues after a failed generation, timeout or invalid video URL.
+If all attempts fail, the point fails with `all_requests_failed` and reports
+only a zero success rate. Authentication errors, invalid configuration,
+dataset errors and cancellation stop the batch without aggregate readings.
+
+Set `VIDEO_DOWNLOAD_BASE_URL` on both the worker and API to the trusted
+output directory, e.g. `http://router:8080/download/output/`. Use the Compose
+environment or Helm `app.extraEnv`. After generation, the worker downloads
+only direct MP4 filenames in that directory, without query strings, redirects
+or generation credentials. Each download is limited to 512 MiB and 60 seconds.
+The worker runs `ffprobe` on each local file (120 seconds maximum), counting
+decoded frames if the container lacks a reliable count. Both steps are
+outside the measurement window. Any missing or unreadable successful file
+leaves throughput null with `insufficient_coverage`. Latency and success rate
+are unaffected. Compare runs using the same inputs and output settings.
 
 The Phanmovie V3 [text](../benchmarks/phanmovie-v3.yaml),
 [frame pair](../benchmarks/phanmovie-frames-v1.yaml) and
-[MSR](../benchmarks/phanmovie-msr-v1.yaml) examples use the same modules.
+[MSR](../benchmarks/phanmovie-msr-v1.yaml) examples each run six samples.
 For those examples, use the server root without `/v1` and model `phan-m1`.
-When upgrading a preview deployment, import the new definitions under
-unused slugs and seal them. Historical submissions retain their video links.
+Let queued jobs finish before updating the worker image. Import the new
+definitions under unused slugs and seal them. Historical submissions retain
+their original measurements and links.
 
 ## Interpret a result
 

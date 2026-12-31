@@ -14,6 +14,19 @@ from bench.modules.base import BenchmarkCancelled, EndpointConfig
 from bench.modules.catalog import build_catalog
 
 
+@pytest.fixture(autouse=True)
+def no_trusted_directory(monkeypatch):
+    monkeypatch.delenv("VIDEO_DOWNLOAD_BASE_URL", raising=False)
+
+
+def assert_unavailable_pixels(point, mean, ratio):
+    latency, success, pixels = point.readings
+    assert point.status == "completed"
+    assert (latency.id, latency.stat, latency.value) == ("e2e_latency", "mean", mean)
+    assert (success.id, success.value) == ("success_rate", ratio)
+    assert (pixels.id, pixels.value, pixels.reason) == ("video.output_pixel_rate", None, "insufficient_coverage")
+
+
 @pytest.mark.integration
 def test_video_smoke_benchmark(mock_endpoint, tmp_path):
     path = Path(__file__).resolve().parents[2] / "benchmarks/video-smoke-v1.yaml"
@@ -28,8 +41,7 @@ def test_video_smoke_benchmark(mock_endpoint, tmp_path):
     (latency,) = result.metrics["e2e_ms"]
     assert latency >= params.poll_interval * 1000
     (point,) = module.measurement_provider(params, result).points
-    (reading,) = point.readings
-    assert (reading.id, reading.stat, reading.value) == ("e2e_latency", "mean", latency)
+    assert_unavailable_pixels(point, latency, 1)
 
 
 def run_video(monkeypatch, tmp_path, handler, **config):
@@ -37,14 +49,21 @@ def run_video(monkeypatch, tmp_path, handler, **config):
     monkeypatch.setattr(httpx, "Client", client)
     module = get_module("perf_video_t2v")()
     endpoint = EndpointConfig("https://example.test/v1", "t2v", "test-key")
+    config.setdefault("dataset_path", "bench/examples/video.jsonl")
     return module.run(endpoint, module.ParamsSchema(**config), str(tmp_path))
 
 
-def test_phanmovie_v3_contract(monkeypatch, tmp_path):
+def single_prompt_phanmovie(poll_interval):
     spec = yaml.safe_load((Path(__file__).resolve().parents[2] / "benchmarks/phanmovie-v3.yaml").read_text())
     (entry,) = spec["modules"]
     module = get_module(entry["module_name"])()
-    params = module.ParamsSchema(**{**entry["params"], "poll_interval": 0.001})
+    params = module.ParamsSchema(**{**entry["params"], "dataset_path": "bench/examples/video.jsonl",
+                                    "poll_interval": poll_interval})
+    return module, params
+
+
+def test_phanmovie_v3_contract(monkeypatch, tmp_path):
+    module, params = single_prompt_phanmovie(0.001)
     tasks = "/api/v3/contents/generations/tasks"
     calls = []
 
@@ -66,8 +85,7 @@ def test_phanmovie_v3_contract(monkeypatch, tmp_path):
     assert not result.error, result.error
     assert calls == [("POST", tasks), ("GET", tasks + "/vid_123"), ("GET", tasks + "/vid_123")]
     assert result.video_urls == ["https://cdn.test/v.mp4"]
-    (reading,) = module.measurement_provider(params, result).points[0].readings
-    assert (reading.id, reading.stat) == ("e2e_latency", "mean")
+    assert_unavailable_pixels(module.measurement_provider(params, result).points[0], result.metrics["e2e_ms"][0], 1)
 
 
 def test_phanmovie_recovers_from_disconnected_poll(tmp_path):
@@ -102,11 +120,9 @@ def test_phanmovie_recovers_from_disconnected_poll(tmp_path):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            spec = yaml.safe_load((Path(__file__).resolve().parents[2] / "benchmarks/phanmovie-v3.yaml").read_text())
-            entry, = spec["modules"]
-            module = get_module(entry["module_name"])()
+            module, params = single_prompt_phanmovie(0.01)
             endpoint = EndpointConfig(f"http://127.0.0.1:{server.server_port}", "phan-m1")
-            result = module.run(endpoint, module.ParamsSchema(**{**entry["params"], "poll_interval": 0.01}), str(tmp_path))
+            result = module.run(endpoint, params, str(tmp_path))
         finally:
             server.shutdown()
             thread.join()
@@ -139,8 +155,35 @@ def test_video_retries_only_transient_poll_errors(monkeypatch, tmp_path, failure
         raise httpx.ReadTimeout("timeout")
 
     result = run_video(monkeypatch, tmp_path, handle, poll_interval=0.001)
-    assert result.error and not result.metrics
+    assert result.error
+    if failure == "unauthorized":
+        assert not result.metrics
+    else:
+        assert result.metrics["attempted_requests"] == result.metrics["error_requests"] == 1
+        assert result.metrics["uptime"] == 0
     assert calls == expected
+
+
+@pytest.mark.parametrize("code", [401, 403, 404, 405])
+def test_endpoint_error_aborts_remaining_samples(monkeypatch, tmp_path, code):
+    path = tmp_path / "samples.jsonl"
+    path.write_text('{"prompt":"test"}\n' * 3)
+    calls = []
+
+    def handle(request):
+        calls.append(request.method)
+        if len(calls) == 1:
+            return httpx.Response(202, json={"id": "job"})
+        if len(calls) == 2:
+            return httpx.Response(200, json={"status": "completed", "url": "https://cdn.test/ok.mp4"})
+        return httpx.Response(code)
+
+    result = run_video(monkeypatch, tmp_path, handle, dataset_path=str(path))
+    assert calls == ["POST", "GET", "POST"]
+    assert f"HTTP {code}" in result.error
+    assert result.video_urls == ["https://cdn.test/ok.mp4"]
+    assert list(result.metrics) == ["e2e_ms"]
+    assert perf_video.PerfVideoModule.measurement_provider(None, result) is None
 
 
 @pytest.mark.parametrize("cancelled", [True, False])
@@ -168,7 +211,7 @@ def test_poll_retry_respects_original_deadline_and_cancellation(monkeypatch, can
         httpx.Client(base_url="https://example.test", transport=httpx.MockTransport(handle)) as client,
         pytest.raises(BenchmarkCancelled if cancelled else TimeoutError),
     ):
-        perf_video._generate(client, {}, perf_video.PerfVideoParams(request_timeout=10), cancel)
+        perf_video._generate(client, b"{}", perf_video.PerfVideoParams(request_timeout=10), cancel)
     assert calls == ["POST", "GET"]
 
 
@@ -203,7 +246,10 @@ def test_serial_video_latency(monkeypatch, tmp_path):
     assert not result.error
     assert calls == [("POST", "/v1/jobs"), ("GET", "/v1/tasks/1"), ("GET", "/v1/tasks/1"),
                      ("POST", "/v1/jobs"), ("GET", "/v1/tasks/81")]
-    assert result.metrics == {"e2e_ms": [80000, 10000], "e2e_mean_ms": 45000}
+    assert result.metrics == {
+        "attempted_requests": 2, "successful_requests": 2, "error_requests": 0, "uptime": 1,
+        "e2e_ms": [80000, 10000], "e2e_mean_ms": 45000, "generation_wall_s": 90, "output_mpix_s": None,
+    }
     assert result.video_urls == ["https://cdn.test/80.mp4?sig=a%2Fb", "https://cdn.test/90.mp4?sig=a%2Fb"]
     assert "sig=" not in json.dumps(result.to_dict())
     module = get_module("perf_video_t2v")
@@ -212,7 +258,7 @@ def test_serial_video_latency(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("bad_url", ["javascript:bad", "https://user:password@cdn.test/x.mp4", "/relative"])
-def test_partial_video_results_keep_only_successful_links(monkeypatch, tmp_path, bad_url):
+def test_partial_video_results_keep_only_successful_links(monkeypatch, tmp_path, caplog, bad_url):
     path = tmp_path / "samples.jsonl"
     path.write_text('{"prompt":"first"}\n{"prompt":"second"}\n')
     urls = iter(["https://cdn.test/1.mp4", bad_url])
@@ -223,7 +269,10 @@ def test_partial_video_results_keep_only_successful_links(monkeypatch, tmp_path,
         return httpx.Response(200, json={"status": "completed", "url": next(urls)})
 
     result = run_video(monkeypatch, tmp_path, handle, dataset_path=str(path))
-    assert "line 2" in result.error and bad_url not in result.error
+    assert not result.error
+    assert "line 2" in caplog.text and bad_url not in caplog.text
+    assert result.metrics["uptime"] == 0.5
+    assert result.metrics["e2e_mean_ms"] == result.metrics["e2e_ms"][0]
     assert result.video_urls == ["https://cdn.test/1.mp4"]
     assert len(result.metrics["e2e_ms"]) == 1
 
@@ -246,7 +295,14 @@ def test_failed_missing_url_or_timed_out(monkeypatch, tmp_path, status, message)
         return httpx.Response(200, json={"status": status})
 
     result = run_video(monkeypatch, tmp_path, handle, request_timeout=0.02)
-    assert "line 1" in result.error and message in result.error and not result.metrics
+    assert "line 1" in result.error and message in result.error
+    assert result.metrics["uptime"] == 0
+    assert "e2e_mean_ms" not in result.metrics and "output_mpix_s" not in result.metrics
+    module = get_module("perf_video_t2v")
+    point, = module.measurement_provider(module.ParamsSchema(), result).points
+    assert (point.status, point.reason) == ("failed", "all_requests_failed")
+    reading, = point.readings
+    assert (reading.id, reading.value) == ("success_rate", 0)
 
 
 @pytest.mark.parametrize("status", [502, 503, 504])

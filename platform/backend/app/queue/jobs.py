@@ -1264,6 +1264,7 @@ def _run_module_loop(
     from app.queue.log_capture import checkpoint_worker_log
 
     from app.core.measurements import measurement_only
+    from app.schemas.benchmarks import VideoPreflightParams
 
     only = measurement_only(submission)
     scan_requested = (submission.extra_params or {}).get("bfcl_concurrency_grid") or any(
@@ -1443,12 +1444,15 @@ def _run_module_loop(
             # attributes usable afterwards, so this costs nothing.
             session.commit()
             run_endpoint = endpoint
-            if module_name == "bfcl_v4" or only:
+            if module_name == "bfcl_v4" or only or module_name in VideoPreflightParams.MODULES:
                 context = {"submission_id": submission.id, "module_run_id": run.id}
                 if only:
                     context["measurement_only"] = True
-                else:
+                elif module_name == "bfcl_v4":
                     context["metric_configs"] = bfcl_configs or []
+                if module_name in VideoPreflightParams.MODULES:
+                    # Only the operator can set the worker's allowed download directory.
+                    context["video_download_base_url"] = settings.VIDEO_DOWNLOAD_BASE_URL
                 run_endpoint = replace(endpoint, run_context=context)
             try:
                 result = module_cls().run(

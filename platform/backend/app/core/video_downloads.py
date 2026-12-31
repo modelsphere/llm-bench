@@ -1,8 +1,6 @@
 """Serve private video results from an operator-configured internal directory."""
 from __future__ import annotations
 
-import re
-
 import httpx
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -11,12 +9,9 @@ from app.core.config import settings
 
 
 def proxy_filename(url: str) -> str | None:
-    # A submission endpoint is user-supplied. Never let it choose a backend fetch target.
-    base = settings.VIDEO_DOWNLOAD_BASE_URL.rstrip("/") + "/"
-    if not base.startswith(("http://", "https://")) or not url.startswith(base):
-        return None
-    name = url[len(base):]
-    return name if re.fullmatch(r"[A-Za-z0-9_-]{1,240}\.mp4", name) else None
+    from bench.modules.video_output import trusted_filename
+
+    return trusted_filename(url, settings.VIDEO_DOWNLOAD_BASE_URL)
 
 
 async def stream_video(url: str) -> StreamingResponse:

@@ -99,8 +99,8 @@ def run(monkeypatch, tmp_path, mode, handler, *, progress=lambda *_: None, cance
     cls = get_module(entry["module_name"])
     assert not cls.accepts_concurrency_override()
     params = cls.ParamsSchema(**entry["params"])
-    assert params.dataset_path == cls.ParamsSchema().dataset_path
-    params.dataset_path = str(tmp_path / Path(params.dataset_path).name)
+    monkeypatch.delenv("VIDEO_DOWNLOAD_BASE_URL", raising=False)
+    params.dataset_path = str(tmp_path / ("first-last-v1.zip" if mode == "frames" else "msr-v1.zip"))
     monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handler)))
     return cls().run(EndpointConfig("https://example.test", model), params, str(tmp_path), progress, cancel)
 
@@ -146,11 +146,16 @@ def test_timing_and_serial_requests(tmp_path, inputs, monkeypatch, mode):
     result = run(monkeypatch, tmp_path, mode, handler, progress=lambda x, _: progress.append(x))
     assert not result.error, result.error
     assert progress == [1] and requests == ["POST", "GET"] and clock[0] == 24
-    assert result.metrics == {"e2e_mean_ms": 4000, "e2e_ms": [4000]}
+    assert result.metrics == {
+        "e2e_mean_ms": 4000, "e2e_ms": [4000], "generation_wall_s": 4, "output_mpix_s": None,
+        "attempted_requests": 1, "successful_requests": 1, "error_requests": 0, "uptime": 1,
+    }
     assert result.video_urls == ["https://cdn.test/a.mp4"]
     module = get_module("perf_video_flf2v" if mode == "frames" else "perf_video_r2v")
     point, = module.measurement_provider(module.ParamsSchema(), result).points
-    assert point.readings[0].value == 4000
+    assert [(r.id, r.value) for r in point.readings] == [
+        ("e2e_latency", 4000), ("success_rate", 1), ("video.output_pixel_rate", None),
+    ]
 
 
 def test_msr_subject_order_and_background_control(monkeypatch, inputs, tmp_path):
@@ -179,7 +184,9 @@ def test_msr_subject_order_and_background_control(monkeypatch, inputs, tmp_path)
     assert bodies[0]["content"][0]["text"] == rows[0]["prompt"]
     assert [i["image_url"]["url"] for i in bodies[0]["content"][1:]] == inputs[::-1]
     assert bodies[2]["content"][1]["role"] == "background_image"
-    assert result.metrics == {"e2e_ms": [1000, 2000, 3000], "e2e_mean_ms": 2000}
+    assert result.metrics["e2e_ms"] == [1000, 2000, 3000]
+    assert result.metrics["e2e_mean_ms"] == 2000
+    assert result.metrics["generation_wall_s"] == 6 and result.metrics["uptime"] == 1
     assert result.video_urls == [f"https://cdn.test/{i}.mp4" for i in (1, 2, 3)]
     assert 0 < progress[0] < progress[1] < progress[2] == 1
 
@@ -234,8 +241,11 @@ def test_frames_file_then_inline_poll_retry_and_timeout(monkeypatch, tmp_path, i
     monkeypatch.setattr(cancel, "wait", lambda _: None)
     result = run(monkeypatch, tmp_path, "frames", handler, cancel=cancel)
     assert requests == ["POST", "GET", "GET", "POST", "GET"]
-    assert "line 2: Video generation timed out" in result.error
-    assert result.metrics == {"e2e_ms": [135000]}
+    assert not result.error
+    assert result.metrics == {
+        "e2e_ms": [135000], "e2e_mean_ms": 135000, "generation_wall_s": 738, "output_mpix_s": None,
+        "attempted_requests": 2, "successful_requests": 1, "error_requests": 1, "uptime": 0.5,
+    }
     assert result.video_urls == ["https://cdn.test/a.mp4"]
 
 

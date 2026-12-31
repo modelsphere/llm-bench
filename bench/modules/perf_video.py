@@ -1,4 +1,4 @@
-"""Measure async video generation requests serially, stopping at the first result URL."""
+"""Measure serial video requests, then inspect the delivered MP4s outside the timed window."""
 
 import json
 import logging
@@ -24,10 +24,12 @@ from bench.modules.base import (
 )
 from bench.modules.point_metrics import reading, single_point
 from bench.modules.video_dataset import MAX_REQUEST_BYTES, Encoding, Mode, video_samples
+from bench.modules.video_output import output_pixels
 from bench.modules.video_template import request_body, status_body, validate_template
 
 logger = logging.getLogger(__name__)
 _POLL_RETRIES = 2
+_PIXEL_RATE = "video.output_pixel_rate"
 
 
 def _video_client(endpoint):
@@ -125,12 +127,20 @@ def _field(data, path):
     return data
 
 
-def _generate(client, body, params, cancel):
+def _encode_request(body):
     # Serialize exactly once, before timing. The byte limit includes the template
     # and any data URI prefixes, not only the encoded image data.
     payload = json.dumps(body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
     if len(payload) > MAX_REQUEST_BYTES:
         raise ValueError("encoded request exceeds 32 MiB")
+    return payload
+
+
+class _VideoConfigError(ValueError):
+    """A request cannot succeed with the current endpoint settings."""
+
+
+def _generate(client, payload, params, cancel):
     start = monotonic()
 
     def elapsed():
@@ -151,6 +161,8 @@ def _generate(client, body, params, cancel):
     # A lost response to POST does not mean the server didn't create a job.
     response = client.post(params.submit_path, content=payload, headers={"Content-Type": "application/json"},
                            timeout=http_timeout())
+    if response.status_code == 404:
+        raise _VideoConfigError("HTTP 404 on submit")
     task_id = _field(response.raise_for_status().json(), params.task_id_field)
     path = params.status_path.replace("{id}", quote(str(task_id), safe=""))
     query = status_body(params.status_template, task_id) if params.status_template else None
@@ -180,7 +192,10 @@ def _generate(client, body, params, cancel):
             raise ValueError(f"Video task {status}")
         if status == params.success_status:
             raw_url = str(_field(data, params.video_url_field))
-            url = httpx.URL(raw_url)
+            try:
+                url = httpx.URL(raw_url)
+            except httpx.InvalidURL:
+                raise ValueError("Invalid video URL") from None
             if url.scheme not in ("http", "https") or not url.host or url.userinfo or "\\" in raw_url:
                 raise ValueError("Invalid video URL")
             return elapsed() * 1000, raw_url
@@ -193,34 +208,71 @@ def _partial_video_result(latencies, urls, error):
                         metrics={"e2e_ms": latencies} if latencies else {})
 
 
+def _request_error(exc):
+    # Never copy request URLs, authorization headers or a response body into
+    # the worker log, error summary or progress events.
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, (httpx.HTTPError, httpx.InvalidURL, json.JSONDecodeError)):
+        return type(exc).__name__
+    return str(exc)
+
+
 class PerfVideoModule(TestModule):
     name = "perf_video_t2v"
     measurement_sources = tuple(Path(__file__).with_name(name) for name in (
-        "video_dataset.py", "video_template.py",
+        "video_dataset.py", "video_template.py", "video_output.py", "point_metrics.py",
     ))
-    display_name = "Text-to-Video Latency"
-    description = "Submit JSONL prompts sequentially and time each until a video URL is returned."
+    display_name = "Text-to-Video"
+    description = "Measure serial prompt latency, success rate and delivered video pixels per second."
     ParamsSchema = PerfVideoParams
+    metric_namespace = "video"
+    metric_definitions = (dict(
+        id=_PIXEL_RATE, name="Output pixel throughput", type="float", unit="MPix/s",
+        category="throughput", direction="higher", min=0,
+        description="Million output pixels from all successful MP4s per generation wall second, "
+                    "including failed attempts and excluding downloads and inspection.",
+    ),)
     metrics_descriptors: ClassVar[list[MetricDescriptor]] = [
-        MetricDescriptor("e2e_mean_ms", "Mean video latency", "ms", higher_is_better=False)
+        MetricDescriptor("e2e_mean_ms", "Mean video latency", "ms", higher_is_better=False),
+        MetricDescriptor("uptime", "Request success rate", "%"),
+        MetricDescriptor("output_mpix_s", "Output pixel throughput", "MPix/s"),
     ]
-    default_metric_configs: ClassVar[list[MetricConfig]] = [MetricConfig("e2e_mean_ms")]
+    default_metric_configs: ClassVar[list[MetricConfig]] = [
+        MetricConfig("e2e_mean_ms"), MetricConfig("uptime"), MetricConfig("output_mpix_s"),
+    ]
 
     @staticmethod
     def metric_provider(params):
         from llm_metric_schema import ModuleMetrics
 
-        return ModuleMetrics(capabilities=[{"id": "e2e_latency", "statistics": ["mean"]}])
+        return ModuleMetrics(capabilities=[
+            {"id": "e2e_latency", "statistics": ["mean"]},
+            {"id": "success_rate"},
+            {"id": _PIXEL_RATE},
+        ])
 
     @staticmethod
     def measurement_provider(params, result):
-        if not result.error:
-            return single_point({}, [reading("e2e_latency", result.metrics["e2e_mean_ms"], stat="mean")])
+        raw = result.metrics
+        if result.error:
+            # Interrupted batches and setup errors provide no whole-batch result.
+            if raw.get("attempted_requests") and raw.get("successful_requests") == 0:
+                return single_point({}, [reading("success_rate", 0)], failure="all_requests_failed")
+            return None
+        return single_point({}, [
+            reading("e2e_latency", raw["e2e_mean_ms"], stat="mean"),
+            reading("success_rate", raw["uptime"]),
+            reading(_PIXEL_RATE, raw["output_mpix_s"],
+                    missing="insufficient_coverage" if raw["output_mpix_s"] is None else None),
+        ])
 
     def run(self, endpoint, params, output_dir, progress_cb=_noop_progress, cancel_event=None):
         path = Path(__file__).resolve().parents[2] / params.dataset_path
         cancel = cancel_event or Event()
         latencies, urls = [], []
+        attempted = 0
+        first_error = None
         where = params.dataset_path
         try:
             samples = video_samples(
@@ -234,29 +286,59 @@ class PerfVideoModule(TestModule):
                         raise BenchmarkCancelled()
                     where = f"line {sample.line_no}"
                     body = request_body(params.request_template, params.mode, sample, endpoint.model)
-                    latency, url = _generate(client, body, params, cancel)
-                    latencies.append(latency)
-                    urls.append(url)
-                    progress_cb(sample.progress, f"Video {len(urls)}: {latency / 1000:.2f} s")
+                    payload = _encode_request(body)
+                    if not attempted:
+                        start = monotonic()
+                    attempted += 1
+                    try:
+                        latency, url = _generate(client, payload, params, cancel)
+                    except (_VideoConfigError, httpx.UnsupportedProtocol, httpx.LocalProtocolError):
+                        raise
+                    except (TimeoutError, ValueError, httpx.HTTPError) as exc:
+                        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403, 405):
+                            raise
+                        message = f"Video {where}: {_request_error(exc)}"
+                        first_error = first_error or message
+                        logger.warning("%s", message)
+                    else:
+                        latencies.append(latency)
+                        urls.append(url)
+                        message = f"Video {attempted}: {latency / 1000:.2f} s"
+                    wall_s = monotonic() - start
+                    progress_cb(sample.progress, message)
                     where = params.dataset_path
+            if cancel.is_set():
+                raise BenchmarkCancelled()
+            if not attempted:
+                raise ValueError("Empty video dataset")
+            metrics = dict(attempted_requests=attempted, successful_requests=len(urls),
+                           error_requests=attempted - len(urls), uptime=len(urls) / attempted,
+                           generation_wall_s=wall_s, e2e_ms=latencies)
+            if not urls:
+                return ModuleResult(metrics=metrics, error=f"All video requests failed. {first_error}")
+            metrics["e2e_mean_ms"] = fmean(latencies)
+            pixels = output_pixels(urls, cancel, endpoint.run_context.get("video_download_base_url"))
+            if cancel.is_set():
+                raise BenchmarkCancelled()
+            metrics["output_mpix_s"] = pixels / 1_000_000 / wall_s if pixels is not None and wall_s > 0 else None
+            return ModuleResult(metrics=metrics, video_urls=urls)
         except BenchmarkCancelled as exc:
             exc.partial_result = _partial_video_result(latencies, urls, "Canceled")
             raise
         except (OSError, EOFError, ValueError, zipfile.BadZipFile, NotImplementedError, zlib.error,
                 httpx.HTTPError, httpx.InvalidURL) as exc:
-            return _partial_video_result(latencies, urls, f"Video {where}: {exc}")
-        return ModuleResult(metrics={"e2e_mean_ms": fmean(latencies), "e2e_ms": latencies}, video_urls=urls)
+            return _partial_video_result(latencies, urls, f"Video {where}: {_request_error(exc)}")
 
 
 class FirstLastFrameVideoModule(PerfVideoModule):
     name = "perf_video_flf2v"
     display_name = "First & Last Frames to Video"
-    description = "Submit frame pairs from a ZIP and measure time to the first video URL."
+    description = "Measure latency, success rate and output pixel throughput for frame pairs from a ZIP."
     ParamsSchema = FirstLastFrameParams
 
 
 class ReferenceVideoModule(PerfVideoModule):
     name = "perf_video_r2v"
     display_name = "Reference Images to Video"
-    description = "Submit ordered reference images and optional backgrounds from a ZIP."
+    description = "Measure latency, success rate and output pixel throughput for reference images from a ZIP."
     ParamsSchema = ReferenceVideoParams

@@ -98,6 +98,9 @@ def test_units_and_boundaries():
     assert convert(1.5, "s", "ms") == 1500
     assert convert(1, "percent", "ratio") == 0.01
     assert convert(12.5, "cases/h", "cases/h") == 12.5
+    assert convert(1.82, "MPix/s", "MPix/s") == 1.82
+    with pytest.raises(ValueError):
+        convert(1, "MPix/s", "token/s")
     with pytest.raises(ValueError):
         convert(1, "cases/h", "request/s")
     with pytest.raises(ValueError):

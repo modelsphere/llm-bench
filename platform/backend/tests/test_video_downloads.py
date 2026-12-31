@@ -13,11 +13,48 @@ from app.schemas.benchmarks import VideoPreflightParams
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from bench.modules import perf_video
 from bench.modules.base import ModuleResult
+from test_scan_measurements import exercise
 
 BASE = "http://router.local:8080/download/output/"
 URL = BASE + "vid_abc123.mp4"
 PATH = "/submissions/5/runs/7/videos/"
+
+
+@pytest.mark.parametrize("last_succeeds", [False, True])
+def test_video_measurement_and_private_links_share_one_run(monkeypatch, tmp_path, last_succeeds):
+    dataset = tmp_path / "prompts.jsonl"
+    dataset.write_text('{"prompt":"first"}\n{"prompt":"second"}\n')
+    clock = [0]
+
+    def generate(*args):
+        clock[0] += 1
+        if last_succeeds and clock[0] == 2:
+            return 1000, URL
+        raise TimeoutError("Video generation timed out")
+
+    monkeypatch.setattr(perf_video, "_generate", generate)
+    monkeypatch.setattr(perf_video, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(settings, "VIDEO_DOWNLOAD_BASE_URL", BASE)
+    inspect = MagicMock(return_value=3_640_000)
+    monkeypatch.setattr(perf_video, "output_pixels", inspect)
+    doc = exercise(monkeypatch, tmp_path, "perf_video_t2v", {"dataset_path": str(dataset)}, only=True)
+    run, = doc["runs"]
+    assert doc["score_total"] is doc["passed"] is run["score"] is run["passed"] is None
+    assert URL not in str(run["measurement"]) and URL not in str(run["metrics_json"])
+    point, = run["measurement"]["points"]
+    readings = {r["id"]: r["value"] for r in point["readings"]}
+    if last_succeeds:
+        assert inspect.call_args.args[2] == BASE
+        assert doc["status"] == run["status"] == "done"
+        assert run["videos"][0]["url"] == URL
+        assert readings == {"e2e_latency": 1000, "success_rate": 0.5, "video.output_pixel_rate": 1.82}
+    else:
+        inspect.assert_not_called()
+        assert doc["status"] == run["status"] == "failed"
+        assert point["reason"] == "all_requests_failed"
+        assert readings == {"success_rate": 0}
 
 
 @pytest.mark.parametrize("module", sorted(VideoPreflightParams.MODULES))

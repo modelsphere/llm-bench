@@ -10,7 +10,7 @@ modules:
     weight: 0
     order_index: 0
     params:
-      dataset_path: bench/examples/video.jsonl
+      dataset_path: bench/examples/video-v2.jsonl
       health_path: /health
       submit_path: /api/v3/contents/generations/tasks
       status_path: /api/v3/contents/generations/tasks/{id}
