@@ -82,15 +82,16 @@ def test_nest_level_metrics_groups_flat_suffix_keys():
         "ttft_p99_ms_c8": 1800.0,
         "output_tps_mean_c8": 210.5,
         "uptime_c16": 0.97,
-        "output_tps": 210.5,        # canonical — stays flat
-        "reported_concurrency": 8,  # canonical — stays flat
+        "output_tps_mean": 210.5,   # CLI summary — removed
+        "reported_concurrency": 8,  # CLI selection — removed
         "http_status_200": 42.0,    # no _c{N} suffix — stays flat
     }
     _nest_level_metrics(metrics)
     assert metrics["c8"] == {"ttft_p99_ms": 1800.0, "output_tps_mean": 210.5}
     assert metrics["c16"] == {"uptime": 0.97}
     assert "ttft_p99_ms_c8" not in metrics
-    assert metrics["output_tps"] == 210.5
+    assert "output_tps_mean" not in metrics
+    assert "reported_concurrency" not in metrics
     assert metrics["http_status_200"] == 42.0
 
 

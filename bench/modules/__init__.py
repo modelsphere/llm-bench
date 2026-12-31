@@ -89,7 +89,15 @@ for _module in (PerfGuidellmModule, PerfGuidellmSweepModule):
     _module.metric_provider = staticmethod(describe_guidellm)
     _module.metric_definitions = GUIDE_DEFINITIONS
     _module.measurement_provider = staticmethod(measure_guidellm)
+    _module.measurement_sources = (
+        _BENCH / "tests/b_realworld.py", _BENCH / "tests/base.py",
+        _BENCH.parent / "utils/bench_config.py", _BENCH.parent / "utils/guidellm_args.py",
+    )
 
+# Sweep shares the fixed-load runner and executes auto probes in a child process.
+PerfGuidellmSweepModule.measurement_sources += (
+    _BENCH / "modules/perf_guidellm.py", _BENCH / "probe_runner.py",
+)
 PerfGuidellmSweepModule.point_plan = staticmethod(plan_sweep)
 BFCLV4Module.point_plan = staticmethod(plan_bfcl)
 BFCLV4Module.metric_namespace = "bfcl"
@@ -101,6 +109,11 @@ BFCLV4Module.sealed_producer = staticmethod(bfcl_metrics.producer)
 ReplayModule.metric_provider = staticmethod(describe_replay)
 ReplayModule.metric_definitions = REPLAY_DEFINITIONS
 ReplayModule.measurement_provider = staticmethod(measure_replay)
+ReplayModule.measurement_sources = (
+    _POINT_HELPERS, _BENCH / "tests/functional/replay.py",
+    # Replay's judge shares the streaming and JSON response reader.
+    _BENCH / "tests/functional/fixed_request_probe.py",
+)
 
 MODULE_REGISTRY: Dict[str, Type[TestModule]] = {
     BFCLV4Module.name: BFCLV4Module,

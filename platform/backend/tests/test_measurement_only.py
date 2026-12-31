@@ -40,7 +40,11 @@ def managed_detail(monkeypatch, tmp_path, mode):
     if mode == "grid":
 
         def levels(*args, **kwargs):
-            return {f"{k}_c{c}": v for c in [1, 4] for k, v in guide(c, c == 1).items()}
+            raw = {f"{k}_c{c}": v for c in [1, 4] for k, v in guide(c, c == 1).items()}
+            # RealWorldTest also promotes a CLI summary before the platform sees it.
+            raw.update(reported_concurrency=1, ttft_p99_ms=100, output_tps_mean=50,
+                       uptime=1.0, http_status_200=40)
+            return raw
 
         return exercise(
             monkeypatch,
@@ -91,6 +95,8 @@ def test_no_native_judgment(monkeypatch, tmp_path, mode):
         }.get(mode)
     elif mode == "grid":
         assert [p["axes"]["concurrency"] for p in points] == [1, 4]
+        assert set(raw) == {"c1", "c4", "http_status_200"}
+        assert raw["http_status_200"] == 40 and raw["c1"]["ttft_p99_ms"] == 100
     else:
         assert [p["axes"]["case_concurrency"] for p in points] == (
             [1, 3] if mode == "cancel" else [1, 3, 8]

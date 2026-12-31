@@ -124,6 +124,8 @@ from bench.modules.base import (
 from bench.modules.perf_guidellm import (
     _EMPTY_WINDOW_ERROR,
     PerfGuidellmModule,
+    ProcessorReference,
+    SyntheticDatasetPath,
     _GuidellmBudgetMixin,
     run_guidellm_load,
 )
@@ -248,19 +250,13 @@ class PerfGuidellmSweepParams(BaseModel):
     )
     request_timeout: float = Field(default=120.0, ge=1.0, le=86400.0, description="Per-request timeout in seconds")
     warmup_seconds: float = Field(default=30.0, ge=0.0, le=86400.0, description="Warmup duration per concurrency level in seconds")
-    dataset_path: Optional[str] = Field(
+    dataset_path: SyntheticDatasetPath = Field(
         default=None,
-        json_schema_extra={"x-hidden": True},
-        description=(
-            "DEPRECATED and unused — file-backed datasets (ShareGPT) are no "
-            "longer supported; every run uses synthetic random tokens. Kept "
-            "only so configs saved earlier still load, and hidden in the admin "
-            "form. A run whose config still carries a path fails with a "
-            "message telling you to clear it."
-        ),
+        json_schema_extra={"x-visible-when-set": True},
+        description="Legacy field. Leave blank for synthetic tokens.",
     )
-    processor_path: Optional[str] = Field(
-        default=None,
+    processor_path: ProcessorReference = Field(
+        default=None, validate_default=True,
         description=(
             "Tokenizer/processor directory for accurate token counts. "
             "Relative paths resolve against the project root (e.g. "
@@ -1163,9 +1159,14 @@ def _nest_level_metrics(metrics: dict) -> None:
     `ttft_p99_ms_c8` → metrics["c8"]["ttft_p99_ms"]. The flat suffixed keys are
     removed; MetricConfig rules address the nested values with dotted keys
     ("c8.ttft_p99_ms") which the evaluator and frontend both resolve."""
+    # RealWorldTest also copies one level to flat keys for the CLI. Discard
+    # that entire summary before native selection or measurement-only output.
+    # Keep run-wide diagnostics such as http_status_200.
+    metrics.pop("reported_concurrency", None)
     for key in [k for k in metrics if _LEVEL_KEY_RE.search(k)]:
         m = _LEVEL_KEY_RE.search(key)
         base = key[: m.start()]
+        metrics.pop(base, None)
         metrics.setdefault(f"c{m.group(1)}", {})[base] = metrics.pop(key)
 
 
@@ -1324,9 +1325,8 @@ _UNPROMOTED_LEVEL_KEYS = {
 
 
 def _promote_canonical(metrics: dict, level: int, p: "PerfGuidellmSweepParams") -> None:
-    """Copy the chosen level's metrics to flat top-level keys (overwriting the
-    legacy promotion RealWorldTest did with its hardcoded REDLINES — the
-    param-driven selection here is authoritative), plus the input_tps/output_tps
+    """Copy the chosen level's metrics to flat top-level keys,
+    plus the input_tps/output_tps
     aliases the default score terms use, the chosen level, and whether it meets
     the configured SLOs."""
     level_metrics = metrics[f"c{level}"]

@@ -55,8 +55,22 @@ app:
       value: /app/dataset/tokenizers/my-model
 ```
 
-A module's `processor_path` parameter overrides both. A Hugging Face repo id
-works there too; it is downloaded at first use, through `HF_ENDPOINT` if set.
+The module's `processor_path` overrides the deployment default. A Hugging Face
+repository ID such as `org/model` also works. The first run downloads that
+tokenizer through `HF_ENDPOINT` if configured.
+
+GuideLLM captures the tokenizer reference when LLMBench expands the benchmark
+definition. Keep the API and workers on the same configuration and mount the
+selected tokenizer on every worker. A missing tokenizer directory stops the
+run. Use versioned, immutable directories to keep the tokenizer contents stable.
+
+Fixed concurrency, grid and auto use synthetic tokens. Clear any legacy
+`dataset_path` before saving or submitting a benchmark. The standalone CLI's
+`REALWORLD_*` settings do not affect platform runs.
+
+Before upgrading the GuideLLM implementation, drain queued work. Recreate and
+seal affected definitions against the new code before scheduling new runs.
+Historical reports retain their original inputs and results.
 
 ## Verify the running release
 

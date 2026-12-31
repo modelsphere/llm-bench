@@ -3,10 +3,9 @@ Correctness under stress: Long Output / Truncation Detection
 
 Purpose : Verify the service can generate up to 64k tokens without truncation.
 Method  : Send `concurrency` streaming requests concurrently (input=50 tokens,
-          max_tokens=OUTPUT_TOKENS). The native report counts request errors
-          and outputs shorter than the token threshold as truncated. Both
-          "length" and "stop" can meet the target. Only confirmed final usage
-          contributes to the separate length evidence.
+          max_tokens=OUTPUT_TOKENS). The native report counts request errors,
+          unknown lengths and short outputs as misses. Both "length" and
+          "stop" can meet the target. Only final usage establishes length.
 
 Pass condition: truncation_rate <= TRUNCATION_RATE_THRESHOLD (default 0.0, i.e. none)
 """
@@ -16,7 +15,7 @@ import json
 import os
 import threading
 import time
-from traceback import format_exc
+from collections import Counter
 from typing import Dict, List, Optional
 
 import requests
@@ -110,38 +109,48 @@ class LongOutputTest(BaseTest):
                     break
                 t.join(timeout=0.5)
             if self.cancel_event is not None and self.cancel_event.is_set():
+                # A blocked socket can take until its configured timeout. Bound
+                # the cancellation drain once for the group, not once per user.
+                drain_deadline = time.monotonic() + 1.0
                 for remaining in threads:
                     if remaining.is_alive():
-                        remaining.join(timeout=1.0)
+                        remaining.join(timeout=max(0, drain_deadline - time.monotonic()))
                 break
         elapsed = time.monotonic() - t0
 
         # A late thread can still replace its slot after cancellation.
         results = list(results)
         total = len(results)
+        interrupted = bool(self.cancel_event is not None and self.cancel_event.is_set())
         errors = sum(1 for r in results if r.get("error"))
-        truncated = sum(1 for r in results if r.get("truncated"))
-        passed_count = sum(1 for r in results if r.get("passed"))
-
-        truncation_rate = truncated / total if total > 0 else 1.0
-        passed = truncation_rate <= self.truncation_rate_threshold and errors == 0
-
-        output_token_counts = [r["output_tokens"] for r in results if "output_tokens" in r]
-        avg_output_tokens = sum(output_token_counts) / len(output_token_counts) if output_token_counts else 0.0
-
-        finish_reasons = [r.get("finish_reason") for r in results if r.get("finish_reason")]
-
-        # Preserve the native report, which also counts transport errors as
-        # truncated and falls back to chunk counts. Exact length evidence is
-        # independent of both choices.
+        finish_reasons = [r["finish_reason"] for r in results if r.get("finish_reason")]
         reported = [r["reported_tokens"] for r in results if r.get("reported_tokens") is not None]
         threshold = self._token_threshold
+        passed_count = sum(count >= threshold for count in reported)
+        truncated = total - passed_count
+        truncation_rate = truncated / total if total else 1.0
+        passed = (not interrupted and len(reported) == total
+                  and truncation_rate <= self.truncation_rate_threshold)
+        avg_output_tokens = (sum(reported) / len(reported)
+                             if reported and len(reported) == total - errors else None)
+        issues = Counter()
+        for row in results:
+            if not row:
+                issues["cancel_pending" if interrupted else "unfinished"] += 1
+            elif row.get("issue"):
+                issues[row["issue"]] += 1
+            elif row.get("error"):
+                issues["worker_error"] += 1
+            elif row.get("reported_tokens") is None:
+                issues["missing_final_usage"] += 1
         metrics = {
             "length_evidence": {
                 "reported_requests": len(reported),
                 "short_requests": sum(count < threshold for count in reported),
                 "reported_tokens": sum(reported),
-                "interrupted": bool(self.cancel_event is not None and self.cancel_event.is_set()),
+                "token_histogram": dict(Counter(str(n) for n in reported)),
+                "issues": dict(issues),
+                "interrupted": interrupted,
                 "finished_requests": sum(bool(r) for r in results),
             },
             "total_requests": total,
@@ -175,7 +184,7 @@ class LongOutputTest(BaseTest):
 
     def _run_one(self, idx: int, results: List[Dict]) -> None:
         if self.cancel_event is not None and self.cancel_event.is_set():
-            results[idx] = {"idx": idx, "error": "Canceled", "truncated": True, "passed": False}
+            results[idx] = {"idx": idx, "issue": "canceled", "truncated": True, "passed": False}
             return
 
         result: Dict = {}
@@ -200,9 +209,7 @@ class LongOutputTest(BaseTest):
 
         try:
             finish_reason: Optional[str] = None
-            output_tokens_usage: int = 0   # from usage chunk (authoritative if present)
             reported_tokens: Optional[int] = None
-            content_chunks: int = 0        # count of non-empty content chunks (fallback)
 
             with requests.Session() as session:
                 with session.post(
@@ -212,7 +219,9 @@ class LongOutputTest(BaseTest):
                     resp.raise_for_status()
                     for raw_line in resp.iter_lines():
                         if self.cancel_event is not None and self.cancel_event.is_set():
-                            break
+                            results[idx] = {"idx": idx, "issue": "canceled",
+                                            "truncated": True, "passed": False}
+                            return
                         if not raw_line:
                             continue
                         line = raw_line.decode("utf-8") if isinstance(raw_line, bytes) else raw_line
@@ -229,54 +238,41 @@ class LongOutputTest(BaseTest):
                         # Continuous usage can include intermediate snapshots. Only
                         # accept usage in the finish frame or a subsequent usage frame.
                         usage = chunk.get("usage")
-                        if usage and usage.get("completion_tokens"):
-                            output_tokens_usage = usage["completion_tokens"]
-
                         for choice in chunk.get("choices", []):
                             fr = choice.get("finish_reason")
-                            if fr:
-                                finish_reason = fr
-                            # Count non-empty content chunks as a token-count proxy
-                            delta = choice.get("delta") or {}
-                            if delta.get("content"):
-                                content_chunks += 1
-                            if delta or fr:
+                            if choice.get("delta") or fr:
                                 reported_tokens = None
+                                finish_reason = fr or None
                         if finish_reason and isinstance(usage, dict) and "completion_tokens" in usage:
                             count = usage["completion_tokens"]
                             reported_tokens = count if type(count) is int and count >= 0 else None
 
-            # Use usage count if available, otherwise fall back to chunk count.
-            # Chunk count underestimates real tokens (multi-token chunks on some
-            # servers) but is always better than 0.
-            output_tokens = output_tokens_usage if output_tokens_usage > 0 else content_chunks
-
-            # Truncation = output fell short of target.
-            # With min_tokens + ignore_eos the backend must keep generating until
-            # max_tokens; any shortfall means the backend truncated or doesn't
-            # support these params. finish_reason is NOT used here: "length" is the
-            # expected normal outcome (hit max_tokens cap = success), and "stop"
-            # with full token count is also fine.
-            threshold = self._token_threshold
-            truncated = output_tokens < threshold
-            if truncated:
-                logger.debug(
-                    "[%s] request %d: output_tokens=%d < threshold=%d (finish_reason=%r) — truncated",
-                    self.name, idx, output_tokens, threshold, finish_reason,
-                )
-
+            # Stream chunks do not correspond to tokenizer boundaries. Keep a
+            # measured zero distinct from missing final usage, even on a short reply.
+            truncated = reported_tokens is None or reported_tokens < self._token_threshold
             result = {
                 "idx": idx,
                 "finish_reason": finish_reason,
-                "output_tokens": output_tokens,
-                "reported_tokens": reported_tokens if finish_reason else None,
+                "output_tokens": reported_tokens,
+                "reported_tokens": reported_tokens,
                 "truncated": truncated,
                 "passed": not truncated,
             }
 
-        except Exception:
-            err = format_exc()
-            logger.warning("[%s] request %d error: %s", self.name, idx, err)
-            result = {"idx": idx, "error": err, "truncated": True, "passed": False}
+        except Exception as exc:
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                issue = "canceled"
+            elif isinstance(exc, requests.Timeout):
+                issue = "timeout"
+            elif isinstance(exc, requests.HTTPError):
+                issue = "http"
+            elif isinstance(exc, requests.RequestException):
+                issue = "transport"
+            else:
+                issue = "worker_error"
+            logger.warning("[%s] request %d failed: %s (%s)",
+                           self.name, idx, issue, type(exc).__name__)
+            result = {"idx": idx, "error": type(exc).__name__, "issue": issue,
+                      "truncated": True, "passed": False}
 
         results[idx] = result
