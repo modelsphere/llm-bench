@@ -5,9 +5,11 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
+from fastapi import HTTPException
 from llm_metric_schema import MetricCatalog, MetricRef, ModuleMeasurement
 
-from app.core.execution import SnapshotError, definition, submitted_modules
+from app.core.execution import SnapshotError, definition, definition_digest, submitted_modules
+from app.core.metric_catalog import snapshot
 from bench.modules import get_module
 from bench.modules.base import ModuleResult
 from bench.modules.catalog import build_catalog
@@ -81,6 +83,52 @@ def test_collector_is_pinned_only_on_new_seals(monkeypatch, tmp_path):
     with pytest.raises(SnapshotError, match="measurement implementation"):
         submitted_modules(sub, runs)
     assert definition(make_bench(("opencompass", AIME))) == legacy
+
+
+@pytest.mark.parametrize("layout", ["pre_catalog", "pre_versions", "no_producer"])
+@pytest.mark.parametrize("tasks", [None, ["gpqa_diamond"], ["gpqa_diamond", "ifeval"], ["ifeval"]])
+def test_unversioned_opencompass_pins_only_gpqa(monkeypatch, tmp_path, layout, tasks):
+    params = {} if tasks is None else {"selected_benchmarks": tasks}
+    bench = make_bench(("opencompass", params))
+    if layout != "pre_catalog":
+        catalog = snapshot(bench.modules)
+        if layout == "pre_versions":
+            del catalog["measurement_versions"]
+        else:
+            catalog["measurement_versions"] = [None]
+        bench.metric_catalog_json = catalog
+
+    # A legacy API covered only the module wrapper. Keep both its seal and its
+    # queued snapshot to exercise the API and the worker independently.
+    with monkeypatch.context() as old:
+        old.setattr(MODULE, "measurement_sources", ())
+        bench.sealed_digest = definition_digest(definition(bench))
+        sub, runs = submit(old, bench)
+
+    if tasks == ["ifeval"]:
+        assert definition_digest(definition(bench)) == bench.sealed_digest
+        assert submitted_modules(sub, runs)[0].measurement_binding is None
+        return
+    with pytest.raises(HTTPException) as exc:
+        submit(monkeypatch, bench)
+    assert exc.value.status_code == 409
+    with pytest.raises(SnapshotError, match="module implementation"):
+        submitted_modules(sub, runs)
+
+    # The shared file's content must stay pinned on subsequent changes too.
+    bench.sealed_digest = definition_digest(definition(bench))
+    current, runs = submit(monkeypatch, bench)
+    assert submitted_modules(current, runs)[0].measurement_binding is None
+    with monkeypatch.context() as old:
+        old.setattr(MODULE, "measurement_sources", ())
+        with pytest.raises(SnapshotError, match="module implementation"):
+            submitted_modules(current, runs)
+    changed = tmp_path / "changed.py"
+    changed.write_text("# changed grading")
+    monkeypatch.setattr(MODULE, "measurement_sources", (changed,))
+    assert definition_digest(definition(bench)) != bench.sealed_digest
+    with pytest.raises(SnapshotError, match="module implementation"):
+        submitted_modules(current, runs)
 
 
 def response(answer, mode):
