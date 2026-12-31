@@ -1264,6 +1264,7 @@ def _run_module_loop(
     from app.queue.log_capture import checkpoint_worker_log
 
     from app.core.measurements import measurement_only
+    from app.schemas.benchmarks import VideoPreflightParams
 
     only = measurement_only(submission)
     scan_requested = (submission.extra_params or {}).get("bfcl_concurrency_grid") or any(
@@ -1443,12 +1444,15 @@ def _run_module_loop(
             # attributes usable afterwards, so this costs nothing.
             session.commit()
             run_endpoint = endpoint
-            if module_name == "bfcl_v4" or only:
+            if module_name == "bfcl_v4" or only or module_name in VideoPreflightParams.MODULES:
                 context = {"submission_id": submission.id, "module_run_id": run.id}
                 if only:
                     context["measurement_only"] = True
-                else:
+                elif module_name == "bfcl_v4":
                     context["metric_configs"] = bfcl_configs or []
+                if module_name in VideoPreflightParams.MODULES:
+                    # Only the operator can set the worker's allowed download directory.
+                    context["video_download_base_url"] = settings.VIDEO_DOWNLOAD_BASE_URL
                 run_endpoint = replace(endpoint, run_context=context)
             try:
                 result = module_cls().run(
@@ -1644,10 +1648,23 @@ def _run_module_loop(
             })
 
 
+def _store_video_urls(run, result):
+    if result.video_urls:
+        # Keep private links out of the leaderboard, measurement payload and progress events.
+        run.point_context_json = {**(run.point_context_json or {}), "video_urls": result.video_urls}
+
+
 def _store_partial(run, exc, binding, module_cls, params, timed_out):
     """A canceled attempt can have observations. Invalid diagnostics never mask the error."""
     result = getattr(exc, "partial_result", None)
-    if not binding or result is None or not (result.observations or result.metrics):
+    if result is None:
+        return
+    if result.video_urls:
+        # Video modules return only completed sample latencies when interrupted.
+        run.metrics_json = result.metrics
+        _store_video_urls(run, result)
+        return
+    if not binding or not (result.observations or result.metrics):
         return
     if result.search_extension and timed_out is not None and timed_out.is_set():
         result.search_extension = {"final_confirmation_point_id": None, "stop_reason": "timed_out"}
@@ -1751,6 +1768,7 @@ def _complete_run(
         store_measurement(run, result)
     else:
         run.measurement_json = run.point_context_json = None
+    _store_video_urls(run, result)
     run.status = ModuleRunStatus.FAILED if failed else ModuleRunStatus.DONE
     run.score = result.score
     run.passed = result.passed

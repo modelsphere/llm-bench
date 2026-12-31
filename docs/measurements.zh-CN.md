@@ -48,6 +48,70 @@ LLMBench 榜单。需要 LLMBench 的原生计分和红线时，保留默认模�
 此操作保留当前端点输入。提交后若网络中断，请先在**我的提交**核对是否已经入队，避免重复运行。
 基准链接打开当前定义。对于已保存配置哈希的任务，可通过**提交时配置哈希**核对历史版本。
 
+### 视频生成评测
+
+新建**仅测量**基准，按输入类型选一个模块。模型名和服务根地址在提交任务时填写。选择模块不会绑定厂商。
+
+| 模块 | 数据格式 | 单行样本 |
+|---|---|---|
+| `perf_video_t2v` 文生视频 | JSONL 或 JSONL.gz | `{"prompt":"红球向右滚动"}` |
+| `perf_video_flf2v` 首尾帧 | ZIP | `{"first_frame":"images/first.png","last_frame":"images/last.png","prompt":"红球向右滚动"}` |
+| `perf_video_r2v` 参考图 | ZIP | `{"prompt":"Image1 中的红球原地弹跳","reference_images":["images/ball.png"],"background_image":"images/ground.png"}` |
+
+首尾帧和参考图分别打包。将 UTF-8 编码的 `dataset.jsonl` 放在 ZIP 根目录，每行一个样本。
+可在含清单和 `images/` 的目录执行 `zip -r ../frames.zip dataset.jsonl images/`，也可按
+[样例说明](../bench/examples/README.md#video-image-datasets)生成两份 ZIP。把数据放到 Worker 可读的共享存储，
+将 **Dataset Path** 指向文件，例如 `/app/dataset/video/first-last-v2.zip`。封存固定路径，换数据时请换文件名并发布新版本。
+
+图片可以是包内相对路径，或 `{"base64":"图片文件的原始 Base64"}`。支持 PNG、JPEG 和 WebP，拒绝远程 URL。
+首尾帧需要两张图片，提示词可省略。参考图需要提示词和至少一张主体图或背景图。主体图按清单顺序发送，
+`max_reference_images` 可按服务限制设置，背景图单独计数。**Image Encoding** 可选原始 Base64 或带 MIME 前缀的 Data URI。
+
+#### 配置视频接口
+
+在 **Request Template** 填写服务要求的 JSON 请求体。字段名和嵌套结构由服务决定，
+时长、帧率、分辨率等固定参数可以直接写在模板中。举例来说，首尾帧接口可以使用以下模板。
+
+```json
+{
+  "engine": "{{model}}",
+  "input": {"text": "{{prompt}}", "frames": ["{{first_frame}}", "{{last_frame}}"]},
+  "options": {"duration": 8, "fps": 25, "resolution": "720p"}
+}
+```
+
+- 占位符必须占满整个 JSON 值。模型名用 `{{model}}`，提示词用 `{{prompt}}`。缺少可选输入时会省略对应字段。
+  模板随基准公开，凭证只填在任务提交页。
+- `{{reference_images}}` 生成有序图片数组。`{"$each":"reference_images","item":{"url":"{{image}}"}}`
+  放在数组中可逐张生成对象。`{"$if":"background_image","then":{"url":"{{background_image}}"}}`
+  在有背景图时才生成对象。可通过 `else` 设置缺省值。
+- **Submit Path** 接收 POST 请求。**Task Id Field** 指向返回的任务 ID。
+  默认使用 GET 轮询 **Status Path**，例如 `/jobs/{id}`。若状态接口接受只读 POST，
+  将 **Status Template** 从 `{}` 改为 `{"job":"{{id}}"}`，并填写对应查询路径。
+- 用 **Status Field**、**Success Status** 和 **Failure Statuses** 配置状态判断。
+  **Video URL Field** 支持嵌套对象和数组，例如 `files.0.src`。测试连接默认只请求 `/health`。
+
+#### 视频指标
+
+保存、预览、封存并启用后提交。样本逐条执行，三项指标均由评测客户端测量。生成接口只用于提交任务、轮询状态和获取视频链接。耗时取自客户端计时器，宽高和实际帧数只从成片读取。
+
+| 指标 | 计算方法 |
+|---|---|
+| 平均耗时（`e2e_latency`，`mean`） | 仅对成功样本取均值。每条在读图、编码完成后，从提交计到首次拿到有效视频链接。存储单位为毫秒，页面显示秒。 |
+| 成功率（`success_rate`） | 成功生成数 ÷ 实际发起的生成任务数。轮询及其重试不另计请求。 |
+| 像素吞吐量（`video.output_pixel_rate`） | 所有成功成片的「宽 × 高 × 实际总帧数」之和 ÷ 100 万 ÷ 整批生成秒数，单位为 MPix/s。从首次提交计到最后一条结束，包含失败和超时。 |
+
+单条失败、超时或返回无效链接时继续下一条。全部失败时，测量点标记为 `all_requests_failed`，仅保留成功率 0。鉴权、配置或数据集错误及主动取消会中止评测，不发布整批指标。结果页按成功样本顺序提供下载入口。
+
+在 API 和 Worker 上将 `VIDEO_DOWNLOAD_BASE_URL` 设为可信目录，例如 `http://router:8080/download/output/`。
+Compose 可在 `.env` 配置，Helm 可通过 `app.extraEnv` 配置。整批计时结束后，Worker 才下载该目录下的 MP4，逐个用 `ffprobe` 检查主视频流。文件缺少可靠帧数时逐帧统计。下载不携带生成凭证，不跟随重定向，也不抓取带查询参数的链接。单文件上限为 512 MiB，下载和解析分别限时 60 秒、120 秒。
+
+若有成功视频无法完整测量，吞吐量置空并标记 `insufficient_coverage`，平均耗时和成功率仍然有效。比较不同服务时请保持样本和生成规格一致，并核对成功样本。
+
+Phanmovie V3 的[文生视频](../benchmarks/phanmovie-v3.yaml)、
+[首尾帧](../benchmarks/phanmovie-frames-v1.yaml) 和 [MSR](../benchmarks/phanmovie-msr-v1.yaml)
+各含 6 条样本。提交时使用不带 `/v1` 的服务根地址和 `phan-m1`。升级前先等旧队列执行完，再更新镜像、导入并封存新版基准。历史结果和链接保持原样。
+
 ## 读懂结果
 
 | 位置 | 核对内容 |

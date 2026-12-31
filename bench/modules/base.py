@@ -127,6 +127,8 @@ class ModuleResult:
     observations: list[PointObservation] = field(default_factory=list)
     reported_point_id: int | None = None
     search_extension: dict | None = None
+    # Private output links, in prompt order. Never include signed URLs in metrics or logs.
+    video_urls: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {

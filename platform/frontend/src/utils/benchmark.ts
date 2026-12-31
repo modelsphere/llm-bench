@@ -37,6 +37,16 @@ export function standaloneBfcl(benchmark: Benchmark) {
   return benchmark.modules.length === 1 && benchmark.modules[0].module_name === 'bfcl_v4'
 }
 
+export function isVideoModule(name: string) {
+  return ['perf_video_t2v', 'perf_video_flf2v', 'perf_video_r2v'].includes(name)
+}
+
+export function videoHealthPath(modules: Pick<DraftModule, 'module_name' | 'params_json'>[]) {
+  if (!modules.length || !modules.every(m => isVideoModule(m.module_name))) return undefined
+  // Older sealed benchmarks predate the platform's health check setting.
+  return modules[0].params_json.health_path ?? '/health'
+}
+
 // Reject empty levels, fractions, duplicates and unsorted points. Never sort
 // or deduplicate here because that silently changes the requested work.
 export function parseBfclGrid(input: string): number[] | null {

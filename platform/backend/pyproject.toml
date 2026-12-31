@@ -4,7 +4,7 @@ version = "0.5.0-rc.1"
 description = "LLMBench: the API, the worker, and the benchmark modules they run"
 requires-python = ">=3.12"
 dependencies = [
-    "llm-metric-schema==0.3.1",
+    "llm-metric-schema==0.3.2",
     # web framework
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
@@ -32,6 +32,8 @@ dependencies = [
     "prometheus-client>=0.20",
     # bench layer (treat as library)
     "pyyaml",
+    # Validate image contents before submitting video generation samples.
+    "pillow>=12.2",
     "aiohttp",
     "requests>=2.28",
     # Direct dependency of app.core.preflight, not just a guidellm transitive:

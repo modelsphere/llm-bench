@@ -5,7 +5,7 @@ mock_server.py — OpenAI-compatible mock API server for benchmark testing.
 Simulates an LLM serving endpoint (sglang / vLLM shaped) with configurable
 latency and throughput. Nothing it reports measures anything; it exists so the
 benchmark pipeline can be exercised end to end without a GPU.
-Supports: streaming SSE chat completions, tool calls, JSON mode,
+Supports: streaming SSE chat completions, tool calls, JSON mode, async text-to-video,
           /v1/completions, /v1/models, /health.
 
 Usage:
@@ -405,6 +405,39 @@ async def handle_models(request: web.Request) -> web.Response:
     })
 
 
+_VIDEO_JOBS = web.AppKey("video_jobs", dict)
+
+
+async def handle_video_submit(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest(reason="invalid JSON body")
+    prompt = body.get("prompt") if isinstance(body, dict) else None
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise web.HTTPBadRequest(reason="expected a text prompt")
+    jobs = request.app[_VIDEO_JOBS]
+    if len(jobs) >= 1024:  # Keep the mock bounded even if clients abandon their tasks.
+        jobs.pop(next(iter(jobs)))
+    task_id = uuid.uuid4().hex
+    jobs[task_id] = "queued"
+    return web.json_response({"id": task_id, "status": "queued"}, status=202)
+
+
+async def handle_video_status(request: web.Request) -> web.Response:
+    jobs = request.app[_VIDEO_JOBS]
+    task_id = request.match_info["id"]
+    if task_id not in jobs:
+        raise web.HTTPNotFound(reason="unknown video task")
+    # Always exercise a poll interval, independent of host speed.
+    if jobs[task_id] == "queued":
+        jobs[task_id] = "in_progress"
+        return web.json_response({"id": task_id, "status": "in_progress"})
+    return web.json_response({
+        "id": task_id, "status": "completed", "url": f"https://mock.invalid/{task_id}.mp4",
+    })
+
+
 async def handle_chat_completions(request: web.Request) -> web.Response:
     cfg: argparse.Namespace = request.app["cfg"]
     t0 = time.time()
@@ -509,6 +542,9 @@ def build_app(cfg: argparse.Namespace) -> web.Application:
     app.router.add_get("/health", handle_health)
     app.router.add_post("/flush_cache", handle_flush_cache)
     app.router.add_get("/v1/models", handle_models)
+    app[_VIDEO_JOBS] = {}
+    app.router.add_post("/v1/videos", handle_video_submit)
+    app.router.add_get("/v1/videos/{id}", handle_video_status, allow_head=False)
     app.router.add_post("/v1/chat/completions", handle_chat_completions)
     app.router.add_post("/v1/completions", handle_completions)
     return app

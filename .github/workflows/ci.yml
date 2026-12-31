@@ -96,6 +96,12 @@ jobs:
       - name: Install backend environment
         working-directory: platform/backend
         run: uv sync --frozen --extra dev
+      - name: Install FFmpeg for video output tests
+        run: |
+          if ! (command -v ffmpeg && command -v ffprobe); then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
       - name: Run module tests
         run: uv run --no-sync --project platform/backend python -m pytest tests/modules/ -q
 

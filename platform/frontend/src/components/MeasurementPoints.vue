@@ -103,7 +103,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SubmissionDetail, SubmissionRun } from '@/api/client'
 import {
-  coordinates, highlights, measurementEntries, measurementSummary, readingValue,
+  coordinates, highlights, measurementEntries, measurementSummary, readingValue, runReadingValue,
   searchTargets, type Reading, type MeasurementPoint,
 } from '@/utils/measurements'
 import ReadingTable from './ReadingTable.vue'
@@ -135,6 +135,6 @@ function refLabel(r: Reading) {
 }
 function value(r: Reading, compact = false) {
   if (r.value == null && r.reason) return reason(r.reason)
-  return readingValue(r.value, definitions.value.get(r.id)?.unit, compact)
+  return runReadingValue(props.run.module_name, r, definitions.value.get(r.id)?.unit, compact, !!props.run.videos?.length)
 }
 </script>

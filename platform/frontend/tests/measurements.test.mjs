@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   canceledRun, concurrencyUnit, coordinates, guideDiagnostics, highlights, measurementEntries, measurementSummary,
-  nativeBfclLevel, progressFraction, readingValue, searchTargets, verifiedWeights,
+  nativeBfclLevel, progressFraction, readingValue, runReadingValue, searchTargets, verifiedWeights,
 } from '../src/utils/measurements.ts'
 
 const probe = { id: 1, axes: { concurrency: 8 }, phase: 'probe', status: 'completed', readings: [] }
@@ -144,6 +144,25 @@ test('retain boolean false, zero, precision, and explicit missing values without
   assert.equal(readingValue(false, 'bool'), 'false')
   assert.equal(readingValue(null, 'ms'), '—')
   assert.equal(readingValue(0.00000000001234567, 'ms/token'), '1.234567e-11 ms/token')
+})
+
+test('only video end-to-end latency in ms is displayed in seconds, in both summary and detail', () => {
+  const latency = Object.freeze({ id: 'e2e_latency', stat: 'mean', value: 135390.7193641644 })
+  const success = { id: 'success_rate', value: 0.5 }
+  const pixels = { id: 'video.output_pixel_rate', value: 1.82 }
+  assert.deepEqual(highlights([latency, success, pixels]), [latency, success, pixels])
+  for (const module of ['perf_video_t2v', 'perf_video_flf2v', 'perf_video_r2v']) {
+    assert.equal(runReadingValue(module, success, 'ratio'), '0.5 ratio')
+    assert.equal(runReadingValue(module, pixels, 'MPix/s', true), '1.82 MPix/s')
+    assert.equal(runReadingValue(module, { ...pixels, value: null }, 'MPix/s'), '—')
+    assert.equal(runReadingValue(module, latency, 'ms', true), '≈135.39 s')
+    assert.equal(runReadingValue(module, latency, 'ms'), '135.3907193641644 s')
+    assert.equal(runReadingValue(module, { ...latency, value: 0 }, 'ms'), '0 s')
+    assert.equal(runReadingValue(module, { ...latency, value: null }, 'ms'), '—')
+    assert.equal(runReadingValue(module, { ...latency, value: 1.5 }, 's'), '1.5 s')
+    assert.equal(runReadingValue(module, { id: 'ttft', value: 42 }, 'ms'), '42 ms')
+  }
+  assert.equal(runReadingValue('perf_guidellm', latency, 'ms'), '135390.7193641644 ms')
 })
 
 test('chart weights are matched by definition and module ID, including repeated names', () => {

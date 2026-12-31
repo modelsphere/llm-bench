@@ -1,0 +1,27 @@
+# Submit the Phanmovie Server or Router base URL (without /v1), model phan-m1.
+# This includes prompt rewriting, queueing and GPU execution.
+slug: phanmovie-v3-t2v
+name: Phanmovie V3 · Text-to-Video
+version: "1"
+status: draft
+measurement_only: true
+modules:
+  - module_name: perf_video_t2v
+    weight: 0
+    order_index: 0
+    params:
+      dataset_path: bench/examples/video-v2.jsonl
+      health_path: /health
+      submit_path: /api/v3/contents/generations/tasks
+      status_path: /api/v3/contents/generations/tasks/{id}
+      task_id_field: task_id
+      status_field: status
+      success_status: succeeded
+      failure_statuses: [failed]
+      video_url_field: content.video_url
+      request_template:
+        model: "{{model}}"
+        content:
+          - {type: text, text: "{{prompt}}"}
+      poll_interval: 2
+      request_timeout: 600

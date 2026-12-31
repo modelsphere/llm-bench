@@ -330,6 +330,7 @@
           <QuotaGuard ref="quotaGuard" @blocked="quotaBlocked = $event" />
           <EndpointPreflight
             :endpoint-url="form.endpoint_url"
+            :health-path="videoHealthPath(sortedModules)"
             :model="form.model"
             :api-key="form.api_key"
             @status="preflightStatus = $event"
@@ -450,7 +451,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useBenchmarksStore } from '@/stores/benchmarks'
 import { submissionsApi, cardTypesApi, type CardType } from '@/api/client'
-import { benchmarkVersion, acceptsSubmissions, benchmarkPins, errorDetail, parseBfclGrid, standaloneBfcl } from '@/utils/benchmark'
+import { benchmarkVersion, acceptsSubmissions, benchmarkPins, errorDetail, parseBfclGrid, standaloneBfcl, videoHealthPath } from '@/utils/benchmark'
 import { localizedModuleName } from '@/utils/modules'
 import EndpointPreflight from '@/components/EndpointPreflight.vue'
 import QuotaGuard from '@/components/QuotaGuard.vue'

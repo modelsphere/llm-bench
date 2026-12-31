@@ -1,0 +1,34 @@
+# Shared ZIP format and example generator in bench/examples/README.md.
+slug: phanmovie-frames-v1
+name: Phanmovie V3 · First & Last Frames
+version: "1"
+status: draft
+measurement_only: true
+modules:
+  - module_name: perf_video_flf2v
+    weight: 0
+    order_index: 0
+    params:
+      dataset_path: /app/dataset/video/first-last-v2.zip
+      health_path: /health
+      submit_path: /api/v3/contents/generations/tasks
+      status_path: /api/v3/contents/generations/tasks/{id}
+      task_id_field: task_id
+      status_field: status
+      success_status: succeeded
+      failure_statuses: [failed]
+      video_url_field: content.video_url
+      image_encoding: base64
+      request_template:
+        model: "{{model}}"
+        content:
+          - $if: prompt
+            then: {type: text, text: "{{prompt}}"}
+          - type: image_url
+            role: first_frame
+            image_url: {url: "{{first_frame}}"}
+          - type: image_url
+            role: last_frame
+            image_url: {url: "{{last_frame}}"}
+      poll_interval: 2
+      request_timeout: 600

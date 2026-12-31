@@ -72,6 +72,19 @@
         <option v-for="opt in rawSchema.enum" :key="opt" :value="opt">{{ opt }}</option>
       </select>
 
+      <div v-else-if="rawSchema['x-json-editor']">
+        <textarea
+          :id="prefix + key"
+          :value="textBuffers[key]"
+          :aria-invalid="typeof values[key] === 'string'"
+          @input="updateObject($event, String(key))"
+          rows="9"
+          spellcheck="false"
+          class="mt-1 block w-full rounded-md border-gray-300 font-mono text-xs shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
+        />
+        <p v-if="typeof values[key] === 'string'" class="mt-1 text-xs text-red-600">{{ $t('paramForm.jsonObjectError') }}</p>
+      </div>
+
       <!-- array with enum items — checkboxes (labelled via items.x-enum-labels when present) -->
       <div v-else-if="resolvedType(rawSchema) === 'array' && rawSchema.items?.enum">
         <div
@@ -120,7 +133,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { computed, ref, useId, watch } from 'vue'
-import { arrayInput, isSecretField } from '@/utils/moduleParameters'
+import { arrayInput, isSecretField, jsonObjectInput } from '@/utils/moduleParameters'
 
 const prefix = useId() + '-'
 const { t } = useI18n()
@@ -208,17 +221,26 @@ function applySchemaDefaults() {
 
 watch(() => props.schema, applySchemaDefaults, { immediate: true, deep: true })
 
-// Local text buffers for array fields so newlines are preserved while typing
+// Preserve whitespace and incomplete edits while typing.
 const textBuffers = ref<Record<string, string>>({})
 
 function initTextBuffers() {
   for (const [key, rawSchema] of Object.entries(schemaProperties.value)) {
-    if (resolvedType(rawSchema) === 'array' && !rawSchema.items?.enum) {
+    if (rawSchema['x-json-editor']) {
+      const value = values.value[key]
+      textBuffers.value[key] = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+    } else if (resolvedType(rawSchema) === 'array' && !rawSchema.items?.enum) {
       textBuffers.value[key] = arrayToText(values.value[key])
     }
   }
 }
 initTextBuffers()
+
+function updateObject(event: Event, key: string) {
+  const text = (event.target as HTMLTextAreaElement).value
+  textBuffers.value[key] = text
+  values.value[key] = jsonObjectInput(text)
+}
 
 function updateNumber(event: Event, key: string, schema: Record<string, any>) {
   const input = event.target as HTMLInputElement
@@ -247,6 +269,7 @@ function isOptional(schema: Record<string, any>): boolean {
  * after an admin overrides the field and can be restored by hand.
  */
 function defaultHint(schema: Record<string, any>, key: string): string {
+  if (schema['x-json-editor']) return ''
   const def = schema.default
   if (def === undefined || def === null || def === '') return ''
   return isSecretField(key) ? '' : t('moduleView.default', { value: Array.isArray(def) ? def.join(', ') : def })

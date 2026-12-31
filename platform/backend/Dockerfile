@@ -100,6 +100,11 @@ RUN HF_ENDPOINT="$HF_ENDPOINT" python /fetch_tokenizer.py --repo Qwen/Qwen3-0.6B
 # ---------------------------------------------------------------------------
 FROM python:3.12-slim
 
+# The worker reads the delivered MP4 locally after the generation window closes.
+RUN apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg \
+    && ffprobe -version >/dev/null && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Install uv

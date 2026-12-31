@@ -23,6 +23,8 @@ class Settings(BaseSettings):
 
     # Shared worker/backend path for downloadable BFCL attempt archives.
     BFCL_ARTIFACT_DIR: str = ""
+    # Trusted MP4 directory accessible to the backend, e.g. http://router:8080/download/output/
+    VIDEO_DOWNLOAD_BASE_URL: str = ""
 
     # Database
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/llmbench"

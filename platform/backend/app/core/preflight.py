@@ -112,7 +112,30 @@ def _truncate(text: str | None) -> str:
     return text if len(text) <= _MAX_BODY_CHARS else text[:_MAX_BODY_CHARS] + "…"
 
 
-def run_preflight(endpoint_url: str, model: str, api_key: str) -> dict[str, Any]:
+def _check_health(endpoint_url: str, health_path: str, api_key: str) -> dict[str, Any]:
+    """One same-origin GET. Only the status matters, so never read the body."""
+    url = None
+    latency_ms = None
+    ok = False
+    try:
+        base = httpx.URL(endpoint_url)
+        if base.scheme not in ("http", "https") or not base.host or base.userinfo:
+            raise httpx.InvalidURL("Expected an HTTP(S) endpoint without credentials")
+        url = str(base.copy_with(path=health_path, query=None, fragment=None))
+        start = time.monotonic()
+        with httpx.stream("GET", url, headers=_headers(api_key), timeout=5.0, follow_redirects=False) as resp:
+            latency_ms = round((time.monotonic() - start) * 1000, 1)
+            ok = resp.is_success
+            detail = f"GET {health_path} → HTTP {resp.status_code}"
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
+        detail = f"GET {health_path} failed ({type(exc).__name__})"
+    return {
+        "ok": ok, "latency_ms": latency_ms, "endpoint_tested": url,
+        "checks": [{"name": "Health", "status": "pass" if ok else "fail", "detail": detail}],
+    }
+
+
+def run_preflight(endpoint_url: str, model: str, api_key: str, health_path: str | None = None) -> dict[str, Any]:
     """Probe an endpoint and return a structured result.
 
     Returns ``{ok, latency_ms, endpoint_tested, checks}`` where ``checks`` is an
@@ -120,6 +143,9 @@ def run_preflight(endpoint_url: str, model: str, api_key: str) -> dict[str, Any]
     ``pass | fail | warn | skip``. ``ok`` is True iff no check failed (warnings
     are advisory — e.g. a gateway that doesn't expose ``/models``).
     """
+    if health_path is not None:
+        return _check_health(endpoint_url, health_path, api_key)
+
     checks: list[dict[str, str]] = []
     latency_ms: float | None = None
 
@@ -133,7 +159,7 @@ def run_preflight(endpoint_url: str, model: str, api_key: str) -> dict[str, Any]
         "stream": False,
     }
 
-    # 1) Chat completion — the canonical request every module makes. This one
+    # 1) Chat completion — the canonical request for chat models. This one
     #    call validates connectivity, auth, the URL path, and that the model
     #    actually answers, so we derive several checks from its outcome.
     conn_ok = False

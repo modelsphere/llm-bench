@@ -55,6 +55,10 @@
     "points": "Measurement points",
     "runId": "Run #{id}",
     "archive": "Download BFCL archive",
+    "videos": "Generated videos",
+    "downloadVideo": "Download video",
+    "videoMissing": "This video has expired or was removed by the provider.",
+    "videoFailed": "Video download failed. Please try again later.",
     "archiveMissing": "This archive is no longer available. Check the recorded points and logs.",
     "archiveFailed": "Archive download failed. Check your access and try again.",
     "truncated": "Sample truncated at the time limit",
@@ -346,6 +350,9 @@
   },
   "preflight": {
     "title": "Pre-flight check",
+    "healthHint": "Only GET {path} is sent. Any 2xx response passes. No video is generated.",
+    "needEndpoint": "Enter the endpoint URL first.",
+    "healthFailed": "Check the endpoint URL and health path. You can still submit.",
     "subtitle": "Fire one tiny request to confirm the endpoint, model and key work — before the full run.",
     "needInputs": "Enter an endpoint URL and model name to test.",
     "ready": "✓ Endpoint looks ready",
@@ -813,6 +820,7 @@
     "groupTagFillAbove": "Fill in the level above first"
   },
   "paramForm": {
+    "jsonObjectError": "Enter a valid JSON object.",
     "onePerLine": "Enter one value per line."
   },
   "storeErrors": {

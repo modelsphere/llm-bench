@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any, ClassVar
 
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_serializer, model_validator
 from llm_metric_schema import MetricCatalog
@@ -340,12 +340,26 @@ class SubmissionCreate(BaseModel):
         return _normalize_api_key(v)
 
 
+HealthPath = Annotated[str, Field(max_length=512, pattern=r"^/(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]*$")]
+
+
+class VideoPreflightParams(BaseModel):
+    """Platform-only settings, independent of the sealed video measurement."""
+    MODULES: ClassVar[frozenset[str]] = frozenset({
+        "perf_video_t2v", "perf_video_flf2v", "perf_video_r2v",
+    })
+    health_path: HealthPath = Field(
+        "/health",
+        description="GET path from the server root, e.g. /health or /v1/ready. Used only by Test connection.",
+    )
+
+
 class PreflightRequest(BaseModel):
-    """Inputs for a pre-submit endpoint check. Same triple as a submission;
-    the api_key is used only for the live probe and is never stored."""
+    """The api_key is used only for the live probe and is never stored."""
     endpoint_url: str
     model: str
     api_key: str = ""  # optional — some endpoints are keyless
+    health_path: HealthPath | None = None
 
     @field_validator("api_key", mode="before")
     @classmethod
@@ -449,7 +463,13 @@ class NativeReport(BaseModel):
     reported_point_id: int
 
 
+class VideoOutput(BaseModel):
+    url: str
+    proxied: bool
+
+
 class SubmissionRunResponse(BaseModel):
+    videos: list[VideoOutput] = Field(default_factory=list)
     native_report: NativeReport | None = None
     point_diagnostics: dict | None = None
     instance: str | None = None

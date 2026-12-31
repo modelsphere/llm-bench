@@ -260,6 +260,23 @@
             v-if="run.measurement || run.historical_evidence || (submission.measurement_only && ['failed','done'].includes(run.status))"
             :run="run" :canceled="run.canceled" :manifest="submission.measurement_manifest" :measurement-only="submission.measurement_only"
           />
+          <section v-if="run.videos?.length" class="p-4 text-sm space-y-2 border-b border-gray-100">
+            <h4 class="font-semibold text-gray-900">{{ t('evidence.videos') }}</h4>
+            <div v-for="(video, i) in run.videos" :key="i"
+                 class="grid grid-cols-[auto_1fr_auto] items-center gap-3 rounded bg-gray-50 px-3 py-2">
+              <span class="font-medium text-gray-700">#{{ i + 1 }}</span>
+              <code class="break-all text-xs text-gray-600">{{ video.url }}</code>
+              <button v-if="video.proxied" type="button" class="font-medium text-indigo-700 hover:underline disabled:opacity-50"
+                      :disabled="videoBusy !== null" @click="downloadVideo(run.id, i, video.url)">
+                {{ videoBusy === run.id + '/' + i ? t('subDetail.preparing') : t('evidence.downloadVideo') }}
+              </button>
+              <a v-else-if="/^https?:\/\//i.test(video.url)" :href="video.url" download target="_blank"
+                 rel="noopener noreferrer" class="font-medium text-indigo-700 hover:underline">{{ t('evidence.downloadVideo') }}</a>
+              <p v-if="videoError?.key === run.id + '/' + i" role="alert" class="col-span-3 text-xs text-red-600">
+                {{ t(videoError.message) }}
+              </p>
+            </div>
+          </section>
 
           <!-- Score breakdown (when metric_configs available) -->
           <div v-if="!submission.measurement_only && run.metrics_json && run.metric_configs_json?.length" class="p-4 space-y-4 overflow-x-auto">
@@ -423,6 +440,8 @@ const canceling = ref(false)
 const cancelError = ref('')
 const archiveBusy = ref<number | null>(null)
 const archiveError = ref<{ id: number; key: string } | null>(null)
+const videoBusy = ref<string | null>(null)
+const videoError = ref<{ key: string; message: string } | null>(null)
 const downloadingLogs = ref(false)
 const logsError = ref('')
 // Keyed by SubmissionRun.id, NOT module_name: a benchmark may contain the same
@@ -566,6 +585,7 @@ function disconnectSSE() {
 watch(id, (newId) => {
   cancelError.value = ''
   logsError.value = ''
+  videoError.value = null
   durationsAsSeconds.value = {}
   moduleWeights.value = {}
   store.startPolling(newId)
@@ -624,6 +644,25 @@ function saveDownload(data: Blob, filename: string) {
   a.click()
   a.remove()
   URL.revokeObjectURL(url)
+}
+
+async function downloadVideo(runId: number, index: number, url: string) {
+  const requestedId = id.value
+  const attempt = submission.value?.run_attempts
+  const current = () => submission.value?.id === requestedId && submission.value?.run_attempts === attempt
+  const key = runId + '/' + index
+  videoBusy.value = key
+  videoError.value = null
+  try {
+    const { data } = await submissionsApi.downloadVideo(requestedId, runId, index)
+    if (current()) saveDownload(data, url.split('/').pop() || `video-${index + 1}.mp4`)
+  } catch (e: any) {
+    if (current()) videoError.value = {
+      key, message: e.response?.status === 404 ? 'evidence.videoMissing' : 'evidence.videoFailed',
+    }
+  } finally {
+    videoBusy.value = null
+  }
 }
 
 async function downloadArchive(runId: number) {

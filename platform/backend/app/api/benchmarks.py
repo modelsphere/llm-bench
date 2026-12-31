@@ -44,6 +44,7 @@ from app.schemas.benchmarks import (
     BenchmarkUpdate,
     MetricPreview,
     MetricPreviewRequest,
+    VideoPreflightParams,
     normalize_group_tags,
 )
 
@@ -173,6 +174,8 @@ def _validate_module_params(module_name: str, params_json: dict, order_index: in
         return
     try:
         module_cls.ParamsSchema.model_validate(params_json)
+        if module_name in VideoPreflightParams.MODULES:
+            VideoPreflightParams.model_validate(params_json)
     except ValidationError as exc:
         # Surface every field error so the admin can fix them all at once
         # instead of one round-trip per field.

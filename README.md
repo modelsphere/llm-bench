@@ -20,6 +20,9 @@ definition and execution inputs before it enters the queue.
 |---|---|
 | `perf_guidellm_sweep` | Throughput and latency (TTFT, TPOT, ITL at p50/p90/p99) across concurrency levels, via [guidellm](https://github.com/vllm-project/guidellm). Grid mode, or **auto** mode: it searches for the highest concurrency that still meets your SLO — doubling, then binary search, then a confirmation run — with each probe isolated in its own process. |
 | `perf_guidellm` | The same measurement at one concurrency level. |
+| [`perf_video_t2v`](benchmarks/video-smoke-v1.yaml) | Text to video from one prompt per JSONL row. |
+| `perf_video_flf2v` | First and last frames to video from [paired images](bench/examples/README.md#video-image-datasets) and an optional prompt. |
+| `perf_video_r2v` | Reference images to video from an ordered list of subjects and an optional background. |
 | `bfcl_v4` | Tool-use quality and streaming performance on a pinned BFCL subset. Request one concurrency or a grid of levels. |
 | `replay` | Replays captured production requests and reports what the endpoint actually does with real traffic: errors, TTFT by input length, truncation, repetition, throughput, cache hits, and an optional LLM judge. The dataset can be a fixed file or a **rolling** one rebuilt from live gateway traffic, with every run pinned to — and recording — the exact build it replayed. |
 | `functional_acceptance` | 56 pass/fail checks: streaming, tool calling, reasoning switches, structured output, sampling-parameter boundaries, auth, multimodal, request validation. Detects a bare engine vs a gateway and adjusts. [Catalog.](docs/functional-acceptance-checks.md) |
@@ -30,6 +33,35 @@ definition and execution inputs before it enters the queue.
 
 Some modules also display **card-normalized** throughput. LLMBench uses the
 reported GPU count to scale supported legacy metrics to a common card count.
+
+### Video generation
+
+Use the same three modules for different asynchronous JSON APIs. Configure
+[request templates and response mappings](docs/measurements.md#video-generation)
+when creating the benchmark. The endpoint and model come from the submission.
+The worker runs samples serially and reports mean latency for successful
+requests (seconds), success rate and output pixel throughput (MPix/s).
+It times generation locally, then reads the delivered MP4s with `ffprobe`.
+
+Phanmovie V3 examples for [text](benchmarks/phanmovie-v3.yaml),
+[frame pairs](benchmarks/phanmovie-frames-v1.yaml) and
+[references](benchmarks/phanmovie-msr-v1.yaml) each use six samples.
+[Prepare the two image ZIPs](bench/examples/README.md#video-image-datasets)
+on shared storage before using the image examples. The single-prompt
+[mock example](benchmarks/video-smoke-v1.yaml) returns no playable MP4,
+so its pixel throughput is unavailable.
+
+### Downloading generated videos
+
+Submission owners and admins can find **Generated videos** below the measurement
+points. LLMBench saves each URL in prompt order. The provider retains the files
+and controls their expiration. The worker removes each temporary MP4 after inspection.
+
+For pixel throughput, set `VIDEO_DOWNLOAD_BASE_URL` on the API and worker
+to its trusted output directory, for example `http://router:8080/download/output/`.
+The API can also stream files directly under that directory to the authenticated user.
+Other links open in the browser. If any successful file cannot be measured,
+latency and success rate remain available.
 
 ## Quickstart — one machine, no GPU
 

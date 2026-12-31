@@ -1,4 +1,5 @@
 import type { Benchmark, SubmissionDetail, SubmissionRun } from '@/api/client'
+import { isVideoModule } from './benchmark.ts'
 
 type Axes = Record<string, string | number>
 
@@ -188,6 +189,15 @@ export function readingValue(value: Reading['value'], unit?: string, compact = f
   if (typeof value === 'boolean') return String(value)
   const shown = compact ? Number(value.toPrecision(5)) : value
   return [shown === value ? shown : '≈' + shown, unit].filter(v => v != null && v !== '').join(' ')
+}
+
+export function runReadingValue(moduleName: string, reading: Reading, unit?: string, compact = false, hasVideos = false) {
+  // Video and LLM runs share the same sealed latency definition in milliseconds.
+  const video = hasVideos || isVideoModule(moduleName)
+  if (video && reading.id === 'e2e_latency' && unit === 'ms' && typeof reading.value === 'number') {
+    return readingValue(reading.value / 1000, 's', compact)
+  }
+  return readingValue(reading.value, unit, compact)
 }
 
 // The detail API does not return historical weights. Use the definition only

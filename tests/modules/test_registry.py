@@ -5,7 +5,8 @@ from bench.modules import MODULE_REGISTRY, get_module, list_modules
 
 def test_registry_has_all_modules():
     expected = {
-        "perf_guidellm", "perf_guidellm_sweep",
+        "perf_guidellm", "perf_guidellm_sweep", "perf_video_t2v",
+        "perf_video_flf2v", "perf_video_r2v",
         "case_truncation", "opencompass",
         "replay", "agentic", "hallucination", "tool_call_success",
         "functional_acceptance", "bfcl_v4",
